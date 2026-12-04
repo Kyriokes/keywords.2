@@ -44,3 +44,43 @@ describe("providerManager.reportFailure", () => {
     expect(state.score).toBe(70);
   });
 });
+
+describe("providerManager.reportTimeout", () => {
+  it("un único timeout no pausa al proveedor ni le baja el score, pero queda anotado", () => {
+    providerManager.reportTimeout("mistral", "mistral no respondió en 30 s");
+
+    const state = providerManager.getStats("mistral");
+    expect(state.cooldownUntil).toBeNull();
+    expect(state.score).toBe(100);
+    expect(state.lastError).toBe("mistral no respondió en 30 s");
+  });
+
+  it("el segundo timeout seguido sí lo pausa y lo penaliza", () => {
+    providerManager.reportTimeout("mistral", "mistral no respondió en 30 s");
+
+    const state = providerManager.getStats("mistral");
+    expect(state.cooldownUntil).toBeGreaterThan(Date.now());
+    expect(state.score).toBe(70);
+  });
+
+  it("una respuesta en el medio reinicia la cuenta", () => {
+    providerManager.reportTimeout("cohere", "cohere no respondió en 30 s");
+    providerManager.logGeneration("cohere");
+    providerManager.reportTimeout("cohere", "cohere no respondió en 30 s");
+
+    expect(providerManager.getStats("cohere").cooldownUntil).toBeNull();
+  });
+
+  it("dos timeouts muy separados en el tiempo no cuentan como seguidos", () => {
+    vi.useFakeTimers();
+    try {
+      providerManager.reportTimeout("deepseek", "deepseek no respondió en 30 s");
+      vi.advanceTimersByTime(11 * 60 * 1000);
+      providerManager.reportTimeout("deepseek", "deepseek no respondió en 30 s");
+
+      expect(providerManager.getStats("deepseek").cooldownUntil).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

@@ -3,7 +3,14 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
-import { generateAgentToken, hashAgentToken, tokenDisplayPrefix } from "@/lib/agent/tokens"
+import {
+  AGENT_TOKEN_TTL_MS,
+  agentTokenExpiry,
+  generateAgentToken,
+  hashAgentToken,
+  isAgentTokenExpired,
+  tokenDisplayPrefix
+} from "@/lib/agent/tokens"
 import { LIMITS, type ActionResult } from "@/lib/validation"
 
 export interface AgentTokenSummary {
@@ -12,6 +19,10 @@ export interface AgentTokenSummary {
   prefix: string
   createdAt: string
   lastUsedAt: string | null
+  /** Cuándo deja de servir; pasado ese día hay que generar otro. */
+  expiresAt: string
+  /** Ya venció o lleva 90 días sin usarse: el servidor MCP lo rechaza. */
+  expired: boolean
 }
 
 async function requireUserId() {
@@ -26,12 +37,14 @@ export async function listAgentTokens(): Promise<AgentTokenSummary[]> {
   const tokens = await prisma.agentToken.findMany({
     where: { userId, revokedAt: null },
     orderBy: { createdAt: "desc" },
-    select: { id: true, name: true, prefix: true, createdAt: true, lastUsedAt: true }
+    select: { id: true, name: true, prefix: true, createdAt: true, lastUsedAt: true, expiresAt: true }
   })
   return tokens.map((token) => ({
     ...token,
     createdAt: token.createdAt.toISOString(),
-    lastUsedAt: token.lastUsedAt?.toISOString() ?? null
+    lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
+    expiresAt: agentTokenExpiry(token).toISOString(),
+    expired: isAgentTokenExpired(token)
   }))
 }
 
@@ -40,7 +53,18 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
   const userId = await requireUserId()
 
   const label = name.trim().slice(0, LIMITS.agentTokenName) || "Claude Code"
-  const active = await prisma.agentToken.count({ where: { userId, revokedAt: null } })
+  // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
+  const now = new Date()
+  const active = await prisma.agentToken.count({
+    where: {
+      userId,
+      revokedAt: null,
+      OR: [
+        { expiresAt: { gt: now } },
+        { expiresAt: null, createdAt: { gt: new Date(now.getTime() - AGENT_TOKEN_TTL_MS) } }
+      ]
+    }
+  })
   if (active >= LIMITS.agentTokens) {
     return {
       ok: false,
@@ -51,8 +75,14 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
 
   const token = generateAgentToken()
   const created = await prisma.agentToken.create({
-    data: { userId, name: label, tokenHash: hashAgentToken(token), prefix: tokenDisplayPrefix(token) },
-    select: { id: true, name: true, prefix: true, createdAt: true }
+    data: {
+      userId,
+      name: label,
+      tokenHash: hashAgentToken(token),
+      prefix: tokenDisplayPrefix(token),
+      expiresAt: new Date(now.getTime() + AGENT_TOKEN_TTL_MS)
+    },
+    select: { id: true, name: true, prefix: true, createdAt: true, expiresAt: true }
   })
 
   revalidatePath("/user/connect")
@@ -60,7 +90,13 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
     ok: true,
     data: {
       token,
-      summary: { ...created, createdAt: created.createdAt.toISOString(), lastUsedAt: null }
+      summary: {
+        ...created,
+        createdAt: created.createdAt.toISOString(),
+        lastUsedAt: null,
+        expiresAt: agentTokenExpiry(created).toISOString(),
+        expired: false
+      }
     }
   }
 }
@@ -70,6 +106,16 @@ export async function revokeAgentToken(id: string): Promise<void> {
   // updateMany con userId: un id ajeno no revoca nada
   await prisma.agentToken.updateMany({
     where: { id, userId, revokedAt: null },
+    data: { revokedAt: new Date() }
+  })
+  revalidatePath("/user/connect")
+}
+
+/** Revoca todos los tokens del usuario de una vez (por ejemplo, si se filtró alguno y no sabe cuál). */
+export async function revokeAllAgentTokens(): Promise<void> {
+  const userId = await requireUserId()
+  await prisma.agentToken.updateMany({
+    where: { userId, revokedAt: null },
     data: { revokedAt: new Date() }
   })
   revalidatePath("/user/connect")

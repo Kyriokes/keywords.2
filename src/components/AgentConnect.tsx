@@ -4,8 +4,9 @@ import { useState } from 'react'
 import { Check, Copy, KeyRound, Loader2, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
+import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
-import { createAgentToken, revokeAgentToken, type AgentTokenSummary } from '@/actions/agent-token-actions'
+import { createAgentToken, revokeAgentToken, revokeAllAgentTokens, type AgentTokenSummary } from '@/actions/agent-token-actions'
 
 interface AgentConnectProps {
     initialTokens: AgentTokenSummary[]
@@ -66,13 +67,37 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
     }
 
     const handleRevoke = async (token: AgentTokenSummary) => {
-        if (!window.confirm(`¿Revocar "${token.name}"? Claude Code deja de poder usar tu cuenta con ese token.`)) return
+        const confirmed = await confirmAction({
+            title: `¿Revocar "${token.name}"?`,
+            description: 'Claude Code deja de poder usar tu cuenta con ese token.',
+            confirmLabel: 'Revocar',
+            destructive: true,
+        })
+        if (!confirmed) return
         try {
             await revokeAgentToken(token.id)
             setTokens(tokens.filter((item) => item.id !== token.id))
             toast.success('Token revocado')
         } catch {
             toast.error('No se pudo revocar el token')
+        }
+    }
+
+    const handleRevokeAll = async () => {
+        const confirmed = await confirmAction({
+            title: '¿Revocar todos los tokens?',
+            description: 'Claude Code deja de poder usar tu cuenta hasta que generes un token nuevo.',
+            confirmLabel: 'Revocar todos',
+            destructive: true,
+        })
+        if (!confirmed) return
+        try {
+            await revokeAllAgentTokens()
+            setTokens([])
+            setNewToken(null)
+            toast.success('Tokens revocados')
+        } catch {
+            toast.error('No se pudieron revocar los tokens')
         }
     }
 
@@ -130,7 +155,17 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
             </section>
 
             <section className="space-y-4">
-                <h2 className="text-xl font-semibold tracking-tight">Tokens activos</h2>
+                <div className="flex items-center justify-between gap-4">
+                    <h2 className="text-xl font-semibold tracking-tight">Tokens activos</h2>
+                    {tokens.length > 1 && (
+                        <Button variant="ghost" size="sm" onClick={handleRevokeAll}>
+                            Revocar todos
+                        </Button>
+                    )}
+                </div>
+                <p className="text-sm text-muted-foreground">
+                    Cada token vence a los 90 días de creado, o antes si pasa 90 días sin usarse.
+                </p>
                 {tokens.length === 0 ? (
                     <p className="text-sm text-muted-foreground">Todavía no generaste ninguno.</p>
                 ) : (
@@ -144,7 +179,11 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
                                         {dateFormatter.format(new Date(token.createdAt))} ·{' '}
                                         {token.lastUsedAt
                                             ? `usado por última vez ${dateFormatter.format(new Date(token.lastUsedAt))}`
-                                            : 'sin usar'}
+                                            : 'sin usar'}{' '}
+                                        ·{' '}
+                                        {token.expired
+                                            ? 'vencido'
+                                            : `vence ${dateFormatter.format(new Date(token.expiresAt))}`}
                                     </p>
                                 </div>
                                 <Button variant="ghost" size="icon" onClick={() => handleRevoke(token)} aria-label={`Revocar ${token.name}`}>

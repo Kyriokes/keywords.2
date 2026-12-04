@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useMemo } from "react";
+import { useId, useState, useMemo } from "react";
 import {
   ColumnDef,
   SortingState,
@@ -40,6 +40,8 @@ import {
 import { SKIP_REASON_LABELS, isSkipReason } from "@/lib/applications/skipReasons";
 import { usePersistentState } from "@/lib/usePersistentState";
 import { getApplicationDescription } from "@/actions/application-actions";
+import { Dialog } from "@/components/ui/dialog";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 
 // El filtro por estado se recuerda entre visitas
 const STATUS_FILTER_KEY = "keywords:historial:estado";
@@ -68,6 +70,9 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
   const [selectedApp, setSelectedApp] = useState<JobApplication | null>(null);
   // La lista no trae las descripciones: se piden al abrir cada detalle y quedan guardadas acá
   const [descriptions, setDescriptions] = useState<Record<string, string | null>>({});
+  // Las que fallaron: el aviso va dentro del modal, porque un toast quedaría detrás de él
+  const [failedDescriptions, setFailedDescriptions] = useState<ReadonlySet<string>>(new Set());
+  const detailTitleId = useId();
 
   const openDetail = (app: JobApplication) => {
     setSelectedApp(app);
@@ -75,7 +80,7 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
     getApplicationDescription(app.id)
       .then((text) => setDescriptions((current) => ({ ...current, [app.id]: text })))
       .catch(() => {
-        toast.error("No se pudo cargar la descripción.");
+        setFailedDescriptions((current) => new Set(current).add(app.id));
         setDescriptions((current) => ({ ...current, [app.id]: null }));
       });
   };
@@ -98,7 +103,13 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
   }, [applications]);
 
   const handleDelete = async (id: string) => {
-      if (!window.confirm('¿Eliminar esta postulación? Esto es irreversible')) return;
+      const confirmed = await confirmAction({
+          title: "¿Eliminar esta postulación?",
+          description: "No se puede deshacer.",
+          confirmLabel: "Eliminar",
+          destructive: true,
+      });
+      if (!confirmed) return;
       try {
           await removeApplication(id);
           toast.success("Postulación eliminada");
@@ -414,19 +425,24 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
         </div>
       </div>
 
-      {selectedApp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 animate-in fade-in duration-200">
-          <Card className="w-full max-w-2xl max-h-[90vh] overflow-y-auto relative bg-background shadow-lg">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="absolute right-4 top-4"
-              onClick={() => setSelectedApp(null)}
-            >
-              <X className="h-4 w-4" />
-            </Button>
+      {/* Es solo lectura: se cierra también con un clic afuera */}
+      <Dialog
+        open={selectedApp !== null}
+        onClose={() => setSelectedApp(null)}
+        closedBy="any"
+        aria-labelledby={detailTitleId}
+        className="max-w-2xl"
+      >
+        {selectedApp && (
+          <Card className="relative bg-background shadow-lg">
+            {/* contents: el form no ocupa lugar en la Card, que separa a sus hijos con gap */}
+            <form method="dialog" className="contents">
+              <Button variant="ghost" size="icon" className="absolute right-4 top-4" aria-label="Cerrar">
+                <X className="h-4 w-4" aria-hidden />
+              </Button>
+            </form>
             <CardHeader>
-              <CardTitle>{selectedApp.jobTitle}</CardTitle>
+              <CardTitle id={detailTitleId} className="pr-8">{selectedApp.jobTitle}</CardTitle>
               <CardDescription>
                 Postulado el {selectedApp.date}
                 {selectedApp.link && (
@@ -451,7 +467,11 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
               <div>
                 <h4 className="font-semibold mb-2">Descripción del Puesto</h4>
                 <div className="text-sm text-muted-foreground whitespace-pre-wrap" aria-busy={selectedDescription === undefined}>
-                  {selectedDescription === undefined ? "Cargando…" : selectedDescription || "Sin descripción disponible."}
+                  {selectedDescription === undefined
+                    ? "Cargando…"
+                    : failedDescriptions.has(selectedApp.id)
+                      ? "No se pudo cargar la descripción."
+                      : selectedDescription || "Sin descripción disponible."}
                 </div>
               </div>
               
@@ -488,11 +508,13 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
               )}
             </CardContent>
             <CardFooter className="flex justify-end">
-                <Button onClick={() => setSelectedApp(null)}>Cerrar</Button>
+              <form method="dialog">
+                <Button data-autofocus="">Cerrar</Button>
+              </form>
             </CardFooter>
           </Card>
-        </div>
-      )}
+        )}
+      </Dialog>
     </div>
   );
 }

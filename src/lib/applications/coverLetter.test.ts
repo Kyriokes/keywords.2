@@ -12,6 +12,8 @@ const postToMcp = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/ia/client", () => ({ postToMcp }));
 const detectKeywords = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/keywords/dictionary", () => ({ detectKeywords }));
+const rateLimit = vi.hoisted(() => ({ isRateLimitedShared: vi.fn() }));
+vi.mock("@/lib/rateLimit", () => rateLimit);
 
 import { generateCoverLetterForApplication } from "./coverLetter";
 
@@ -47,6 +49,7 @@ beforeEach(() => {
     db.cV.findFirst.mockResolvedValue({ text: "Sergio. Node, React y Prisma en KeyWords." });
     db.coverLetter.upsert.mockResolvedValue({});
     detectKeywords.mockImplementation(fakeDetect);
+    rateLimit.isRateLimitedShared.mockResolvedValue(false);
 });
 
 const savedText = () => db.coverLetter.upsert.mock.calls[0][0].create.text;
@@ -158,6 +161,48 @@ describe("generateCoverLetterForApplication", () => {
 
         expect(result).toMatchObject({ ok: false, code: "AI_SERVICE_UNAVAILABLE" });
         expect(db.usageLog.delete).toHaveBeenCalledWith({ where: { id: "use-1" } });
+    });
+
+    it("si la IA respondió una carta inutilizable, el pedido cuenta igual para el tope", async () => {
+        postToMcp.mockResolvedValue({ text: "", providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toMatchObject({ ok: false, code: "AI_INVALID" });
+        expect(db.usageLog.delete).not.toHaveBeenCalled();
+    });
+
+    it("sin CV no se llama a la IA y el pedido no cuenta para el tope", async () => {
+        db.cV.findFirst.mockResolvedValue(null);
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toMatchObject({ ok: false, code: "NO_CV" });
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.delete).toHaveBeenCalledWith({ where: { id: "use-1" } });
+    });
+
+    it("pasado el tope de intentos por hora no llama a la IA ni registra el pedido", async () => {
+        rateLimit.isRateLimitedShared.mockResolvedValue(true);
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        expect(result).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+        expect(rateLimit.isRateLimitedShared).toHaveBeenCalledWith("cover-letter:profile-1", 30, 60 * 60 * 1000);
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+    });
+
+    it("devolver una carta que ya existe no cuenta como intento", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React", coverLetter: { text: CLEAN }, cvVariant: null,
+            profile: { userId: "user-1", user: { name: "Sergio" } },
+        });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(rateLimit.isRateLimitedShared).not.toHaveBeenCalled();
     });
 
     it("una carta generada queda registrada y no se borra", async () => {

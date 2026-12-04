@@ -1,12 +1,17 @@
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
+// Leer un CV lleva segundos. El lector de PDF y el de DOCX no se pueden cancelar: si uno se traba,
+// la plataforma corta la función al llegar a este tope en vez de dejarla ocupada el máximo del plan
+export const maxDuration = 30;
 
 import { NextRequest, NextResponse } from 'next/server';
 import mammoth from 'mammoth';
 import { auth } from '@/auth';
-import { isRateLimited } from '@/lib/rateLimit';
+import { isRateLimitedShared } from '@/lib/rateLimit';
 import { detectKeywords } from '@/lib/keywords/dictionary';
 import { withTimeout } from '@/lib/timeout';
+import { inspectDocxZip } from './docxGuard';
+import { inspectPdf, type PdfCheck } from './pdfGuard';
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const MAX_UPLOADS_PER_MINUTE = 10;
@@ -88,6 +93,13 @@ async function parsePdfWithPdf2json(buffer: Buffer): Promise<{ text: string; pag
     });
 }
 
+const PDF_REJECTIONS: Record<Exclude<PdfCheck, { ok: true }>['reason'], string> = {
+    invalid: 'No se pudo leer el archivo. Verificá que sea un PDF válido.',
+    encrypted: 'El PDF tiene contraseña o restricciones. Guardalo de nuevo sin protección o subilo como DOCX.',
+    unsupported: 'El PDF usa una compresión antigua que no podemos leer. Exportalo de nuevo o subilo como DOCX.',
+    'too-large': 'El contenido del PDF es demasiado grande para ser un CV. Exportalo de nuevo sin imágenes pesadas o subilo como DOCX.',
+};
+
 function tooLargeResponse() {
     return NextResponse.json(
         { error: 'El archivo es demasiado grande. El límite es de 5MB.' },
@@ -102,7 +114,7 @@ export async function POST(req: NextRequest) {
             return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
         }
 
-        if (isRateLimited(`parse-cv:${session.user.id}`, MAX_UPLOADS_PER_MINUTE, 60_000)) {
+        if (await isRateLimitedShared(`parse-cv:${session.user.id}`, MAX_UPLOADS_PER_MINUTE, 60_000)) {
             return NextResponse.json(
                 { error: 'Demasiados archivos en poco tiempo. Esperá un minuto e intentá de nuevo.' },
                 { status: 429 }
@@ -140,11 +152,24 @@ export async function POST(req: NextRequest) {
             if (buffer.length === 0) {
                 return NextResponse.json({ error: 'Empty PDF payload' }, { status: 400 });
             }
+            // pdf2json infla cada stream entero en memoria y sin tope: se revisa antes cuánto ocupa de verdad
+            const check = inspectPdf(buffer);
+            if (!check.ok) {
+                return NextResponse.json({ error: PDF_REJECTIONS[check.reason] }, { status: 400 });
+            }
             const { text: rawText } = await withTimeout(parsePdfWithPdf2json(buffer), PARSE_TIMEOUT_MS, 'El lector de PDF');
             text = rawText
                 .replace(/\n\s*\n/g, '\n')
                 .replace(/[ \t]+/g, ' ');
         } else if (fileType === 'docx') {
+            // mammoth descomprime el DOCX entero en memoria: se revisa antes cuánto ocupa de verdad
+            const check = inspectDocxZip(buffer);
+            if (!check.ok) {
+                const error = check.reason === 'invalid'
+                    ? 'No se pudo leer el archivo. Verificá que sea un DOCX válido.'
+                    : 'El contenido del DOCX es demasiado grande para ser un CV. Guardalo de nuevo sin imágenes pesadas e intentá otra vez.';
+                return NextResponse.json({ error }, { status: 400 });
+            }
             const result = await withTimeout(mammoth.extractRawText({ buffer }), PARSE_TIMEOUT_MS, 'El lector de DOCX');
             text = result.value;
         } else {

@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
+import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
@@ -124,7 +125,15 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     const [busy, setBusy] = useState<'save' | 'generate' | null>(null)
 
     const generate = async () => {
-        if (saved && !window.confirm('¿Reemplazar la carta actual por una nueva?')) return
+        if (saved) {
+            const confirmed = await confirmAction({
+                title: '¿Reemplazar la carta actual?',
+                description: 'La IA escribe una nueva y la que tenés guardada se pierde.',
+                confirmLabel: 'Reemplazar',
+                destructive: true,
+            })
+            if (!confirmed) return
+        }
         setBusy('generate')
         try {
             const result = await generateApplicationCoverLetter(item.id)
@@ -286,7 +295,12 @@ function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (m
     const count = ready.filter((item) => item.score !== null && item.score >= minScore).length
 
     const approve = async () => {
-        if (!window.confirm(`¿Aprobar ${count} ofertas con match de ${minScore}% o más? Claude va a postular a todas las aprobadas.`)) return
+        const confirmed = await confirmAction({
+            title: `¿Aprobar ${count} ofertas?`,
+            description: `Son las que tienen match de ${minScore}% o más. Claude va a postular a todas las aprobadas.`,
+            confirmLabel: `Aprobar ${count}`,
+        })
+        if (!confirmed) return
         setBusy(true)
         try {
             const result = await approveQueueByScore(minScore)

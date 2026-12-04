@@ -1,4 +1,5 @@
 import "server-only";
+import prisma from "@/lib/prisma";
 
 interface Window {
     stamps: number[];
@@ -38,4 +39,51 @@ export function isRateLimited(key: string, max: number, windowMs: number, cost =
 /** Claves que el límite está siguiendo; solo para las pruebas. */
 export function trackedKeys(): string[] {
     return Array.from(hits.keys());
+}
+
+// Las filas vencidas se borran a lo sumo una vez por minuto y por instancia, y con margen
+// por si el reloj de la base y el de la instancia no coinciden
+const SHARED_SWEEP_INTERVAL_MS = 60_000;
+const SHARED_SWEEP_MARGIN_MS = 60_000;
+let lastSharedSweep = 0;
+
+async function sweepShared(now: number) {
+    if (now - lastSharedSweep < SHARED_SWEEP_INTERVAL_MS && now >= lastSharedSweep) return;
+    lastSharedSweep = now;
+    try {
+        await prisma.rateLimitBucket.deleteMany({ where: { resetAt: { lt: new Date(now - SHARED_SWEEP_MARGIN_MS) } } });
+    } catch (error) {
+        // La limpieza es de mantenimiento: si falla, el límite sigue funcionando igual
+        console.error("No se pudieron borrar los límites vencidos", error);
+    }
+}
+
+/**
+ * Límite por clave compartido entre todas las instancias: el contador vive en Postgres (RateLimitBucket).
+ * Ventana fija: el primer pedido abre una ventana de `windowMs` y cada pedido suma uno, también los frenados.
+ * Una sola sentencia atómica, así dos pedidos simultáneos no pueden leer el mismo contador.
+ * Devuelve true cuando el pedido supera `limit`. Si la base falla cuenta en la memoria del proceso
+ * (isRateLimited): no deja pasar todo ni tumba el pedido.
+ */
+export async function isRateLimitedShared(key: string, limit: number, windowMs: number): Promise<boolean> {
+    const windowMillis = Math.max(1, Math.ceil(windowMs));
+    try {
+        // La hora la pone la base, para que todas las instancias midan la ventana con el mismo reloj.
+        // resetAt es TIMESTAMP sin zona y Prisma lo lee como UTC: por eso el AT TIME ZONE 'UTC'.
+        const rows = await prisma.$queryRaw<{ count: number | bigint }[]>`
+            INSERT INTO "RateLimitBucket" ("key", "count", "resetAt")
+            VALUES (${key}, 1, (now() AT TIME ZONE 'UTC') + (${windowMillis}::bigint * interval '1 millisecond'))
+            ON CONFLICT ("key") DO UPDATE SET
+                "count" = CASE WHEN "RateLimitBucket"."resetAt" <= (now() AT TIME ZONE 'UTC') THEN 1 ELSE "RateLimitBucket"."count" + 1 END,
+                "resetAt" = CASE WHEN "RateLimitBucket"."resetAt" <= (now() AT TIME ZONE 'UTC') THEN EXCLUDED."resetAt" ELSE "RateLimitBucket"."resetAt" END
+            RETURNING "count"`;
+        const count = Number(rows[0]?.count);
+        if (!Number.isFinite(count)) throw new Error("RateLimitBucket no devolvió el contador");
+
+        await sweepShared(Date.now());
+        return count > limit;
+    } catch (error) {
+        console.error("Límite compartido no disponible; se cuenta en memoria", error);
+        return isRateLimited(key, limit, windowMs);
+    }
 }

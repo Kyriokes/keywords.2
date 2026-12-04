@@ -192,6 +192,51 @@
   select {
     transition-timing-function: var(--fluid);
   }
+
+  /* Modales nativos (components/ui/dialog.tsx). En base para que las utilidades los ajusten. */
+  dialog[data-slot="dialog"] {
+    margin: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    max-height: calc(100dvh - 2rem);
+  }
+
+  /* Sin esto, scrollear sobre el fondo o dentro del modal mueve la página de atrás */
+  dialog[data-slot="dialog"]:modal {
+    overscroll-behavior: contain;
+  }
+
+  dialog[data-slot="dialog"]::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background-color: rgb(0 0 0 / 0.55);
+    backdrop-filter: blur(4px);
+  }
+
+  /* Solo se anima la entrada: al cerrar, React ya desmontó el contenido */
+  dialog[data-slot="dialog"][open] {
+    transition: opacity 200ms var(--fluid), scale 200ms var(--fluid);
+
+    @starting-style {
+      opacity: 0;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      @starting-style {
+        scale: 0.96;
+      }
+    }
+  }
+
+  dialog[data-slot="dialog"][open]::backdrop {
+    transition: background-color 200ms var(--fluid);
+
+    @starting-style {
+      background-color: rgb(0 0 0 / 0);
+    }
+  }
 }
 
 /* ---------- Landing ---------- */

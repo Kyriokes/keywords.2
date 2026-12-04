@@ -3,6 +3,7 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { withProfileLock } from "@/lib/profileLock"
 import { LIMITS, cvFileSchema, uploadCvSchema, firstIssueMessage, type ActionResult } from "@/lib/validation"
 import { detectKeywords, keywordName, lookupTerms } from "@/lib/keywords/dictionary"
 
@@ -34,32 +35,42 @@ export async function uploadCV(data: { name: string; text: string; keywords: str
 
   if (!profile) throw new Error("Profile not found")
 
-  // Check if it's the first CV to make it primary automatically
-  const count = await prisma.cV.count({
-    where: { profileId: profile.id }
-  })
-
-  if (count >= LIMITS.cvsPerProfile) {
-    return {
-      ok: false,
-      code: "LIMIT_REACHED",
-      message: `Alcanzaste el máximo de ${LIMITS.cvsPerProfile} CVs. Eliminá alguno para subir otro.`
-    }
+  const profileId = profile.id
+  const limitReached: ActionResult = {
+    ok: false,
+    code: "LIMIT_REACHED",
+    message: `Alcanzaste el máximo de ${LIMITS.cvsPerProfile} CVs. Eliminá alguno para subir otro.`
   }
 
+  // Chequeo rápido sin candado, para no detectar keywords de un CV que no va a entrar
+  if (await prisma.cV.count({ where: { profileId } }) >= LIMITS.cvsPerProfile) return limitReached
+
+  // La detección va afuera del candado: recorre el diccionario y puede tardar
   const keywordIds = (await cvKeywordIds(input.text, input.keywords)).slice(0, LIMITS.cvKeywords)
 
-  await prisma.cV.create({
-    data: {
-      name: input.name,
-      text: input.text,
-      isPrimary: count === 0,
-      profileId: profile.id,
-      keywords: {
-        create: keywordIds.map(keywordId => ({ keywordId }))
+  // Contar y crear con el candado del perfil: dos subidas simultáneas no pasan el tope
+  // ni dejan dos CVs principales
+  const created = await withProfileLock(profileId, async (tx) => {
+    const count = await tx.cV.count({
+      where: { profileId }
+    })
+    if (count >= LIMITS.cvsPerProfile) return false
+
+    await tx.cV.create({
+      data: {
+        name: input.name,
+        text: input.text,
+        // Check if it's the first CV to make it primary automatically
+        isPrimary: count === 0,
+        profileId,
+        keywords: {
+          create: keywordIds.map(keywordId => ({ keywordId }))
+        }
       }
-    }
+    })
+    return true
   })
+  if (!created) return limitReached
 
   revalidatePath('/user/profile')
   return { ok: true, data: undefined }
