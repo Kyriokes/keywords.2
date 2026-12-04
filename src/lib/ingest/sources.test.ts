@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    MAX_JSON_BYTES,
+    MAX_TEXT_BYTES,
+    fetchAtsBoard,
     fetchGetOnBoard,
+    getText,
     htmlToText,
+    mapLimit,
     monthlyUsd,
     parseAshby,
     parseAtsBoard,
@@ -380,5 +385,109 @@ describe("parseAtsBoard", () => {
         expect(parseAtsBoard("workday:acme")).toBeNull();
         expect(parseAtsBoard("greenhouse:../admin")).toBeNull();
         expect(parseAtsBoard("stripe")).toBeNull();
+    });
+});
+
+describe("tamaño de las respuestas", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Una respuesta que no termina nunca: manda bloques de 1 MB mientras se los pidan. */
+    const endless = () => {
+        let sent = 0;
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                sent++;
+                controller.enqueue(new Uint8Array(1_000_000).fill(32));
+            },
+        });
+        return { response: new Response(body), blocks: () => sent };
+    };
+
+    it("getText devuelve la página cuando entra en el tope", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response("<p>Programador — ñandú</p>")));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).resolves.toBe("<p>Programador — ñandú</p>");
+    });
+
+    it("getText corta una página que no termina nunca en vez de leerla entera", async () => {
+        const { response, blocks } = endless();
+        vi.stubGlobal("fetch", vi.fn(async () => response));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/supera/);
+        // Deja de pedir apenas pasa el tope (más lo que el stream ya tenía en cola)
+        expect(blocks() * 1_000_000).toBeLessThan(MAX_TEXT_BYTES + 4_000_000);
+    });
+
+    it("no lee el cuerpo si el portal ya avisa que es más grande que el tope", async () => {
+        const cancel = vi.fn();
+        const body = new ReadableStream<Uint8Array>({ pull: (controller) => controller.enqueue(new Uint8Array(10)), cancel });
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { headers: { "content-length": String(MAX_TEXT_BYTES + 1) } })));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/supera/);
+        expect(cancel).toHaveBeenCalled();
+    });
+
+    it("el JSON de un ATS también tiene tope", async () => {
+        const { response, blocks } = endless();
+        vi.stubGlobal("fetch", vi.fn(async () => response));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow(/supera/);
+        expect(blocks() * 1_000_000).toBeLessThan(MAX_JSON_BYTES + 4_000_000);
+    });
+
+    it("un JSON normal se lee igual que antes", async () => {
+        const board = { jobs: [{ id: 7, title: "Full Stack Developer", absolute_url: "https://boards.greenhouse.io/acme/jobs/7", content: "<p>React y Node</p>" }] };
+        vi.stubGlobal("fetch", vi.fn(async () => Response.json(board)));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toEqual([
+            expect.objectContaining({ externalId: "acme:7", description: "React y Node" }),
+        ]);
+    });
+});
+
+describe("pedidos a la vez", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("mapLimit respeta el tope y devuelve los resultados en orden", async () => {
+        let running = 0;
+        let peak = 0;
+        const results = await mapLimit([5, 1, 4, 2, 3, 0], 2, async (value) => {
+            peak = Math.max(peak, ++running);
+            await new Promise((resolve) => setTimeout(resolve, value));
+            running--;
+            return value * 10;
+        });
+
+        expect(results).toEqual([50, 10, 40, 20, 30, 0]);
+        expect(peak).toBe(2);
+    });
+
+    it("SmartRecruiters pide los detalles de a pocos, no los 40 juntos", async () => {
+        let running = 0;
+        let peak = 0;
+        const posting = (id: string) => ({
+            id,
+            name: "Full Stack Developer",
+            postingUrl: `https://jobs.smartrecruiters.com/Endava/${id}`,
+            jobAd: { sections: { jobDescription: { text: "<p>React</p>" } } },
+        });
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) => {
+                if (url.includes("/postings?")) return Response.json({ content: Array.from({ length: 60 }, (_, index) => ({ id: String(index) })) });
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                running--;
+                const id = url.split("/").pop()!;
+                // Un detalle que falla no tira abajo el resto
+                return id === "3" ? new Response("no", { status: 500 }) : Response.json(posting(id));
+            })
+        );
+
+        const jobs = await fetchAtsBoard("smartrecruiters", "endava");
+
+        expect(jobs.map((job) => job.externalId)).toEqual(Array.from({ length: 40 }, (_, index) => `endava:${index}`).filter((id) => id !== "endava:3"));
+        expect(peak).toBeGreaterThan(1);
+        expect(peak).toBeLessThanOrEqual(5);
     });
 });

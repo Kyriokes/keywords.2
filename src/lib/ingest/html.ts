@@ -21,18 +21,68 @@ export function decodeEntities(text: string): string {
 /** Saca los caracteres nulos: PostgreSQL no los acepta en un texto y la oferta no se podría guardar. */
 export const stripNul = (text: string) => text.replace(/\u0000/g, "");
 
+/**
+ * Tope de lo que se convierte de un HTML. El texto lo escribe quien publica la oferta: sin tope, un aviso
+ * enorme frenaba la búsqueda de todos. Un aviso real ocupa unos pocos KB y de la descripción se guardan 40.000 caracteres.
+ */
+export const MAX_HTML_LENGTH = 500_000;
+
+/**
+ * Saca los bloques <script>…</script> y <style>…</style>, como /<(script|style)[\s\S]*?<\/\1>/gi pero en tiempo
+ * lineal: el cierre de cada tipo se busca siempre hacia adelante y, si ya no queda ninguno, no se vuelve a buscar.
+ * La regex recorría el resto del texto por cada "<script" sin cierre.
+ */
+function stripScriptAndStyle(text: string): string {
+    const opener = /<(script|style)/gi;
+    const closers = { script: /<\/script>/gi, style: /<\/style>/gi };
+    // Dónde empieza el próximo cierre de cada tipo: -1 si todavía no se buscó, null si no queda ninguno
+    const nextClose: Record<"script" | "style", number | null> = { script: -1, style: -1 };
+    let out = "";
+    let position = 0;
+    for (let match = opener.exec(text); match; match = opener.exec(text)) {
+        const name = match[1].toLowerCase() as "script" | "style";
+        const from = opener.lastIndex;
+        let close = nextClose[name];
+        if (close !== null && close < from) {
+            closers[name].lastIndex = from;
+            close = closers[name].exec(text)?.index ?? null;
+            nextClose[name] = close;
+        }
+        if (close === null) continue;
+        out += text.slice(position, match.index);
+        position = close + name.length + 3;
+        opener.lastIndex = position;
+    }
+    return out + text.slice(position);
+}
+
+/**
+ * Reemplaza cada tag que empieza con `opener` y sigue hasta el próximo ">", como `opener[^>]*>` pero en tiempo
+ * lineal: si no queda ningún ">", se termina (la regex volvía a recorrer el resto por cada "<").
+ * `minInner` es cuántos caracteres tiene que haber antes del ">".
+ */
+function replaceTags(text: string, opener: RegExp, minInner: number, replacement: string): string {
+    let out = "";
+    let position = 0;
+    for (let match = opener.exec(text); match; match = opener.exec(text)) {
+        const end = text.indexOf(">", opener.lastIndex);
+        if (end < 0) break;
+        if (end - opener.lastIndex < minInner) continue;
+        out += text.slice(position, match.index) + replacement;
+        position = end + 1;
+        opener.lastIndex = position;
+    }
+    return out + text.slice(position);
+}
+
 /** HTML a texto plano conservando los saltos de párrafo y las viñetas. */
 export function htmlToText(rawHtml: string): string {
-    const html = stripNul(rawHtml);
+    // El tope va antes que cualquier otra cosa: todo lo que sigue recorre el texto entero
+    const html = stripNul(rawHtml.length > MAX_HTML_LENGTH ? rawHtml.slice(0, MAX_HTML_LENGTH) : rawHtml);
     // Greenhouse manda el HTML con las entidades escapadas (&lt;p&gt;): primero se decodifica
     const source = /&lt;\/?[a-z]/i.test(html) ? decodeEntities(html) : html;
-    return decodeEntities(
-        source
-            .replace(/<(script|style)[\s\S]*?<\/\1>/gi, "")
-            .replace(/<li[^>]*>/gi, "\n• ")
-            .replace(/<\/(p|div|h[1-6]|ul|ol)>|<br\s*\/?>/gi, "\n")
-            .replace(/<[^>]+>/g, "")
-    )
+    const withBullets = replaceTags(stripScriptAndStyle(source), /<li/gi, 0, "\n• ");
+    return decodeEntities(replaceTags(withBullets.replace(/<\/(p|div|h[1-6]|ul|ol)>|<br\s*\/?>/gi, "\n"), /</g, 1, ""))
         .replace(/[ \t]+/g, " ")
         .replace(/\n\s*\n\s*/g, "\n\n")
         .trim();

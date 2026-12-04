@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { aliasKey, buildTextIndex, matchText, textMentions, tokenizeText, type AliasIndex } from "./core";
+import { aliasKey, buildTextIndex, cleanToken, matchText, textMentions, tokenizeText, type AliasIndex } from "./core";
 
 function indexOf(entries: Array<[name: string, id: string, exactText?: string]>): AliasIndex {
     return new Map(entries.map(([name, keywordId, exactText]) => [aliasKey(name), { keywordId, exactText }]));
@@ -130,5 +130,23 @@ describe("textMentions", () => {
 
     it("no matchea una clave vacía", () => {
         expect(textMentions(cv, { aliasText: "" })).toBe(false);
+    });
+});
+
+describe("cleanToken", () => {
+    it("quita la puntuación de apertura y de cierre", () => {
+        expect(cleanToken("(React.")).toBe("React");
+        expect(cleanToken('"Node.js",')).toBe("Node.js");
+        expect(cleanToken("C#")).toBe("C#");
+        expect(cleanToken("etc...")).toBe("etc");
+        expect(cleanToken("...")).toBe("");
+    });
+
+    it("es lineal con un token larguísimo de puntos", () => {
+        const token = `a${".".repeat(200_000)}b`;
+        const start = performance.now();
+        expect(cleanToken(token)).toBe(token);
+        expect(tokenizeText(`${token} ${".".repeat(200_000)}`).length).toBe(1);
+        expect(performance.now() - start).toBeLessThan(500);
     });
 });

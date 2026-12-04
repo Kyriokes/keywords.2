@@ -82,6 +82,9 @@ model Profile {
   searchRuns     SearchRun[]
   ingestedOffers IngestedOffer[]
 
+  // Keywords que este perfil sumó al diccionario
+  createdKeywords Keyword[]
+
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 }
@@ -369,12 +372,23 @@ model AgentToken {
   prefix     String // Primeros caracteres, para reconocerlo en la lista
   lastUsedAt DateTime?
   revokedAt  DateTime?
+  expiresAt  DateTime? // Vencimiento; null = token anterior a los vencimientos
   createdAt  DateTime  @default(now())
 
   userId String
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+}
+
+// Contador de pedidos por clave, compartido entre todas las instancias (src/lib/rateLimit.ts).
+// Solo se escribe con SQL crudo: la sentencia que suma y reinicia la ventana tiene que ser atómica.
+model RateLimitBucket {
+  key     String   @id // "mcp:<tokenId>", "parse-cv:<userId>"...
+  count   Int
+  resetAt DateTime // Cuándo termina la ventana actual (UTC)
+
+  @@index([resetAt])
 }
 
 // ==========================================
@@ -443,6 +457,11 @@ model Keyword {
   isApproved    Boolean @default(false) // true = entrada verificada del diccionario
   isBlocked     Boolean @default(false) // Ruido: no se muestra ni cuenta en métricas
   source        String? // Origen: "seed", "onet", "admin", "user"
+  createdAt     DateTime @default(now())
+
+  // Perfil que la creó, para poner un tope de keywords nuevas por usuario y día; null = semilla, admin o anterior al campo
+  createdByProfileId String?
+  createdBy          Profile? @relation(fields: [createdByProfileId], references: [id], onDelete: SetNull)
 
   // Relación 1:N con Alias (Familias Semánticas)
   aliases KeywordAlias[]
@@ -452,6 +471,7 @@ model Keyword {
   jobApplications JobApplicationKeyword[]
 
   @@index([canonicalText])
+  @@index([createdByProfileId, createdAt])
 }
 
 // Nuevo modelo para soportar variaciones (ej: "React.js", "ReactJS" -> "react")

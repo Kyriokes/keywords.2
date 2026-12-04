@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -60,10 +61,15 @@ export function DictionaryQueue() {
 
   const mergeAllKnown = async () => {
     if (!queue) return;
-    const question = queue.knownAliases === 1
-      ? "Hay 1 término pendiente que el diccionario ya conoce como alias. ¿Fusionarlo con su entrada?"
-      : `Hay ${queue.knownAliases} términos pendientes que el diccionario ya conoce como alias. ¿Fusionarlos con sus entradas?`;
-    if (!confirm(question)) return;
+    const one = queue.knownAliases === 1;
+    const confirmed = await confirmAction({
+      title: one ? "¿Fusionar 1 término?" : `¿Fusionar ${queue.knownAliases} términos?`,
+      description: one
+        ? "Hay 1 término pendiente que el diccionario ya conoce como alias. Se fusiona con su entrada."
+        : `Hay ${queue.knownAliases} términos pendientes que el diccionario ya conoce como alias. Se fusionan con sus entradas.`,
+      confirmLabel: "Fusionar",
+    });
+    if (!confirmed) return;
 
     setMerging(true);
     try {

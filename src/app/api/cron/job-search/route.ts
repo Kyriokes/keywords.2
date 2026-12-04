@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import prisma from "@/lib/prisma";
-import { runAndRecord, type FetchCache } from "@/lib/ingest/run";
+import { runScheduledSearch, type FetchCache } from "@/lib/ingest/run";
 import { SEARCH_SETTINGS_SELECT } from "@/lib/ingest/settings";
 
 // Búsqueda diaria de ofertas para todos los que la activaron. La llama el cron de Vercel
@@ -10,6 +10,10 @@ export const maxDuration = 300;
 
 // Margen antes del límite de la función: los que no entran hoy van primero mañana
 const TIME_BUDGET_MS = 240_000;
+// Tope de un perfil: uno solo no se puede llevar todo el tiempo de los demás
+const PROFILE_TIMEOUT_MS = 90_000;
+// Con menos que esto no se empieza otro perfil: se lo cortaría por la mitad
+const MIN_PROFILE_MS = 30_000;
 
 function isAuthorized(request: Request): boolean {
     const secret = process.env.CRON_SECRET;
@@ -29,22 +33,24 @@ export async function GET(request: Request) {
         where: { enabled: true },
         // Los que hace más tiempo que no se buscan, primero
         orderBy: { lastRunAt: { sort: "asc", nulls: "first" } },
-        select: SEARCH_SETTINGS_SELECT,
+        select: { ...SEARCH_SETTINGS_SELECT, lastRunAt: true },
     });
 
     const cache: FetchCache = new Map();
     let processed = 0;
     let created = 0;
+    let failed = 0;
     for (const settings of pending) {
-        if (Date.now() - started > TIME_BUDGET_MS) break;
-        try {
-            const result = await runAndRecord(settings.profileId, settings, cache, "CRON");
-            created += result.created;
-        } catch (error) {
-            console.error(`Job search failed for ${settings.profileId}:`, error);
-        }
+        const remaining = TIME_BUDGET_MS - (Date.now() - started);
+        // Los que no llegan a empezar no se reservan: quedan primeros para la próxima corrida
+        if (remaining < MIN_PROFILE_MS) break;
+        // Cada perfil reserva su corrida antes de buscar y tiene su propio tope (ver runScheduledSearch)
+        const outcome = await runScheduledSearch(settings, cache, Math.min(PROFILE_TIMEOUT_MS, remaining));
+        if (outcome.status === "SKIPPED") continue;
+        if (outcome.status === "DONE") created += outcome.created;
+        else failed++;
         processed++;
     }
 
-    return Response.json({ processed, total: pending.length, created });
+    return Response.json({ processed, total: pending.length, created, failed });
 }

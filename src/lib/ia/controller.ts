@@ -4,15 +4,23 @@ import { postToMcp } from "./client";
 import tryParseJsonFromText from "./helpers/tryParseJsonFromText";
 import validateAiResponse, { limitAiResponse } from "./helpers/validateAiResponse";
 import { buildPromptManual, buildPromptAuto } from "./helpers/buildPrompt";
-import type { ProcessJobResult } from "./types";
+import { limitExcludedProviders } from "./helpers/limitExcludedProviders";
+import type { AiResponse, ProcessJobResult } from "./types";
 import { auth } from "@/auth";
 import prisma from "@/lib/prisma";
 import { providerManager } from "./providerManager";
-import { isProviderId } from "./providers/ids";
+import { isProviderConfigured } from "./providers/factory";
+import { PROVIDER_IDS } from "./providers/ids";
 import { standardizeOfferKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { checkAndConsumeQuota, refundQuota } from "@/lib/quota.service";
+import { isRateLimitedShared } from "@/lib/rateLimit";
 import { LIMITS } from "@/lib/validation";
+
+// Intentos de análisis por usuario y por hora, salgan bien o mal. La cuota diaria se devuelve cuando
+// la IA no responde; este tope no, así un pedido armado para fallar no se puede repetir sin límite.
+const ANALYSIS_ATTEMPTS_PER_HOUR = 30;
+const HOUR_MS = 60 * 60 * 1000;
 
 export async function processJobApplication(
     jobTitle: string,
@@ -41,9 +49,17 @@ export async function processJobApplication(
         return { ok: false, code: "INVALID_INPUT" };
     }
 
-    const excludeProviders = Array.isArray(opts?.excludeProviders)
-        ? opts.excludeProviders.filter(isProviderId)
-        : [];
+    // La lista la manda el cliente: se acota para que no pueda elegir qué proveedor lo atiende
+    const excludeProviders = limitExcludedProviders(
+        opts?.excludeProviders,
+        PROVIDER_IDS.filter((id) => id !== "ollama" && isProviderConfigured(id))
+    );
+
+    // ─── 2b. TOPE DE INTENTOS (independiente del resultado) ─────────────────
+    // ProcessJobResult no tiene un código propio para esto: para la UI es "probá de nuevo en un rato".
+    if (await isRateLimitedShared(`analyze:${userId}`, ANALYSIS_ATTEMPTS_PER_HOUR, HOUR_MS)) {
+        return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
+    }
 
     // ─── 3. VERIFICAR Y CONSUMIR QUOTA ──────────────────────────────────────
     const quotaResult = await checkAndConsumeQuota(userId);
@@ -67,55 +83,64 @@ export async function processJobApplication(
         ? buildPromptAuto(combined)
         : buildPromptManual(combined);
 
+    let raw: string;
+    let providerId: string;
     try {
-        const { text: raw, providerId } = await postToMcp(prompt, { excludeProviders });
-
-        const parsed = tryParseJsonFromText(raw);
-        if (!validateAiResponse(parsed)) throw new Error("schema mismatch");
-
-        const data = limitAiResponse(parsed);
-        data.provider = providerId;
-
-        // ─── 5. ESTANDARIZAR CONTRA EL DICCIONARIO ──────────────────────────
-        // Si falla, el usuario igual recibe lo que devolvió la IA; al guardar se vuelve a intentar.
-        try {
-            data.palabrasClave = await standardizeOfferKeywords(
-                data.palabrasClave,
-                jobDescription,
-                LIMITS.applicationKeywords
-            );
-            if (data.puesto) {
-                const classified = await classifyJobTitle(data.puesto);
-                data.rol = classified.roleName ?? undefined;
-                data.seniority = classified.seniority ?? undefined;
-            }
-        } catch (e) {
-            console.error("Error standardizing keywords:", e);
-        }
-
-        // ─── 6. PERSISTIR STATS ─────────────────────────────────────────────
-        // Se espera a que termine: el feedback posterior solo cuenta contra generaciones registradas.
-        try {
-            const profile = await prisma.profile.findUnique({
-                where: { userId },
-                select: { id: true }
-            });
-            if (profile) {
-                await providerManager.persistGeneration(profile.id, providerId);
-            }
-        } catch (e) {
-            console.error("Error logging stats:", e);
-        }
-
-        return { ok: true, data };
-
+        ({ text: raw, providerId } = await postToMcp(prompt, { excludeProviders }));
     } catch (err) {
         console.error("AI controller: Error connecting to AI service:", err);
 
-        // El usuario no recibió nada: se le devuelve el análisis descontado
+        // Ningún proveedor llegó a responder: se le devuelve el análisis descontado
         if (quotaResult.consumed) {
             await refundQuota(userId).catch((e) => console.error("Error refunding quota:", e));
         }
         return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
     }
+
+    // Desde acá la IA ya respondió y el análisis queda cobrado aunque la respuesta no sirva:
+    // el texto de la oferta lo controla el usuario y puede forzar una respuesta inválida.
+    let data: AiResponse;
+    try {
+        const parsed = tryParseJsonFromText(raw);
+        if (!validateAiResponse(parsed)) throw new Error("schema mismatch");
+
+        data = limitAiResponse(parsed);
+        data.provider = providerId;
+    } catch (err) {
+        console.error("AI controller: Invalid AI response:", err);
+        return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
+    }
+
+    // ─── 5. ESTANDARIZAR CONTRA EL DICCIONARIO ──────────────────────────
+    // Si falla, el usuario igual recibe lo que devolvió la IA; al guardar se vuelve a intentar.
+    try {
+        data.palabrasClave = await standardizeOfferKeywords(
+            data.palabrasClave,
+            jobDescription,
+            LIMITS.applicationKeywords
+        );
+        if (data.puesto) {
+            const classified = await classifyJobTitle(data.puesto);
+            data.rol = classified.roleName ?? undefined;
+            data.seniority = classified.seniority ?? undefined;
+        }
+    } catch (e) {
+        console.error("Error standardizing keywords:", e);
+    }
+
+    // ─── 6. PERSISTIR STATS ─────────────────────────────────────────────
+    // Se espera a que termine: el feedback posterior solo cuenta contra generaciones registradas.
+    try {
+        const profile = await prisma.profile.findUnique({
+            where: { userId },
+            select: { id: true }
+        });
+        if (profile) {
+            await providerManager.persistGeneration(profile.id, providerId);
+        }
+    } catch (e) {
+        console.error("Error logging stats:", e);
+    }
+
+    return { ok: true, data };
 }

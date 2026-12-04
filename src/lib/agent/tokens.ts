@@ -14,6 +14,29 @@ export function hashAgentToken(token: string): string {
     return createHash("sha256").update(token).digest("hex");
 }
 
+/** Un token vale 90 días desde que se crea, y también caduca si pasa 90 días sin usarse. */
+export const AGENT_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+
+interface TokenDates {
+    expiresAt: Date | null;
+    createdAt: Date;
+}
+
+/**
+ * Cuándo vence un token. Los anteriores a los vencimientos (expiresAt null) vencen a los 90 días
+ * de creados: no se cortan de golpe, pero tampoco quedan válidos para siempre.
+ */
+export function agentTokenExpiry(token: TokenDates): Date {
+    return token.expiresAt ?? new Date(token.createdAt.getTime() + AGENT_TOKEN_TTL_MS);
+}
+
+/** true si el token ya venció o si lleva 90 días sin usarse (sin uso, se cuenta desde que se creó). */
+export function isAgentTokenExpired(token: TokenDates & { lastUsedAt: Date | null }, now = new Date()): boolean {
+    if (agentTokenExpiry(token).getTime() <= now.getTime()) return true;
+    const lastActivity = token.lastUsedAt ?? token.createdAt;
+    return now.getTime() - lastActivity.getTime() > AGENT_TOKEN_TTL_MS;
+}
+
 /** Los primeros caracteres del token, para identificarlo en la lista sin revelarlo. */
 export function tokenDisplayPrefix(token: string): string {
     return token.slice(0, AGENT_TOKEN_PREFIX.length + 6);

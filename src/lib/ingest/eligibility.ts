@@ -171,22 +171,28 @@ const LANGUAGE_WINDOW = 40;
 const TRAVEL =
     /\b(travel|viajar|viajes?)\b[^.\n]{0,30}\b(required|mandatory|monthly|quarterly|weekly|mensual(es)?|trimestral(es)?|semanal(es)?|\d{1,2}\s?%)|\b(required|mandatory|monthly|quarterly|weekly|mensual|trimestral|\d{1,2}\s?%)\b[^.\n]{0,30}\b(travel|viajar|viajes?)\b/;
 
+// Los espacios van de a uno (`\s?`) y no con `\s*`: dos `\s*` seguidos frente a miles de espacios
+// hacen backtracking cuadrático, y una oferta armada así trababa el cron varios segundos.
+// extractYearsRequired junta antes cada tira de espacios en uno solo.
 const YEARS_PATTERNS = [
     // "3+ years of experience", "3-5 years experience", "4 years professional experience"
-    /(?<![\d.])(\d{1,2})\s*\+?\s*(?:(?:-|–|to)\s*\d{1,2}\s*\+?\s*)?(?:years?|yrs?)'?(?=[^.\n]{0,40}?\b(?:experience|exp)\b)/gi,
+    /(?<![\d.])(\d{1,2})\s?\+?\s?(?:(?:-|–|to)\s?\d{1,2}\s?\+?\s?)?(?:years?|yrs?)'?(?=[^.\n]{0,40}?\b(?:experience|exp)\b)/gi,
     // "experience of 5+ years", "experience: 3 years"
-    /\bexperience\b[^.\n]{0,25}?(?<![\d.])(\d{1,2})\s*\+?\s*(?:years?|yrs?)\b/gi,
+    /\bexperience\b[^.\n]{0,25}?(?<![\d.])(\d{1,2})\s?\+?\s?(?:years?|yrs?)\b/gi,
     // "al menos 2 años de experiencia", "3 a 5 años de experiencia"
-    /(?<![\d.])(\d{1,2})\s*\+?\s*(?:(?:-|–|a)\s*\d{1,2}\s*)?años?(?=[^.\n]{0,40}?\bexperiencia\b)/gi,
+    /(?<![\d.])(\d{1,2})\s?\+?\s?(?:(?:-|–|a)\s?\d{1,2}\s?)?años?(?=[^.\n]{0,40}?\bexperiencia\b)/gi,
     // "experiencia mínima de 5 años"
-    /\bexperiencia\b[^.\n]{0,30}?(?<![\d.])(\d{1,2})\s*\+?\s*años?/gi,
+    /\bexperiencia\b[^.\n]{0,30}?(?<![\d.])(\d{1,2})\s?\+?\s?años?/gi,
 ];
 
 /** Años de experiencia que pide la oferta (el mayor de los requisitos); null si no los dice. */
 export function extractYearsRequired(text: string): number | null {
+    // Cada tira de espacios (también los Unicode) queda en uno solo, o en un salto de línea si
+    // tenía alguno, para que los patrones no crucen más líneas que antes
+    const compact = text.replace(/\s+/g, (run) => (run.includes("\n") ? "\n" : " "));
     let max: number | null = null;
     for (const pattern of YEARS_PATTERNS) {
-        for (const match of text.matchAll(pattern)) {
+        for (const match of compact.matchAll(pattern)) {
             const years = Number(match[1]);
             if (years > 0 && years <= MAX_PLAUSIBLE_YEARS && (max === null || years > max)) max = years;
         }

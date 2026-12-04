@@ -4,9 +4,11 @@ import prisma from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { isProviderId, type ProviderId } from "@/lib/ia/providers/ids";
 import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
+import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { computeMatchScore } from "./prepare";
 import { LIMITS, createApplicationSchema, firstIssueMessage, type ActionResult } from "@/lib/validation";
+import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 
 export const applicationInclude = {
     keywords: {
@@ -17,6 +19,16 @@ export const applicationInclude = {
 } satisfies Prisma.JobApplicationInclude;
 
 export type ApplicationWithRelations = Prisma.JobApplicationGetPayload<{ include: typeof applicationInclude }>;
+
+type Rejection = { ok: false; code: string; message: string };
+
+const limitReached: Rejection = {
+    ok: false,
+    code: "LIMIT_REACHED",
+    message: `Alcanzaste el máximo de ${LIMITS.applicationsPerProfile} postulaciones.`,
+};
+const duplicateLink: Rejection = { ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." };
+const storageFull: Rejection = { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
 
 /**
  * Crea una postulación en el perfil indicado. La comparten la carga desde la app y el agente:
@@ -35,6 +47,8 @@ export async function createApplicationForProfile(
 
     // Los controles y lo que hace falta para crearla no dependen entre sí: van en paralelo.
     // La búsqueda automática crea decenas por corrida y cada viaje a la base suma.
+    // Este control es el descarte rápido (no gasta diccionario ni clasificación en un pedido que no entra);
+    // el que vale es el que se repite más abajo, dentro del candado del perfil.
     const [total, duplicate, position, activeCv] = await Promise.all([
         prisma.jobApplication.count({ where: { profileId } }),
         input.link
@@ -48,24 +62,17 @@ export async function createApplicationForProfile(
             : null,
         prisma.cV.findFirst({ where: { profileId, isPrimary: true }, select: { id: true } }),
     ]);
-    if (total >= LIMITS.applicationsPerProfile) {
-        return {
-            ok: false,
-            code: "LIMIT_REACHED",
-            message: `Alcanzaste el máximo de ${LIMITS.applicationsPerProfile} postulaciones.`,
-        };
-    }
-    if (duplicate) {
-        return { ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." };
-    }
+    if (total >= LIMITS.applicationsPerProfile) return limitReached;
+    if (duplicate) return duplicateLink;
     const positionId = position?.id;
 
     // Keywords: los términos recibidos pasan por el diccionario. Si la lista no fue revisada
     // (postulaciones importadas) se suman los que el diccionario detecta en la descripción;
     // si fue revisada no, porque volvería a agregar lo que el usuario quitó.
+    // Los términos nuevos se crean a nombre del perfil: así vale su tope diario de keywords nuevas.
     const detected = input.reviewed ? [] : await detectKeywords(input.jobDescription);
     const keywordIds = Array.from(
-        new Set([...(await resolveTerms(input.detectedWords)), ...detected.map((k) => k.id)])
+        new Set([...(await resolveTerms(input.detectedWords, { createdByProfileId: profileId })), ...detected.map((k) => k.id)])
     ).slice(0, LIMITS.applicationKeywords);
 
     const classified = await classifyJobTitle(input.jobTitle);
@@ -81,40 +88,57 @@ export async function createApplicationForProfile(
         score = computeMatchScore(offerKeywords, cvKeywords.map((k) => k.keywordId)) ?? undefined;
     }
 
-    const application = await prisma.jobApplication.create({
-        data: {
-            profileId,
-            jobTitle: input.jobTitle,
-            jobDescription: input.jobDescription,
-            link: input.link,
-            provider,
-            // Sin valor, la base pone la fecha de hoy y el estado inicial
-            date: input.date,
-            status: input.status,
+    // Contar, revisar el link y crear van juntos bajo el candado del perfil: sin él, dos pedidos
+    // simultáneos leían el mismo conteo y pasaban los dos el tope o guardaban el mismo link dos veces.
+    const application = await withProfileLock(profileId, async (tx) => {
+        if ((await tx.jobApplication.count({ where: { profileId } })) >= LIMITS.applicationsPerProfile) return limitReached;
+        if (
+            input.link &&
+            (await tx.jobApplication.findFirst({
+                where: { profileId, link: { equals: input.link, mode: "insensitive" } },
+                select: { id: true },
+            }))
+        ) {
+            return duplicateLink;
+        }
+        if (!(await hasStorageFor(tx, profileId, textBytes(input.jobDescription, input.notes)))) return storageFull;
 
-            company: input.company,
-            source: input.source,
-            applyUrl: input.applyUrl,
-            applyMode: input.applyMode,
-            externalId: input.externalId,
-            score,
-            notes: input.notes,
+        return tx.jobApplication.create({
+            data: {
+                profileId,
+                jobTitle: input.jobTitle,
+                jobDescription: input.jobDescription,
+                link: input.link,
+                provider,
+                // Sin valor, la base pone la fecha de hoy y el estado inicial
+                date: input.date,
+                status: input.status,
 
-            // Relations
-            positionId,
-            originalPositionTitle: input.positionTitle, // Snapshot History
-            canonicalPositionId: classified.roleId,
-            // El título manda; si no dice el nivel, vale el que dedujo la búsqueda
-            seniority: classified.seniority ?? input.seniority,
-            cvId: activeCv?.id,
+                company: input.company,
+                source: input.source,
+                applyUrl: input.applyUrl,
+                applyMode: input.applyMode,
+                externalId: input.externalId,
+                score,
+                notes: input.notes,
 
-            // Keywords Relation
-            keywords: {
-                create: keywordIds.map((keywordId) => ({ keywordId })),
+                // Relations
+                positionId,
+                originalPositionTitle: input.positionTitle, // Snapshot History
+                canonicalPositionId: classified.roleId,
+                // El título manda; si no dice el nivel, vale el que dedujo la búsqueda
+                seniority: classified.seniority ?? input.seniority,
+                cvId: activeCv?.id,
+
+                // Keywords Relation
+                keywords: {
+                    create: keywordIds.map((keywordId) => ({ keywordId })),
+                },
             },
-        },
-        include: applicationInclude,
+            include: applicationInclude,
+        });
     });
+    if ("ok" in application) return application;
 
     return { ok: true, data: { application, provider } };
 }

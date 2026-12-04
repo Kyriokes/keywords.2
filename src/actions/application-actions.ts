@@ -5,9 +5,14 @@ import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import type { Prisma } from "@prisma/client"
 import { providerManager } from "@/lib/ia/providerManager"
-import { keywordName } from "@/lib/keywords/dictionary"
+import { deleteOrphanKeywords, keywordName } from "@/lib/keywords/dictionary"
+import { isRateLimitedShared } from "@/lib/rateLimit"
 import { createApplicationForProfile } from "@/lib/applications/create"
 import { parseApplicationStatus, type ActionResult } from "@/lib/validation"
+
+// Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
+// pero frena a quien dispara pedidos en paralelo para llenar la base o el diccionario
+const CREATE_MAX_PER_MINUTE = 600
 
 export interface CreateApplicationData {
   jobTitle: string
@@ -98,6 +103,10 @@ export async function createApplication(
 
   if (!profile) throw new Error("Profile not found")
 
+  if (await isRateLimitedShared(`create-application:${profile.id}`, CREATE_MAX_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Demasiadas postulaciones seguidas. Esperá un minuto y probá de nuevo." }
+  }
+
   const result = await createApplicationForProfile(profile.id, data)
   if (!result.ok) return result
   const { application, provider } = result.data
@@ -169,6 +178,8 @@ export async function deleteApplication(id: string) {
     await prisma.jobApplication.delete({
         where: { id }
     })
+    // Los términos sin verificar que solo usaba esta postulación no quedan en el diccionario global
+    await deleteOrphanKeywords(profile.id)
 
     revalidatePath('/user/dashboard')
     return { success: true }
@@ -187,6 +198,7 @@ export async function clearApplications() {
     await prisma.jobApplication.deleteMany({
         where: { profileId: profile.id }
     })
+    await deleteOrphanKeywords(profile.id)
 
     revalidatePath('/user/dashboard')
     return { success: true }

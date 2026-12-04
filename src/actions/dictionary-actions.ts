@@ -12,6 +12,11 @@ import { suggestMergeTargets } from "@/lib/keywords/suggest"
 import { LIMITS, firstIssueMessage, type ActionResult } from "@/lib/validation"
 
 const QUEUE_SIZE = 50
+// Pendientes que se revisan, como máximo, para contar los que ya son alias de una entrada
+const KNOWN_ALIAS_SCAN = 5_000
+// Lote de lectura y tope de fusiones por llamada de "Fusionarlos todos": lo que falte queda para la siguiente
+const MERGE_BATCH = 500
+const MERGE_MAX_PER_CALL = 500
 
 export interface DictionaryTarget {
   id: string
@@ -32,7 +37,10 @@ export interface PendingKeyword {
 export interface DictionaryQueue {
   pending: PendingKeyword[]
   pendingTotal: number
-  /** Pendientes que ya son alias de una entrada: se pueden fusionar todos juntos. */
+  /**
+   * Pendientes que ya son alias de una entrada: se pueden fusionar todos juntos.
+   * Se cuenta sobre los primeros miles de pendientes; con una cola más larga es un mínimo.
+   */
   knownAliases: number
   dictionarySize: number
   /** Porcentaje de menciones en postulaciones que ya usan un término verificado; null si no hay menciones. */
@@ -49,7 +57,9 @@ const pendingWhere = { isApproved: false, isBlocked: false, jobApplications: { s
 export async function getDictionaryQueue(): Promise<DictionaryQueue> {
   await requireAdmin()
 
-  const [allPending, mentions, verifiedMentions, dictionary] = await Promise.all([
+  // La cola puede crecer con lo que cargan los usuarios: se trae solo la página que se muestra,
+  // el total se cuenta aparte y la revisión de alias conocidos lee una tanda acotada y liviana.
+  const [page, pendingTotal, aliasCandidates, mentions, verifiedMentions, dictionary] = await Promise.all([
     prisma.keyword.findMany({
       where: pendingWhere,
       select: {
@@ -58,17 +68,25 @@ export async function getDictionaryQueue(): Promise<DictionaryQueue> {
         canonicalText: true,
         _count: { select: { jobApplications: true } }
       },
-      orderBy: { jobApplications: { _count: 'desc' } }
+      orderBy: [{ jobApplications: { _count: 'desc' } }, { id: 'asc' }],
+      take: QUEUE_SIZE
+    }),
+    prisma.keyword.count({ where: pendingWhere }),
+    prisma.keyword.findMany({
+      where: pendingWhere,
+      select: { displayName: true, canonicalText: true },
+      orderBy: { id: 'asc' },
+      take: KNOWN_ALIAS_SCAN
     }),
     prisma.jobApplicationKeyword.count({ where: { keyword: { isBlocked: false } } }),
     prisma.jobApplicationKeyword.count({ where: { keyword: { isApproved: true, isBlocked: false } } }),
     getDictionary()
   ])
 
-  const knownAliases = allPending.filter((keyword) => dictionary.index.has(aliasKey(keywordName(keyword)))).length
+  const knownAliases = aliasCandidates.filter((keyword) => dictionary.index.has(aliasKey(keywordName(keyword)))).length
 
   return {
-    pending: allPending.slice(0, QUEUE_SIZE).map((keyword) => {
+    pending: page.map((keyword) => {
       const name = keywordName(keyword)
       const { sameAs, similar } = suggestMergeTargets(name, dictionary)
 
@@ -80,7 +98,7 @@ export async function getDictionaryQueue(): Promise<DictionaryQueue> {
         suggestions: similar
       }
     }),
-    pendingTotal: allPending.length,
+    pendingTotal,
     knownAliases,
     dictionarySize: dictionary.keywords.size,
     verifiedShare: mentions > 0 ? Math.round((verifiedMentions / mentions) * 100) : null
@@ -206,27 +224,37 @@ export async function blockKeyword(id: string): Promise<ActionResult> {
 /**
  * Fusiona de una vez todos los términos sin verificar que el diccionario ya tiene como alias
  * de una entrada (por ejemplo "ai" → Inteligencia Artificial). Es lo mismo que resolverlos
- * uno por uno desde la cola.
+ * uno por uno desde la cola. Lee los pendientes por lotes y fusiona hasta MERGE_MAX_PER_CALL por
+ * llamada: si quedan más, la cola los sigue mostrando y se vuelve a pedir.
  */
 export async function mergeKnownAliases(): Promise<ActionResult<{ merged: number }>> {
   await requireAdmin()
 
   invalidateDictionary()
-  const [pending, dictionary] = await Promise.all([
-    prisma.keyword.findMany({
-      where: { isApproved: false, isBlocked: false },
-      select: { id: true, displayName: true, canonicalText: true }
-    }),
-    getDictionary()
-  ])
+  const dictionary = await getDictionary()
 
   let merged = 0
-  for (const keyword of pending) {
-    const owner = dictionary.index.get(aliasKey(keywordName(keyword)))
-    if (!owner || owner.keywordId === keyword.id) continue
+  // Se avanza por id y no con cursor: la fusión borra la keyword de origen y un cursor borrado corta la lectura
+  let lastId: string | undefined
+  while (merged < MERGE_MAX_PER_CALL) {
+    const pending = await prisma.keyword.findMany({
+      where: { isApproved: false, isBlocked: false, ...(lastId ? { id: { gt: lastId } } : {}) },
+      select: { id: true, displayName: true, canonicalText: true },
+      orderBy: { id: 'asc' },
+      take: MERGE_BATCH
+    })
+    if (pending.length === 0) break
+    lastId = pending[pending.length - 1].id
 
-    await prisma.$transaction((tx) => mergeKeywordInto(tx, keyword.id, owner.keywordId))
-    merged++
+    for (const keyword of pending) {
+      if (merged >= MERGE_MAX_PER_CALL) break
+      const owner = dictionary.index.get(aliasKey(keywordName(keyword)))
+      if (!owner || owner.keywordId === keyword.id) continue
+
+      await prisma.$transaction((tx) => mergeKeywordInto(tx, keyword.id, owner.keywordId))
+      merged++
+    }
+    if (pending.length < MERGE_BATCH) break
   }
 
   invalidateDictionary()
