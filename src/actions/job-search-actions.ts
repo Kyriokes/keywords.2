@@ -8,7 +8,7 @@ import { runJobSearch, runSavedSearch, type SearchDecision } from "@/lib/ingest/
 import { loadSearchSettings } from "@/lib/ingest/settings"
 import { AGGREGATOR_SOURCES, parseAtsBoard } from "@/lib/ingest/sources"
 import { listPreferences, type PreferenceRow } from "@/lib/preferences/preferences"
-import { isRateLimited } from "@/lib/rateLimit"
+import { isRateLimitedShared } from "@/lib/rateLimit"
 import { LIMITS, firstIssueMessage, jobSearchSettingsSchema, type ActionResult } from "@/lib/validation"
 
 export interface JobSearchSettingsData {
@@ -56,7 +56,8 @@ type EditableSettings = Pick<
   | "maxPerCompanyPerMonth"
 >
 
-// Probar filtros consulta las mismas APIs pero no guarda nada: unas pocas veces cada 10 minutos
+// Probar filtros consulta las mismas APIs pero no guarda nada: unas pocas veces cada 10 minutos,
+// contadas en la base para que el tope valga entre todas las instancias
 const PREVIEW_MAX = 5
 const PREVIEW_WINDOW_MS = 10 * 60 * 1000
 
@@ -157,7 +158,7 @@ export async function previewJobSearch(
   const parsed = parseSettings(data)
   if (!parsed.ok) return parsed
 
-  if (isRateLimited(`job-search-preview:${profileId}`, PREVIEW_MAX, PREVIEW_WINDOW_MS)) {
+  if (await isRateLimitedShared(`job-search-preview:${profileId}`, PREVIEW_MAX, PREVIEW_WINDOW_MS)) {
     return { ok: false, code: "TOO_SOON", message: "Probaste los filtros varias veces seguidas. Esperá unos minutos." }
   }
 

@@ -3,12 +3,19 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { postToMcp } from "@/lib/ia/client";
 import { detectKeywords } from "@/lib/keywords/dictionary";
+import { isRateLimitedShared } from "@/lib/rateLimit";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { detectLanguage, type LetterLanguage } from "./language";
 import { buildCoverLetterPrompt, cleanCoverLetter, pickTemplate } from "./prepare";
 import { findAiTells } from "./voice";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
+// Intentos de carta por perfil y por hora, salgan bien o mal: el tope diario devuelve el lugar cuando
+// la IA no responde, este no
+const LETTER_ATTEMPTS_PER_HOUR = 30;
+// Resultados en los que ningún proveedor llegó a responder: el pedido no ocupa lugar en el tope diario
+const NOT_ANSWERED_CODES = ["AI_SERVICE_UNAVAILABLE", "NO_CV"];
 // Tope de tecnologías faltantes que se nombran en el pedido: alcanza con las principales
 const MAX_MISSING_SKILLS = 10;
 
@@ -86,6 +93,11 @@ export async function generateCoverLetterForApplication(
         return { ok: true, data: { text: application.coverLetter.text } };
     }
 
+    // Acá adentro y no en quien llama: cubre tanto la cola como la tool del agente
+    if (await isRateLimitedShared(`cover-letter:${profileId}`, LETTER_ATTEMPTS_PER_HOUR, HOUR_MS)) {
+        return { ok: false, code: "RATE_LIMITED", message: "Pediste muchas cartas en poco tiempo. Probá de nuevo en un rato." };
+    }
+
     // Cada pedido a la IA se anota antes de hacerlo y después se cuenta: regenerar la misma carta también
     // suma, y dos pedidos simultáneos no pueden pasar los dos con el último lugar libre
     const userId = application.profile.userId;
@@ -104,7 +116,9 @@ export async function generateCoverLetterForApplication(
     }
 
     const result = await writeLetter(profileId, applicationId, application);
-    if (!result.ok) await releaseUsage();
+    // Si la IA respondió y la carta no sirvió (AI_INVALID) el pedido cuenta igual: la oferta la puede
+    // armar un tercero para que falle siempre
+    if (!result.ok && NOT_ANSWERED_CODES.includes(result.code)) await releaseUsage();
     return result;
 }
 

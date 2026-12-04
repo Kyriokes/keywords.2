@@ -25,11 +25,21 @@ export function tokenize(text: string): string[] {
     return tokens;
 }
 
+const LEADING_JUNK = new Set([...'"\'`([{<']);
+const TRAILING_JUNK = new Set([...'"\'`)]}>.,;:!?-']);
+const isSpace = (char: string) => /\s/.test(char);
+
+/**
+ * Quita la puntuación de apertura y de cierre de un token. Se recorre a mano y no con una regex
+ * anclada al final: `/[...]+$/` es cuadrática con un token largo de puntos ("a.....b") y un CV
+ * armado así bloqueaba el proceso varios segundos.
+ */
 export function cleanToken(token: string): string {
-    return token
-        .replace(/^[\s"'`([{<]+/, '')
-        .replace(/[\s"'`)\]}>.,;:!?-]+$/, '')
-        .replace(/\.{2,}$/, '');
+    let start = 0;
+    let end = token.length;
+    while (start < end && (LEADING_JUNK.has(token[start]) || isSpace(token[start]))) start++;
+    while (end > start && (TRAILING_JUNK.has(token[end - 1]) || isSpace(token[end - 1]))) end--;
+    return token.slice(start, end);
 }
 
 export interface TextToken {

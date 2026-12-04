@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { Download, Trash2, Upload } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { useApplicationStore } from "@/store/applicationStore";
 import { useCvStore } from "@/store/cvStore";
@@ -45,11 +46,17 @@ export function DataPanel() {
     const file = e.target.files?.[0];
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = (ev) => {
+    reader.onload = async (ev) => {
       if (!ev.target?.result) return;
       try {
         const data = JSON.parse(ev.target.result as string) as SystemBackup;
-        if (confirm("Esto sobrescribirá tus puestos deseados y las estadísticas de proveedores guardadas en este navegador. ¿Estás seguro?")) {
+        const confirmed = await confirmAction({
+          title: "¿Restaurar este backup?",
+          description: "Reemplaza tus puestos deseados y las estadísticas de proveedores guardadas en este navegador.",
+          confirmLabel: "Restaurar",
+          destructive: true,
+        });
+        if (confirmed) {
           if (data.positions && Array.isArray(data.positions)) {
             // Los puestos de un backup viejo pueden ser texto libre: solo se conservan los que son roles
             setPositions(data.positions).catch(() => toast.error("No se pudieron restaurar los puestos."));
@@ -96,14 +103,26 @@ export function DataPanel() {
         <div className="space-y-3 border-t pt-6">
           <p className="text-sm text-muted-foreground">Borrar no se puede deshacer.</p>
           <div className="flex flex-wrap gap-2">
-            <Button variant="destructive" onClick={() => {
-              if (confirm("¿Seguro que querés borrar todas las postulaciones? No se puede deshacer.")) clearAllApplications();
+            <Button variant="destructive" onClick={async () => {
+              const confirmed = await confirmAction({
+                title: "¿Borrar todas las postulaciones?",
+                description: "No se puede deshacer.",
+                confirmLabel: "Borrar postulaciones",
+                destructive: true,
+              });
+              if (confirmed) clearAllApplications();
             }}>
               <Trash2 className="mr-2 h-4 w-4" />
               Borrar postulaciones
             </Button>
-            <Button variant="outline" onClick={() => {
-              if (confirm("¿Seguro que querés borrar todos los puestos? No se puede deshacer.")) clearPositions();
+            <Button variant="outline" onClick={async () => {
+              const confirmed = await confirmAction({
+                title: "¿Borrar todos los puestos?",
+                description: "No se puede deshacer.",
+                confirmLabel: "Borrar puestos",
+                destructive: true,
+              });
+              if (confirmed) clearPositions();
             }}>
               <Trash2 className="mr-2 h-4 w-4 text-destructive" />
               Borrar Puestos

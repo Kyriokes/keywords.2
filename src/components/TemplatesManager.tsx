@@ -5,6 +5,7 @@ import { ExternalLink, Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
@@ -119,7 +120,13 @@ export function TemplatesManager({ initial }: { initial: TemplatesData }) {
     }
 
     const remove = async (kind: 'answer' | 'letter' | 'video', id: string) => {
-        if (!window.confirm('¿Borrar? No se puede deshacer.')) return
+        const confirmed = await confirmAction({
+            title: kind === 'answer' ? '¿Borrar esta respuesta?' : kind === 'letter' ? '¿Borrar esta carta?' : '¿Borrar este video?',
+            description: 'No se puede deshacer.',
+            confirmLabel: 'Borrar',
+            destructive: true,
+        })
+        if (!confirmed) return
         try {
             if (kind === 'answer') {
                 await deleteAnswerTemplate(id)

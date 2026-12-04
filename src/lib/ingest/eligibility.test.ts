@@ -20,6 +20,8 @@ function offer(fields: Partial<OfferForEligibility>): OfferForEligibility {
     return { source: "greenhouse", title: "Full Stack Developer", location: null, description: "React, Node.js y TypeScript.", seniority: null, ...fields };
 }
 
+const EM_SPACE = String.fromCodePoint(0x2003);
+
 describe("extractYearsRequired", () => {
     it("lee los años pedidos en inglés", () => {
         expect(extractYearsRequired("You have 3+ years of experience with React.")).toBe(3);
@@ -42,6 +44,19 @@ describe("extractYearsRequired", () => {
     it("ignora los años que no hablan de experiencia", () => {
         expect(extractYearsRequired("We have been building products for 10 years. React experience is a plus.")).toBeNull();
         expect(extractYearsRequired("With 25 years of experience in the market, our company...")).toBeNull();
+    });
+
+    it("acepta varios espacios, los Unicode y un salto de línea entre el número y los años", () => {
+        expect(extractYearsRequired("3  +  years of experience")).toBe(3);
+        expect(extractYearsRequired(`4${EM_SPACE}years of experience`)).toBe(4);
+        expect(extractYearsRequired("Experiencia: 2\naños")).toBe(2);
+    });
+
+    it("no se traba con una tira enorme de espacios", () => {
+        const padding = ` ${EM_SPACE}`.repeat(40_000);
+        const start = performance.now();
+        expect(extractYearsRequired(`1${padding}x 2${padding}`)).toBeNull();
+        expect(performance.now() - start).toBeLessThan(500);
     });
 });
 

@@ -26,6 +26,7 @@ import {
     SEARCH_BY_TERM_SOURCES,
     fetchAggregator,
     fetchAtsBoard,
+    mapLimit,
     parseAtsBoard,
     type AggregatorSource,
     type AtsSource,
@@ -116,6 +117,8 @@ const COUNTED_STATUSES = new Set(["READY", "APPROVED", "NEEDS_USER", "APPLIED", 
 /** Estados en los que una oferta repetida puede recibir el formulario directo, o darse por cerrada. */
 const OPEN_STATUSES = ["READY", "APPROVED"] as const;
 const DEFAULT_MAX_PER_COMPANY = 2;
+/** Empresas (ATS) que se consultan a la vez: un usuario puede seguir hasta 30 y cada una es un pedido o más. */
+const BOARD_CONCURRENCY = 5;
 
 const ingestKey = (job: IngestedJob) => `${job.source}:${job.externalId}`;
 const companyKeyOf = (company: string | null | undefined) => (company?.trim() ? normalizePreferenceKey(company) : null);
@@ -168,7 +171,7 @@ export async function runJobSearch(
     profileId: string,
     settings: SearchSettingsInput,
     cache: FetchCache = new Map(),
-    opts: { dryRun?: boolean; now?: Date } = {}
+    opts: { dryRun?: boolean; now?: Date; signal?: AbortSignal } = {}
 ): Promise<SearchRunResult> {
     const now = opts.now ?? new Date();
     const result: SearchRunResult = {
@@ -222,19 +225,27 @@ export async function runJobSearch(
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
     const sourceStats = (label: string) => (result.bySource[label] ??= emptySourceStats());
-    const fetched = await Promise.all(
-        requests.map(async (request) => {
-            const stats = sourceStats(request.label);
-            try {
-                return await request.load();
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error);
-                stats.error = message;
-                result.errors.push(`${request.label}: ${message}`);
-                return [];
-            }
-        })
-    );
+    const loadRequest = async (request: (typeof requests)[number]) => {
+        const stats = sourceStats(request.label);
+        try {
+            return await request.load();
+        } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            stats.error = message;
+            result.errors.push(`${request.label}: ${message}`);
+            return [];
+        }
+    };
+    // Las estadísticas quedan en el orden de la configuración, no en el que respondan
+    for (const request of requests) sourceStats(request.label);
+    // Los portales son pocos y van juntos; las empresas pueden ser muchas y se consultan de a pocas
+    const fetched = (
+        await Promise.all([
+            Promise.all(requests.slice(0, aggregators.length).map(loadRequest)),
+            mapLimit(requests.slice(aggregators.length), BOARD_CONCURRENCY, loadRequest),
+        ])
+    ).flat();
+    opts.signal?.throwIfAborted();
 
     const unique = new Map<string, IngestedJob>();
     for (const job of fetched.flat()) if (!unique.has(ingestKey(job))) unique.set(ingestKey(job), job);
@@ -327,6 +338,8 @@ export async function runJobSearch(
     };
 
     for (const job of jobs) {
+        // Si la corrida se soltó por tardar demasiado, no sigue escribiendo en la cuenta
+        opts.signal?.throwIfAborted();
         statsOf(job).fetched++;
         if (seen.has(ingestKey(job)) || seen.has(job.url)) {
             record(job, { roleName: null, seniority: null, decision: "IN_ACCOUNT", reason: null, score: null });
@@ -474,7 +487,8 @@ export async function runJobSearch(
             detectedWords: [],
         });
         if (!created.ok) {
-            if (created.code === "LIMIT_REACHED") {
+            // Sin lugar (por cantidad o por espacio) no tiene sentido seguir probando con el resto
+            if (created.code === "LIMIT_REACHED" || created.code === "STORAGE_FULL") {
                 result.errors.push(created.message);
                 queueFull = true;
                 result.deferred++;
@@ -501,6 +515,7 @@ export async function runJobSearch(
     }
 
     // 4. Las ofertas que seguíamos en un ATS y ya no aparecen en él están cerradas
+    opts.signal?.throwIfAborted();
     if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, unique);
 
     const outcome = opts.dryRun ? `${passed} entrarían a la cola` : `${result.created} nuevas en la cola`;
@@ -558,10 +573,11 @@ export async function runAndRecord(
     profileId: string,
     settings: SearchSettingsInput,
     cache?: FetchCache,
-    trigger: RunTrigger = "CRON"
+    trigger: RunTrigger = "CRON",
+    opts: { signal?: AbortSignal } = {}
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
-    const result = await runJobSearch(profileId, settings, cache);
+    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal });
     const durationMs = Date.now() - startedAt;
     if (result.errors.length) console.warn(`Job search for ${profileId}:`, result.errors);
     await prisma.jobSearchSettings.update({
@@ -575,6 +591,65 @@ export async function runAndRecord(
         console.error("Search stats not saved:", error);
     }
     return result;
+}
+
+export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { status: "SKIPPED" | "TIMEOUT" | "FAILED" };
+
+/**
+ * La búsqueda de un perfil dentro del cron. Nunca tira: un perfil que falla no frena a los demás.
+ *
+ * La corrida se reserva (lastRunAt) ANTES de empezar y solo si nadie la movió desde que el cron la leyó. El cron
+ * atiende primero al que hace más que no se busca: si se anotara recién al terminar, un perfil que hace caer la
+ * función quedaría primero para siempre y nadie más tendría su búsqueda. Por eso tampoco se devuelve la reserva
+ * cuando falla: va al final de la fila y se reintenta en la próxima.
+ *
+ * `timeoutMs` es el tope del perfil: pasado ese tiempo se lo suelta y la búsqueda colgada deja de escribir.
+ */
+export async function runScheduledSearch(
+    settings: SearchSettingsInput & { profileId: string; lastRunAt: Date | null },
+    cache: FetchCache,
+    timeoutMs: number
+): Promise<ScheduledSearchOutcome> {
+    const { profileId } = settings;
+    try {
+        const claimed = await prisma.jobSearchSettings.updateMany({
+            where: { profileId, enabled: true, lastRunAt: settings.lastRunAt },
+            data: { lastRunAt: new Date() },
+        });
+        // Otra corrida del cron o un "Buscar ahora" la tomó primero (o el usuario la desactivó recién)
+        if (claimed.count === 0) return { status: "SKIPPED" };
+    } catch (error) {
+        console.error(`Job search not claimed for ${profileId}:`, error);
+        return { status: "FAILED" };
+    }
+
+    const controller = new AbortController();
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+            timedOut = true;
+            const error = new Error(`La búsqueda tardó más de ${Math.round(timeoutMs / 1000)} s`);
+            controller.abort(error);
+            reject(error);
+        }, timeoutMs);
+    });
+    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal });
+    // Si se la suelta por tiempo, cuando termine (cortada) nadie la espera: que no quede como error sin atender
+    run.catch(() => undefined);
+    try {
+        const result = await Promise.race([run, timeout]);
+        return { status: "DONE", created: result.created };
+    } catch (error) {
+        console.error(`Job search failed for ${profileId}:`, error);
+        // La fecha ya se movió con la reserva: que el resultado viejo no quede como si fuera de hoy
+        await prisma.jobSearchSettings
+            .updateMany({ where: { profileId }, data: { lastResult: "La búsqueda automática no llegó a terminar. Se vuelve a intentar en la próxima." } })
+            .catch((saveError) => console.error("Search failure not saved:", saveError));
+        return { status: timedOut ? "TIMEOUT" : "FAILED" };
+    } finally {
+        clearTimeout(timer);
+    }
 }
 
 // Buscar a mano también consulta APIs ajenas: como mucho una vez por hora

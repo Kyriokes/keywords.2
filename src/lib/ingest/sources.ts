@@ -466,7 +466,59 @@ const USER_AGENT = "KeyWords job tracker (+https://kwtools.vercel.app)";
 const BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
 /** Detalles que se piden por empresa en SmartRecruiters (un pedido por publicación). */
 const SMARTRECRUITERS_MAX_DETAILS = 40;
+/** Detalles de SmartRecruiters que se piden a la vez. */
+const SMARTRECRUITERS_CONCURRENCY = 4;
 const TIMEOUT_MS = 15_000;
+/**
+ * Tope de lo que se lee de una respuesta. Lo que llega lo decide el portal (y quien publica en él): sin tope,
+ * una respuesta enorme se llevaba la memoria y el tiempo de la búsqueda de todos. El board de Greenhouse de
+ * una empresa grande, con las descripciones, pesa unos pocos MB.
+ */
+export const MAX_JSON_BYTES = 16_000_000;
+/** Una página de resultados o de detalle de Computrabajo pesa unos cientos de KB. */
+export const MAX_TEXT_BYTES = 3_000_000;
+
+/** Corre `task` sobre cada elemento con `limit` a la vez como mucho; los resultados salen en el orden de `items`. */
+export async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let next = 0;
+    await Promise.all(
+        Array.from({ length: Math.min(limit, items.length) }, async () => {
+            while (next < items.length) {
+                const index = next++;
+                results[index] = await task(items[index]);
+            }
+        })
+    );
+    return results;
+}
+
+/** El cuerpo de la respuesta como texto, leído de a partes: si pasa de `maxBytes` se corta y falla el pedido. */
+async function readBody(response: Response, maxBytes: number, url: string): Promise<string> {
+    const tooBig = () => new Error(`La respuesta supera los ${Math.round(maxBytes / 1_000_000)} MB (${url})`);
+    if (!response.body) return "";
+    // Si el portal ya dice que es más grande, ni se empieza a leer
+    if (Number(response.headers.get("content-length")) > maxBytes) {
+        await response.body.cancel().catch(() => undefined);
+        throw tooBig();
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    let received = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        // Se cuentan los bytes ya descomprimidos: una respuesta comprimida chica también puede ser enorme
+        received += value.byteLength;
+        if (received > maxBytes) {
+            await reader.cancel().catch(() => undefined);
+            throw tooBig();
+        }
+        text += decoder.decode(value, { stream: true });
+    }
+    return text + decoder.decode();
+}
 
 async function getJson(url: string): Promise<unknown> {
     const response = await fetch(url, {
@@ -475,7 +527,7 @@ async function getJson(url: string): Promise<unknown> {
         cache: "no-store",
     });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
-    return response.json();
+    return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
@@ -486,7 +538,7 @@ export async function getText(url: string): Promise<string> {
         cache: "no-store",
     });
     if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
-    return response.text();
+    return readBody(response, MAX_TEXT_BYTES, url);
 }
 
 type GetJson = (url: string) => Promise<unknown>;
@@ -576,10 +628,9 @@ export async function fetchAtsBoard(source: AtsSource, board: string): Promise<I
                 .map((posting) => str(posting.id))
                 .filter((id): id is string => !!id)
                 .slice(0, SMARTRECRUITERS_MAX_DETAILS);
-            const details = await Promise.all(
-                ids.map((id) =>
-                    getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
-                )
+            // De a pocos: 40 pedidos juntos a la misma API por cada empresa era castigarla
+            const details = await mapLimit(ids, SMARTRECRUITERS_CONCURRENCY, (id) =>
+                getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
             );
             return details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []);
         }

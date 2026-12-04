@@ -23,6 +23,8 @@ export const LIMITS = {
     question: 1_000,
     answer: 10_000,
     answersPerApplication: 100,
+    /** Caracteres de todas las respuestas de una oferta sumadas (preguntas incluidas) */
+    answersTotalChars: 60_000,
     answerTemplates: 300,
     templateTags: 10,
     coverLetter: 20_000,

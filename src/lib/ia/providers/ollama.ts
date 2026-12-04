@@ -35,7 +35,8 @@ export class OllamaProvider implements AiProvider {
 
             if (!res.ok) {
                 const text = await res.text().catch(() => "");
-                throw new Error(`Ollama Error ${res.status}: ${text}`);
+                // El status viaja en el error para poder distinguir un pedido rechazado de una caída
+                throw Object.assign(new Error(`Ollama Error ${res.status}: ${text}`), { status: res.status });
             }
 
             const json = await res.json();

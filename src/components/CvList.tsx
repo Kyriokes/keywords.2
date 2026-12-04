@@ -4,6 +4,7 @@ import { useCvStore } from '@/store/cvStore';
 import { FileText, Trash2, Loader2 } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
+import { confirmAction } from '@/components/ui/confirm-dialog';
 import { toast } from 'sonner';
 
 export function CvList() {
@@ -13,7 +14,13 @@ export function CvList() {
 
   const handleDelete = async (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (window.confirm('¿Estás seguro? Esto es irreversible')) {
+    const confirmed = await confirmAction({
+        title: '¿Eliminar este CV?',
+        description: 'No se puede deshacer.',
+        confirmLabel: 'Eliminar',
+        destructive: true,
+    });
+    if (confirmed) {
         try {
             await removeCv(id);
             toast.success('CV eliminado correctamente');

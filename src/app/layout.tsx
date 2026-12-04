@@ -5,6 +5,7 @@ import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
 import { Toaster } from "sonner";
 import { ReviewOverlayWrapper } from "@/components/ReviewOverlayWrapper";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { auth } from "@/auth";
 import { SEO } from "@/components/landing/copy";
 import { SITE_NAME, SITE_URL, THEME_DARK, THEME_LIGHT } from "@/lib/site";
@@ -70,6 +71,7 @@ export default async function RootLayout({
         </a>
         <Toaster />
         <ReviewOverlayWrapper />
+        <ConfirmDialog />
         <Navbar session={session} />
         <main id="contenido" className="min-h-screen">{children}</main>
         <Footer />
