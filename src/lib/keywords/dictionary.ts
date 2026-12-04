@@ -1,6 +1,8 @@
 import "server-only";
 
+import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
+import { withProfileLock } from "@/lib/profileLock";
 import { aliasKey, matchText, type AliasIndex } from "./core";
 import { toKeywordCategory, type KeywordCategory } from "./categories";
 
@@ -129,12 +131,88 @@ export async function lookupTerms(terms: string[]): Promise<Map<string, Resolved
     );
 }
 
+/** Keywords nuevas que un mismo perfil puede sumar al diccionario global en 24 horas. */
+export const USER_KEYWORDS_PER_DAY = 200;
+const USER_KEYWORDS_WINDOW_MS = 24 * 60 * 60 * 1000;
+
+export interface ResolveTermsOptions {
+    /**
+     * Perfil a nombre del cual se crean las keywords nuevas. Con él, cada keyword nueva queda anotada
+     * a ese perfil y vale el tope diario (USER_KEYWORDS_PER_DAY): los desconocidos que sobran se descartan.
+     * Sin él (procesos del sistema) se crean sin dueño y sin tope, como siempre.
+     */
+    createdByProfileId?: string;
+}
+
+/**
+ * Guarda como keywords sin verificar los términos que el diccionario no conoce, cada uno con su alias.
+ * Con `creator` corre dentro del candado del perfil: contar las de hoy y crear las nuevas es atómico.
+ */
+async function createUnknownTerms(
+    client: Prisma.TransactionClient,
+    unknown: Array<[key: string, term: string]>,
+    creator?: string
+) {
+    // canonicalText conserva el formato histórico (minúsculas): así una keyword vieja con el
+    // mismo texto se reutiliza en lugar de chocar contra su restricción de unicidad.
+    const canonicalByKey = new Map(unknown.map(([key, term]) => [key, term.toLowerCase()]));
+    const termByCanonical = new Map<string, string>();
+    for (const [key, term] of unknown) {
+        const canonical = canonicalByKey.get(key)!;
+        if (!termByCanonical.has(canonical)) termByCanonical.set(canonical, term);
+    }
+    const canonicals = Array.from(termByCanonical.keys());
+
+    let toCreate = canonicals;
+    if (creator) {
+        // Las que ya existen no gastan cupo: solo se les suma el alias
+        const existing = await client.keyword.findMany({
+            where: { canonicalText: { in: canonicals } },
+            select: { id: true, canonicalText: true },
+        });
+        const existingTexts = new Set(existing.map((keyword) => keyword.canonicalText));
+        const createdToday = await client.keyword.count({
+            where: { createdByProfileId: creator, createdAt: { gte: new Date(Date.now() - USER_KEYWORDS_WINDOW_MS) } },
+        });
+        const remaining = Math.max(0, USER_KEYWORDS_PER_DAY - createdToday);
+        toCreate = canonicals.filter((canonical) => !existingTexts.has(canonical)).slice(0, remaining);
+    }
+
+    if (toCreate.length > 0) {
+        await client.keyword.createMany({
+            data: toCreate.map((canonical) => ({
+                canonicalText: canonical,
+                displayName: termByCanonical.get(canonical)!,
+                source: "user",
+                ...(creator ? { createdByProfileId: creator } : {}),
+            })),
+            skipDuplicates: true,
+        });
+    }
+
+    const keywords = await client.keyword.findMany({
+        where: { canonicalText: { in: canonicals } },
+        select: { id: true, canonicalText: true },
+    });
+    const idByCanonical = new Map(keywords.map((keyword) => [keyword.canonicalText, keyword.id]));
+
+    // Los que quedaron fuera del cupo no tienen keyword: tampoco se les crea alias
+    const aliases = unknown.flatMap(([key]) => {
+        const keywordId = idByCanonical.get(canonicalByKey.get(key)!);
+        return keywordId ? [{ aliasText: key, keywordId }] : [];
+    });
+    if (aliases.length > 0) {
+        await client.keywordAlias.createMany({ data: aliases, skipDuplicates: true });
+    }
+}
+
 /**
  * Convierte términos sueltos en ids de keyword. Los que el diccionario no conoce se guardan
  * como keywords sin verificar (con su alias, para que la próxima variante caiga en la misma).
- * Las bloqueadas se descartan.
+ * Las bloqueadas se descartan. Con `createdByProfileId` las nuevas quedan a nombre de ese perfil
+ * y sujetas a su tope diario; los términos que no entran se descartan en silencio.
  */
-export async function resolveTerms(terms: string[]): Promise<string[]> {
+export async function resolveTerms(terms: string[], options: ResolveTermsOptions = {}): Promise<string[]> {
     const termByKey = new Map<string, string>();
     for (const term of terms) {
         const key = aliasKey(term);
@@ -150,32 +228,12 @@ export async function resolveTerms(terms: string[]): Promise<string[]> {
     const unknown = Array.from(termByKey).filter(([key]) => !known.has(key));
 
     if (unknown.length > 0) {
-        // canonicalText conserva el formato histórico (minúsculas): así una keyword vieja con el
-        // mismo texto se reutiliza en lugar de chocar contra su restricción de unicidad.
-        const canonicalByKey = new Map(unknown.map(([key, term]) => [key, term.toLowerCase()]));
-
-        await prisma.keyword.createMany({
-            data: unknown.map(([key, term]) => ({
-                canonicalText: canonicalByKey.get(key)!,
-                displayName: term,
-                source: "user",
-            })),
-            skipDuplicates: true,
-        });
-
-        const keywords = await prisma.keyword.findMany({
-            where: { canonicalText: { in: Array.from(canonicalByKey.values()) } },
-            select: { id: true, canonicalText: true },
-        });
-        const idByCanonical = new Map(keywords.map((keyword) => [keyword.canonicalText, keyword.id]));
-
-        await prisma.keywordAlias.createMany({
-            data: unknown.flatMap(([key]) => {
-                const keywordId = idByCanonical.get(canonicalByKey.get(key)!);
-                return keywordId ? [{ aliasText: key, keywordId }] : [];
-            }),
-            skipDuplicates: true,
-        });
+        const creator = options.createdByProfileId;
+        if (creator) {
+            await withProfileLock(creator, (tx) => createUnknownTerms(tx, unknown, creator));
+        } else {
+            await createUnknownTerms(prisma, unknown);
+        }
 
         // Se vuelve a leer: si otro request creó el mismo alias en el medio, gana el que quedó guardado
         known = await lookupTerms(Array.from(termByKey.values()));
@@ -189,6 +247,35 @@ export async function resolveTerms(terms: string[]): Promise<string[]> {
         }
     }
     return Array.from(ids);
+}
+
+/** Margen para no borrar una keyword recién creada cuya postulación todavía se está guardando. */
+export const ORPHAN_KEYWORD_GRACE_MS = 10 * 60 * 1000;
+
+/**
+ * Borra las keywords sin verificar que el perfil sumó al diccionario y que ya no usa ninguna postulación
+ * ni CV (de nadie). Se llama después de borrar postulaciones: sin esto cada término inventado quedaba
+ * para siempre en el diccionario global. Las aprobadas y las bloqueadas son decisiones del admin: no se tocan.
+ * Los alias se van en cascada. Devuelve cuántas borró; si falla no tira, porque es mantenimiento.
+ */
+export async function deleteOrphanKeywords(profileId: string): Promise<number> {
+    try {
+        const { count } = await prisma.keyword.deleteMany({
+            where: {
+                createdByProfileId: profileId,
+                source: "user",
+                isApproved: false,
+                isBlocked: false,
+                createdAt: { lt: new Date(Date.now() - ORPHAN_KEYWORD_GRACE_MS) },
+                jobApplications: { none: {} },
+                cvs: { none: {} },
+            },
+        });
+        return count;
+    } catch (error) {
+        console.error("No se pudieron borrar las keywords sin uso", error);
+        return 0;
+    }
 }
 
 export interface OfferKeyword {

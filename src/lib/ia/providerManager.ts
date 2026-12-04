@@ -10,10 +10,15 @@ const PENALTY_REJECT = 10;
 const PENALTY_ERROR = 30;
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 const MAX_ERROR_LENGTH = 300;
+// Un timeout aislado puede deberse a un prompt muy largo y no al proveedor: recién se lo pausa
+// cuando junta esta cantidad seguidos (sin ninguna respuesta en el medio) dentro de la ventana
+const TIMEOUTS_BEFORE_PAUSE = 2;
+const TIMEOUT_STREAK_WINDOW_MS = 10 * 60 * 1000;
 
 class ProviderManager {
     private static instance: ProviderManager;
     private stats: Map<string, ProviderState> = new Map();
+    private timeoutStreaks: Map<string, { count: number; lastAt: number }> = new Map();
     private initialized = false;
 
     private constructor() {}
@@ -138,9 +143,31 @@ class ProviderManager {
     }
 
     public reportFailure(id: string, error: string) {
+        this.timeoutStreaks.delete(id);
         const state = this.pause(id, error);
         state.score = Math.max(state.score - PENALTY_ERROR, MIN_SCORE);
         console.log(`[ProviderManager] Provider ${id} failed. Paused for 5min. Score: ${state.score}`);
+    }
+
+    /**
+     * El proveedor no contestó a tiempo. El primero solo queda anotado: la pausa vale para todos los
+     * usuarios y un único pedido lento (por ejemplo, una oferta enorme) no alcanza para decir que está caído.
+     */
+    public reportTimeout(id: string, error: string) {
+        const now = Date.now();
+        const streak = this.timeoutStreaks.get(id);
+        const count = streak && now - streak.lastAt < TIMEOUT_STREAK_WINDOW_MS ? streak.count + 1 : 1;
+
+        if (count >= TIMEOUTS_BEFORE_PAUSE) {
+            this.reportFailure(id, error);
+            return;
+        }
+
+        this.timeoutStreaks.set(id, { count, lastAt: now });
+        const state = this.getOrCreate(id);
+        state.totalErrors++;
+        state.lastError = error.slice(0, MAX_ERROR_LENGTH);
+        state.lastErrorAt = now;
     }
 
     /**
@@ -167,6 +194,7 @@ class ProviderManager {
     }
 
     public logGeneration(id: string) {
+        this.timeoutStreaks.delete(id);
         const state = this.getOrCreate(id);
         state.totalGenerated++;
         state.lastOkAt = Date.now();

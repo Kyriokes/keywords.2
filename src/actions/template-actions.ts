@@ -3,6 +3,7 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { withProfileLock } from "@/lib/profileLock"
 import {
   LIMITS,
   answerTemplateSchema,
@@ -119,14 +120,18 @@ export async function saveAnswerTemplate(
     return { ok: true, data: { ...saved, usedCount: uses.get(data.id) ?? 0 } }
   }
 
-  const total = await prisma.answerTemplate.count({ where: { profileId } })
-  if (total >= LIMITS.answerTemplates) {
+  // Contar y crear con el candado del perfil: dos pedidos simultáneos no pasan el tope
+  const created = await withProfileLock(profileId, async (tx) => {
+    const total = await tx.answerTemplate.count({ where: { profileId } })
+    if (total >= LIMITS.answerTemplates) return null
+    return tx.answerTemplate.create({
+      data: { profileId, question: input.question, answer: input.answer, tags: input.tags, language: input.language, mode: input.mode },
+      select
+    })
+  })
+  if (!created) {
     return { ok: false, code: "LIMIT_REACHED", message: `Podés tener hasta ${LIMITS.answerTemplates} respuestas tipo.` }
   }
-  const created = await prisma.answerTemplate.create({
-    data: { profileId, question: input.question, answer: input.answer, tags: input.tags, language: input.language, mode: input.mode },
-    select
-  })
   done()
   return { ok: true, data: { ...created, usedCount: 0 } }
 }
@@ -156,14 +161,18 @@ export async function saveCoverLetterTemplate(
     return { ok: true, data: { id: data.id, ...input } }
   }
 
-  const total = await prisma.coverLetter.count({ where: { profileId, applicationId: null } })
-  if (total >= LIMITS.coverLetterTemplates) {
+  // Contar y crear con el candado del perfil: dos pedidos simultáneos no pasan el tope
+  const created = await withProfileLock(profileId, async (tx) => {
+    const total = await tx.coverLetter.count({ where: { profileId, applicationId: null } })
+    if (total >= LIMITS.coverLetterTemplates) return null
+    return tx.coverLetter.create({
+      data: { profileId, name: input.name, text: input.text },
+      select: { id: true }
+    })
+  })
+  if (!created) {
     return { ok: false, code: "LIMIT_REACHED", message: `Podés tener hasta ${LIMITS.coverLetterTemplates} cartas modelo.` }
   }
-  const created = await prisma.coverLetter.create({
-    data: { profileId, name: input.name, text: input.text },
-    select: { id: true }
-  })
   done()
   return { ok: true, data: { id: created.id, ...input } }
 }
@@ -180,14 +189,18 @@ export async function addVideoLink(data: { name: string; url: string }): Promise
   const parsed = mediaAssetSchema.safeParse(data)
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
 
-  const total = await prisma.mediaAsset.count({ where: { profileId } })
-  if (total >= LIMITS.mediaAssets) {
+  // Contar y crear con el candado del perfil: dos pedidos simultáneos no pasan el tope
+  const created = await withProfileLock(profileId, async (tx) => {
+    const total = await tx.mediaAsset.count({ where: { profileId } })
+    if (total >= LIMITS.mediaAssets) return null
+    return tx.mediaAsset.create({
+      data: { profileId, kind: "VIDEO", name: parsed.data.name, url: parsed.data.url },
+      select: { id: true, kind: true, name: true, url: true }
+    })
+  })
+  if (!created) {
     return { ok: false, code: "LIMIT_REACHED", message: `Podés guardar hasta ${LIMITS.mediaAssets} videos.` }
   }
-  const created = await prisma.mediaAsset.create({
-    data: { profileId, kind: "VIDEO", name: parsed.data.name, url: parsed.data.url },
-    select: { id: true, kind: true, name: true, url: true }
-  })
   done()
   return { ok: true, data: created }
 }

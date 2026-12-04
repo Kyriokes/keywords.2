@@ -1,0 +1,42 @@
+import "server-only";
+import type { Prisma } from "@prisma/client";
+
+/**
+ * Texto que puede guardar un perfil entre ofertas, respuestas, cartas y versiones de CV.
+ * Los topes de validation.ts cuentan filas, no bytes: sin este, una cuenta (o un agente con su token)
+ * podía llenar varios GB de la base compartida. Un uso real queda muy por debajo: miles de ofertas
+ * con su descripción y sus respuestas son unas decenas de MB.
+ */
+export const PROFILE_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024;
+
+export const STORAGE_FULL_MESSAGE =
+    "Tu cuenta llegó al máximo de espacio. Borrá ofertas viejas o descartadas para poder guardar más.";
+
+/** Bytes que ocupan los textos en la base (UTF-8). */
+export function textBytes(...values: Array<string | null | undefined>): number {
+    return values.reduce((total, value) => total + (value ? Buffer.byteLength(value, "utf8") : 0), 0);
+}
+
+/** Bytes de texto que ya guarda el perfil. octet_length lee el largo sin descomprimir el valor. */
+export async function profileStorageBytes(tx: Prisma.TransactionClient, profileId: string): Promise<number> {
+    const rows = await tx.$queryRaw<{ bytes: bigint | number | string | null }[]>`
+        SELECT
+            COALESCE((SELECT SUM(octet_length("jobDescription") + COALESCE(octet_length("notes"), 0))
+                      FROM "JobApplication" WHERE "profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length(a."question") + octet_length(a."answer"))
+                      FROM "ApplicationAnswer" a JOIN "JobApplication" j ON j."id" = a."applicationId"
+                      WHERE j."profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length("text")) FROM "CoverLetter" WHERE "profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length("text")) FROM "CvVariant" WHERE "profileId" = ${profileId}), 0)
+          AS bytes`;
+    return Number(rows[0]?.bytes ?? 0);
+}
+
+/**
+ * true si el perfil tiene lugar para `incoming` bytes más. Va dentro de withProfileLock, con su `tx`:
+ * así dos escrituras simultáneas no leen el mismo uso y pasan las dos.
+ */
+export async function hasStorageFor(tx: Prisma.TransactionClient, profileId: string, incoming: number): Promise<boolean> {
+    if (incoming <= 0) return true;
+    return (await profileStorageBytes(tx, profileId)) + incoming <= PROFILE_STORAGE_LIMIT_BYTES;
+}

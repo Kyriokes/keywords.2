@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
@@ -41,7 +41,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
 
-import { runAndRecord, runJobSearch, runSavedSearch, type SearchSettingsInput } from "./run";
+import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
 
 const NO_PREFERENCES = { avoidTechNames: [], avoidTechKeywordIds: new Set<string>(), avoidCompanyKeys: new Set<string>(), avoidPhrases: [] };
 
@@ -349,6 +349,41 @@ describe("runJobSearch", () => {
         expect(skip.skipApplications).not.toHaveBeenCalled();
         expect(result.closed).toBe(0);
     });
+
+    it("consulta los ATS de a pocos, no todas las empresas a la vez", async () => {
+        let running = 0;
+        let peak = 0;
+        fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+            peak = Math.max(peak, ++running);
+            await new Promise((resolve) => setTimeout(resolve, 2));
+            running--;
+            return [job(`${board}:1`, { source: "greenhouse", company: board, url: `https://boards.greenhouse.io/${board}/jobs/1` })];
+        });
+        const atsBoards = Array.from({ length: 12 }, (_, index) => `greenhouse:empresa${index}`);
+
+        const result = await runJobSearch("profile-1", { ...settings, atsBoards }, new Map(), { dryRun: true });
+
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(12);
+        expect(fetchAggregator).toHaveBeenCalledTimes(1);
+        expect(peak).toBeGreaterThan(1);
+        expect(peak).toBeLessThanOrEqual(5);
+        // El orden no cambia: primero los portales y después las empresas, como se configuraron
+        expect(result.offers.map((offer) => offer.externalId).slice(4)).toEqual(atsBoards.map((board) => `${board}:1`));
+        expect(Object.keys(result.bySource)).toEqual(["remotive", ...atsBoards]);
+    });
+
+    it("si la corrida se cortó, deja de evaluar y no crea más ofertas", async () => {
+        const controller = new AbortController();
+        create.mockImplementation(async (_profileId: string, input: { externalId: string }) => {
+            controller.abort(new Error("cortada"));
+            return { ok: true, data: { application: { id: `app-${input.externalId}` } } };
+        });
+
+        await expect(runJobSearch("profile-1", settings, new Map(), { signal: controller.signal })).rejects.toThrow("cortada");
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(skip.skipApplications).not.toHaveBeenCalled();
+    });
 });
 
 describe("runAndRecord", () => {
@@ -403,5 +438,77 @@ describe("runSavedSearch", () => {
         await expect(runSavedSearch("profile-1", "MANUAL")).rejects.toThrow("db down");
 
         expect(db.jobSearchSettings.updateMany).toHaveBeenLastCalledWith({ where: { profileId: "profile-1" }, data: { lastRunAt } });
+    });
+});
+
+describe("runScheduledSearch", () => {
+    const lastRunAt = new Date("2026-11-29T11:00:00.000Z");
+    const scheduled = { ...settings, profileId: "profile-1", lastRunAt };
+
+    beforeEach(() => {
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 1 });
+    });
+    afterEach(() => vi.useRealTimers());
+
+    it("reserva la corrida antes de empezar a buscar", async () => {
+        const order: string[] = [];
+        db.jobSearchSettings.updateMany.mockImplementation(async () => (order.push("reserva"), { count: 1 }));
+        fetchAggregator.mockImplementation(async () => (order.push("busca"), []));
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "DONE", created: 0 });
+
+        expect(order).toEqual(["reserva", "busca"]);
+        // Solo la toma si nadie la movió desde que se leyó: así un perfil que mata la función ya quedó último
+        expect(db.jobSearchSettings.updateMany).toHaveBeenCalledWith({
+            where: { profileId: "profile-1", enabled: true, lastRunAt },
+            data: { lastRunAt: expect.any(Date) },
+        });
+        expect(db.jobSearchSettings.updateMany.mock.calls[0][0].data.lastRunAt.getTime()).toBeGreaterThan(lastRunAt.getTime());
+    });
+
+    it("si otro ya tomó la corrida, no busca", async () => {
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 0 });
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "SKIPPED" });
+
+        expect(fetchAggregator).not.toHaveBeenCalled();
+    });
+
+    it("guarda la corrida como la del cron", async () => {
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "DONE", created: 2 });
+
+        expect(record.saveSearchRun).toHaveBeenCalledWith("profile-1", "CRON", expect.objectContaining({ created: 2 }), expect.any(Number));
+    });
+
+    it("si un perfil tarda más que su tope, lo suelta y la búsqueda colgada no sigue creando ofertas", async () => {
+        vi.useFakeTimers();
+        let arrive: (jobs: unknown[]) => void = () => undefined;
+        fetchAggregator.mockReturnValue(new Promise((resolve) => (arrive = resolve)));
+
+        const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        await expect(pending).resolves.toEqual({ status: "TIMEOUT" });
+        expect(db.jobSearchSettings.updateMany).toHaveBeenLastCalledWith({
+            where: { profileId: "profile-1" },
+            data: { lastResult: expect.stringContaining("no llegó a terminar") },
+        });
+
+        // El portal responde tarde: la corrida ya se soltó y no tiene que tocar la cuenta
+        arrive([job("1", {})]);
+        await vi.advanceTimersByTimeAsync(10);
+        expect(create).not.toHaveBeenCalled();
+        expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+    });
+
+    it("si la búsqueda de un perfil se rompe, no tira: los demás perfiles siguen", async () => {
+        db.position.findMany.mockRejectedValue(new Error("db down"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "FAILED" });
+
+        // La reserva no se devuelve: el que falla va al final de la fila, no al principio
+        expect(db.jobSearchSettings.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: { lastRunAt } }));
+        log.mockRestore();
     });
 });
