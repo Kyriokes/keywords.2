@@ -199,6 +199,31 @@ const YEARS_PATTERNS = [
     /\bexperiencia\b[^.\n]{0,30}?(?<![\d.])(\d{1,2})\s?\+?\s?años?/gi,
 ];
 
+/** Una frase más corta que esto ("go", "a") no sirve de filtro: descartaría casi todas las ofertas. */
+export const MIN_AVOID_PHRASE_LENGTH = 3;
+
+/** La frase lista para comparar; null si es demasiado corta o no tiene letras ni números. */
+function phraseKey(phrase: string): string | null {
+    const key = normalize(phrase).trim().replace(/\s+/g, " ");
+    return key.length >= MIN_AVOID_PHRASE_LENGTH && /[\p{L}\p{N}]/u.test(key) ? key : null;
+}
+
+/** Si una frase sirve para descartar ofertas: al menos tres caracteres y alguna letra o número. */
+export const isValidAvoidPhrase = (phrase: string) => phraseKey(phrase) !== null;
+
+/** Expresión que encuentra la frase como palabras enteras: "sap" no está en "asap" ni en "WhatsApp". */
+function phrasePattern(phrase: string): RegExp | null {
+    const key = phraseKey(phrase);
+    if (!key) return null;
+    const words = key.split(" ").map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    return new RegExp(`(?<![\\p{L}\\p{N}])${words.join("\\s+")}(?![\\p{L}\\p{N}])`, "u");
+}
+
+/** Si el texto menciona la frase como palabras enteras, sin importar mayúsculas, acentos ni espacios de más. */
+export function mentionsPhrase(text: string, phrase: string): boolean {
+    return phrasePattern(phrase)?.test(normalize(text)) ?? false;
+}
+
 /** Años de experiencia que pide la oferta (el mayor de los requisitos); null si no los dice. */
 export function extractYearsRequired(text: string): number | null {
     // Cada tira de espacios (también los Unicode) queda en uno solo, o en un salto de línea si
@@ -390,9 +415,10 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
         blockers.push(`Sueldo publicado por debajo de tu mínimo (${formatUsd(salaryMax)})`);
     }
 
+    // Como palabras enteras: buscando el pedazo, "sap" descartaba todo aviso que dijera "asap" o "WhatsApp"
     const avoided = (rules.avoidPhrases ?? []).find((phrase) => {
-        const key = normalize(phrase).trim();
-        return key && (title.includes(key) || body.includes(key));
+        const pattern = phrasePattern(phrase);
+        return pattern !== null && (pattern.test(title) || pattern.test(body));
     });
     if (avoided) blockers.push(`Evitás: ${avoided}`);
 

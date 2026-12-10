@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { SENIORITY_POLICIES, WORK_MODES } from "@/lib/ingest/eligibility";
+import { MIN_AVOID_PHRASE_LENGTH, SENIORITY_POLICIES, WORK_MODES, isValidAvoidPhrase } from "@/lib/ingest/eligibility";
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
 import { SENIORITY_LEVELS } from "@/lib/positions/rules";
 import { PREFERENCE_KINDS } from "@/lib/preferences/kinds";
@@ -267,11 +267,17 @@ export const searchRulesSchema = z.object({
 });
 
 /** Una preferencia del usuario: tecnología o empresa a evitar, o una frase que descarta la oferta. */
-export const preferenceSchema = z.object({
-    kind: z.enum(PREFERENCE_KINDS),
-    value: z.string().trim().min(1, "Escribí qué evitar.").max(LIMITS.preferenceValue, "El valor es demasiado largo."),
-    note: z.string().trim().max(LIMITS.notes).optional(),
-});
+export const preferenceSchema = z
+    .object({
+        kind: z.enum(PREFERENCE_KINDS),
+        value: z.string().trim().min(1, "Escribí qué evitar.").max(LIMITS.preferenceValue, "El valor es demasiado largo."),
+        note: z.string().trim().max(LIMITS.notes).optional(),
+    })
+    // Una frase de una o dos letras descartaría casi todas las ofertas sin que se note por qué
+    .refine((preference) => preference.kind !== "AVOID_PHRASE" || isValidAvoidPhrase(preference.value), {
+        path: ["value"],
+        message: `La frase tiene que tener al menos ${MIN_AVOID_PHRASE_LENGTH} caracteres: una más corta aparece adentro de otras palabras.`,
+    });
 
 /** Motivo de un descarte hecho por el usuario (en la web o en el chat). */
 export const skipReasonSchema = z.object({

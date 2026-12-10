@@ -7,6 +7,7 @@ import {
     mediaAssetSchema,
     parseApplicationDate,
     parseApplicationStatus,
+    preferenceSchema,
     uploadCvSchema,
 } from "./validation";
 
@@ -171,3 +172,18 @@ describe("cvFileSchema", () => {
     });
 });
 
+describe("preferenceSchema", () => {
+    it("una frase que descarta tiene que tener al menos tres caracteres", () => {
+        expect(preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: "sap" }).success).toBe(true);
+        const short = preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: " go " });
+        expect(short.success).toBe(false);
+        expect(short.error?.issues[0].message).toBe("La frase tiene que tener al menos 3 caracteres: una más corta aparece adentro de otras palabras.");
+        expect(preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: "..." }).success).toBe(false);
+    });
+
+    it("las tecnologías y las empresas pueden ser cortas", () => {
+        expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: "Go" }).success).toBe(true);
+        expect(preferenceSchema.safeParse({ kind: "AVOID_COMPANY", value: "EY" }).success).toBe(true);
+        expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: " " }).success).toBe(false);
+    });
+});

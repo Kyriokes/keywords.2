@@ -4,6 +4,8 @@ import {
     detectWorkMode,
     extractYearsRequired,
     inferSeniority,
+    isValidAvoidPhrase,
+    mentionsPhrase,
     requiredLanguage,
     type EligibilityRules,
     type OfferForEligibility,
@@ -431,6 +433,42 @@ describe("región, sueldo y preferencias", () => {
         const avoiding: EligibilityRules = { ...rules, avoidPhrases: ["time tracker", "Hubstaff"] };
         expect(checkEligibility(offer({ description: "React, Node. We use a time tracker during work hours." }), avoiding).blockers).toEqual(["Evitás: time tracker"]);
         expect(checkEligibility(offer({ description: "React, Node." }), avoiding).blockers).toEqual([]);
+    });
+
+    it("una frase a evitar no coincide adentro de otra palabra", () => {
+        const sap: EligibilityRules = { ...rules, avoidPhrases: ["sap"] };
+        expect(checkEligibility(offer({ description: "Reply asap via WhatsApp. React and TypeScript." }), sap).blockers).toEqual([]);
+        expect(checkEligibility(offer({ description: "React, Node. Experience with SAP is required." }), sap).blockers).toEqual(["Evitás: sap"]);
+        expect(checkEligibility(offer({ title: "SAP/ABAP Developer" }), sap).blockers).toEqual(["Evitás: sap"]);
+
+        const techs: EligibilityRules = { ...rules, avoidPhrases: ["java", "rust"] };
+        expect(checkEligibility(offer({ description: "JavaScript and TypeScript. We trust our team." }), techs).blockers).toEqual([]);
+        expect(checkEligibility(offer({ description: "Backend in Java, with Spring." }), techs).blockers).toEqual(["Evitás: java"]);
+    });
+
+    it("una frase de una o dos letras no descarta nada", () => {
+        const short: EligibilityRules = { ...rules, avoidPhrases: ["a", "go", "  "] };
+        expect(checkEligibility(offer({ description: "We go the extra mile. A great team. React, Node." }), short).blockers).toEqual([]);
+    });
+
+    it("mentionsPhrase ignora mayúsculas, acentos y espacios de más, y respeta los signos de la frase", () => {
+        expect(mentionsPhrase("Usamos un Time   Tracker todo el día", "time tracker")).toBe(true);
+        expect(mentionsPhrase("Pasantía de verano", "pasantia")).toBe(true);
+        expect(mentionsPhrase("Experience with C++ and Node.js", "c++")).toBe(true);
+        expect(mentionsPhrase("Experience with Node.js", "node.js")).toBe(true);
+        expect(mentionsPhrase("On call 24/7 (rotating)", "24/7")).toBe(true);
+        expect(mentionsPhrase("Experience with nodexjs", "node.js")).toBe(false);
+        expect(mentionsPhrase("Overtime trackers", "time tracker")).toBe(false);
+        expect(mentionsPhrase("anything at all", "")).toBe(false);
+    });
+
+    it("isValidAvoidPhrase pide al menos tres caracteres y alguna letra o número", () => {
+        expect(isValidAvoidPhrase("sap")).toBe(true);
+        expect(isValidAvoidPhrase("c++")).toBe(true);
+        expect(isValidAvoidPhrase("time tracker")).toBe(true);
+        expect(isValidAvoidPhrase("go")).toBe(false);
+        expect(isValidAvoidPhrase(" a ")).toBe(false);
+        expect(isValidAvoidPhrase("...")).toBe(false);
     });
 
     it("avisa sin bloquear: modalidad sin indicar, horario de EE.UU., viajes", () => {
