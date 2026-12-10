@@ -8,8 +8,9 @@ import { latestAdaptedByTemplate } from "@/lib/applications/answers";
 import { generateCoverLetterForApplication } from "@/lib/applications/coverLetter";
 import { createApplicationForProfile } from "@/lib/applications/create";
 import { appendNote } from "@/lib/applications/notes";
-import { skipApplications } from "@/lib/applications/skip";
+import { learnFromSkip, skipApplications, skipData } from "@/lib/applications/skip";
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
+import { allowedSources, canTransition, transitionPatch } from "@/lib/applications/transitions";
 import { WRITING_GUIDE } from "@/lib/applications/voice";
 import { runSavedSearch } from "@/lib/ingest/run";
 import { loadSearchSettings, updateSearchRules } from "@/lib/ingest/settings";
@@ -27,6 +28,7 @@ import {
     preferenceSchema,
     sanitizeKeywords,
     searchRulesSchema,
+    type ApplicationStatusValue,
 } from "@/lib/validation";
 import type { AgentContext } from "./auth";
 import { ToolError, defineTool, type McpTool } from "./mcp";
@@ -79,6 +81,11 @@ async function findOwnedApplication(ctx: AgentContext, id: string) {
     });
     if (!application) throw new ToolError("No existe una oferta con ese id en tu cuenta.");
     return application;
+}
+
+/** Por qué record_result no acepta ese resultado: el estado en que está la oferta y desde cuáles sí vale. */
+function resultRefusal(from: string, to: ApplicationStatusValue): string {
+    return `No se puede registrar ${to} sobre una oferta que está en ${from}: ${to} solo vale para ofertas en ${allowedSources("AGENT", to).join(", ")}. No se guardó nada.`;
 }
 
 const getCandidate = defineTool({
@@ -335,7 +342,7 @@ const addOffer = defineTool({
 const recordResult = defineTool({
     name: "record_result",
     description:
-        "Registra el resultado de una postulación: estado final, las preguntas del formulario con lo que se respondió, la carta enviada y, si se adaptó el CV, la versión usada. Reemplaza las respuestas guardadas antes para esa oferta; las notas se suman a las que ya tenía. formUrl es el link del formulario donde se completó, si es distinto del applyUrl (por ejemplo, al seguir el botón de un portal hasta el sitio de la empresa). origin dice de dónde salió cada respuesta: TEMPLATE (plantilla tal cual o una opción elegida según ella), ADAPTED (plantilla reescrita), NEW (la dio el usuario en el chat), AGENT (la escribiste desde el CV). Con SKIPPED, reason y detail dicen por qué (TECH + 'Go', LANGUAGE + 'alemán', COMPANY…): KeyWords aprende de los descartes por tecnología y empresa.",
+        "Registra el resultado de una postulación: estado final, las preguntas del formulario con lo que se respondió, la carta enviada y, si se adaptó el CV, la versión usada. Reemplaza las respuestas guardadas antes para esa oferta; las notas se suman a las que ya tenía. formUrl es el link del formulario donde se completó, si es distinto del applyUrl (por ejemplo, al seguir el botón de un portal hasta el sitio de la empresa). origin dice de dónde salió cada respuesta: TEMPLATE (plantilla tal cual o una opción elegida según ella), ADAPTED (plantilla reescrita), NEW (la dio el usuario en el chat), AGENT (la escribiste desde el CV). Con SKIPPED, reason y detail dicen por qué (TECH + 'Go', LANGUAGE + 'alemán', COMPANY…): KeyWords aprende de los descartes por tecnología y empresa. Solo cierra ofertas de la cola: APPLIED vale para una oferta APPROVED o NEEDS_USER; NEEDS_USER y SKIPPED para una READY, APPROVED o NEEDS_USER. Sobre una oferta en otro estado (ya enviada, en entrevista, rechazada, guardada o descartada) devuelve un error y no guarda nada.",
     input: z.object({
         id: z.string().min(1),
         status: z.enum(["APPLIED", "NEEDS_USER", "SKIPPED"]),
@@ -404,38 +411,50 @@ const recordResult = defineTool({
             ...(input.answers ?? []).flatMap((answer) => [answer.question, answer.answer])
         );
         await withProfileLock(ctx.profileId, async (tx) => {
+            // La oferta se vuelve a leer acá adentro: el estado, las notas o la versión de CV pudieron cambiar
+            // entre la lectura de arriba y el momento en que tocó el turno con el candado
+            const current = await tx.jobApplication.findFirst({
+                where: { id: application.id, profileId: ctx.profileId },
+                select: { status: true, appliedAt: true, notes: true, cvVariantId: true },
+            });
+            if (!current) throw new ToolError("No existe una oferta con ese id en tu cuenta.");
+            // Antes de escribir nada: un id equivocado no pisa una entrevista ni marca enviada algo sin aprobar
+            if (!canTransition("AGENT", current.status, input.status)) throw new ToolError(resultRefusal(current.status, input.status));
+
             if (!(await hasStorageFor(tx, ctx.profileId, incomingBytes))) throw new ToolError(STORAGE_FULL_MESSAGE);
             let variant: { id: string } | null = null;
             if (input.cvVariant) {
                 const data = { name: input.cvVariant.name, text: input.cvVariant.text, baseCvId: application.cvId };
-                // La oferta se vuelve a leer acá adentro: la versión pudo crearse después de la lectura de arriba
-                const current = await tx.jobApplication.findFirst({
-                    where: { id: application.id, profileId: ctx.profileId },
-                    select: { cvVariantId: true },
-                });
                 // Si la oferta ya tenía su versión se pisa: crear otra dejaba la anterior huérfana (hasta 200.000
                 // caracteres por llamada). updateMany con profileId: nunca se toca la versión de otro perfil.
-                const reused = current?.cvVariantId
+                const reused = current.cvVariantId
                     ? await tx.cvVariant.updateMany({ where: { id: current.cvVariantId, profileId: ctx.profileId }, data })
                     : { count: 0 };
                 variant =
-                    reused.count > 0 && current?.cvVariantId
+                    reused.count > 0 && current.cvVariantId
                         ? { id: current.cvVariantId }
                         : await tx.cvVariant.create({ data: { profileId: ctx.profileId, ...data }, select: { id: true } });
             }
 
-            await tx.jobApplication.update({
-                where: { id: application.id },
+            // El resumen del ingreso se conserva; lo que pasó al postular va debajo
+            const notes = input.notes ? appendNote(current.notes, input.notes) : current.notes;
+            const { count } = await tx.jobApplication.updateMany({
+                // Solo si sigue en el estado que se validó: la web no usa este candado y pudo cambiarla recién
+                where: { id: application.id, profileId: ctx.profileId, status: current.status },
                 data: {
-                    status: input.status,
-                    ...(input.status === "APPLIED" ? { appliedAt: new Date() } : {}),
-                    // El resumen del ingreso se conserva; lo que pasó al postular va debajo
-                    ...(input.notes ? { notes: appendNote(application.notes, input.notes) } : {}),
+                    // El estado con sus efectos: la fecha de envío se pone una sola vez, nunca se reescribe
+                    ...transitionPatch(current, input.status),
+                    // Un descarte guarda su motivo y su línea en las notas en esta misma escritura
+                    ...(input.status === "SKIPPED" ? skipData(notes, input) : input.notes ? { notes } : {}),
                     // El formulario real permite sugerir seguir a esa empresa en su ATS
                     ...(input.formUrl ? { applyUrl: input.formUrl } : {}),
                     ...(variant ? { cvVariantId: variant.id } : {}),
                 },
             });
+            // Al tirar el error se deshace la transacción entera, incluida la versión de CV
+            if (count !== 1) {
+                throw new ToolError("La oferta cambió de estado mientras se registraba el resultado. No se guardó nada: volvé a leerla con get_application.");
+            }
 
             if (input.answers) {
                 await tx.applicationAnswer.deleteMany({ where: { applicationId: application.id } });
@@ -459,13 +478,14 @@ const recordResult = defineTool({
             }
         });
 
-        // Un descarte guarda su motivo y, si fue por tecnología o empresa, KeyWords lo aprende
-        const { learned } =
+        // Si fue por tecnología o empresa, KeyWords lo aprende. Va después de soltar el candado (guardar la
+        // preferencia lo vuelve a tomar) y solo si el descarte quedó escrito
+        const lesson =
             input.status === "SKIPPED"
-                ? await skipApplications(ctx.profileId, [{ id: application.id, reason: input.reason, detail: input.detail }], ["SKIPPED"])
-                : { learned: [] };
+                ? await learnFromSkip(ctx.profileId, { reason: input.reason, detail: input.detail }, application)
+                : null;
 
-        return { id: application.id, status: input.status, answersSaved: input.answers?.length ?? 0, learned };
+        return { id: application.id, status: input.status, answersSaved: input.answers?.length ?? 0, learned: lesson ? [lesson] : [] };
     },
 });
 

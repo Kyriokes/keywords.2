@@ -26,8 +26,9 @@ const stats = vi.hoisted(() => ({ loadSearchStats: vi.fn() }));
 vi.mock("@/lib/stats/searchStatsQuery", () => stats);
 const coverLetters = vi.hoisted(() => ({ generateCoverLetterForApplication: vi.fn() }));
 vi.mock("@/lib/applications/coverLetter", () => coverLetters);
-const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
-vi.mock("@/lib/applications/skip", () => skip);
+// skipData queda con su implementación real: es lo que record_result escribe al descartar
+const skip = vi.hoisted(() => ({ skipApplications: vi.fn(), learnFromSkip: vi.fn() }));
+vi.mock("@/lib/applications/skip", async (original) => ({ ...(await original<object>()), ...skip }));
 const preferences = vi.hoisted(() => ({ listPreferences: vi.fn(), savePreference: vi.fn(), deletePreference: vi.fn() }));
 vi.mock("@/lib/preferences/preferences", () => preferences);
 const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn(), updateSearchRules: vi.fn() }));
@@ -60,6 +61,8 @@ beforeEach(() => {
     storage.hasStorageFor.mockResolvedValue(true);
     db.applicationAnswer.groupBy.mockResolvedValue([]);
     db.applicationAnswer.findMany.mockResolvedValue([]);
+    db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
+    skip.learnFromSkip.mockResolvedValue(null);
     skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => ({
         skipped: items.map((item) => item.id),
         learned: [],
@@ -108,22 +111,22 @@ describe("agentTools", () => {
     });
 
     it("record_result suma sus notas a las del ingreso en vez de pisarlas", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null, notes: "Remoto · match 58%" });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: "Remoto · match 58%" });
 
         await callTool("record_result", { id: "app-1", status: "APPLIED", notes: "Enviada por Ashby el 20/10/2026" });
 
-        expect(db.jobApplication.update.mock.calls[0][0].data.notes).toBe("Remoto · match 58%\nEnviada por Ashby el 20/10/2026");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data.notes).toBe("Remoto · match 58%\nEnviada por Ashby el 20/10/2026");
     });
 
     it("record_result no guarda nada si la cuenta llegó al máximo de espacio", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null, notes: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null });
         storage.hasStorageFor.mockResolvedValue(false);
 
         const response = await callTool("record_result", { id: "app-1", status: "APPLIED", coverLetter: "Hola" });
 
         expect(response.text).toContain("máximo de espacio");
         expect(storage.hasStorageFor).toHaveBeenCalledWith(db, "profile-1", 4);
-        expect(db.jobApplication.update).not.toHaveBeenCalled();
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
     });
 
@@ -133,17 +136,118 @@ describe("agentTools", () => {
         const response = await callTool("record_result", { id: "app-1", status: "APPLIED", answers });
 
         expect(response.text).toContain(String(LIMITS.answersTotalChars));
-        expect(db.jobApplication.update).not.toHaveBeenCalled();
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
     });
 
-    it("record_result con SKIPPED guarda el motivo y devuelve lo aprendido", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null, notes: null });
-        skip.skipApplications.mockResolvedValue({ skipped: ["app-1"], learned: [{ kind: "AVOID_TECH", value: "Go" }] });
+    it("record_result con SKIPPED escribe el descarte validando el estado que tenía y devuelve lo aprendido", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: "Remoto", company: "Acme", jobTitle: "Dev",
+        });
+        skip.learnFromSkip.mockResolvedValue({ kind: "AVOID_TECH", value: "Go" });
 
-        const result = JSON.parse((await callTool("record_result", { id: "app-1", status: "SKIPPED", reason: "TECH", detail: "Go" })).text);
+        const result = JSON.parse(
+            (await callTool("record_result", { id: "app-1", status: "SKIPPED", reason: "TECH", detail: "Go", notes: "El usuario la descartó en el chat" })).text
+        );
 
-        expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-1", reason: "TECH", detail: "Go" }], ["SKIPPED"]);
-        expect(result.learned).toEqual([{ kind: "AVOID_TECH", value: "Go" }]);
+        // Una sola escritura, condicionada al estado anterior: no se valida contra el SKIPPED recién escrito
+        expect(db.jobApplication.updateMany).toHaveBeenCalledTimes(1);
+        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
+            where: { id: "app-1", profileId: "profile-1", status: "APPROVED" },
+            data: {
+                status: "SKIPPED",
+                approvedBy: null,
+                skipReason: "TECH",
+                skipDetail: "Go",
+                notes: "Remoto\nEl usuario la descartó en el chat\nDescartada: Tecnología que no tenés (Go)",
+            },
+        });
+        expect(skip.skipApplications).not.toHaveBeenCalled();
+        expect(skip.learnFromSkip).toHaveBeenCalledWith(
+            "profile-1",
+            { reason: "TECH", detail: "Go" },
+            expect.objectContaining({ company: "Acme", jobTitle: "Dev" })
+        );
+        expect(result).toMatchObject({ status: "SKIPPED", learned: [{ kind: "AVOID_TECH", value: "Go" }] });
+    });
+
+    it.each(["APPLIED", "INTERVIEW", "REJECTED", "SAVED", "SKIPPED"])(
+        "record_result no descarta ni traba una oferta %s, y no aprende nada de ella",
+        async (status) => {
+            db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt: null, cvId: null, notes: null, company: "Acme", jobTitle: "Dev" });
+
+            for (const target of ["SKIPPED", "NEEDS_USER"]) {
+                const response = await callTool("record_result", {
+                    id: "app-1", status: target, reason: "COMPANY",
+                    answers: [{ question: "Sueldo", answer: "2500 USD" }], coverLetter: "Hola", cvVariant: { name: "CV", text: "texto" },
+                });
+
+                expect(response.isError).toBe(true);
+                expect(response.text).toContain(status);
+                expect(response.text).toContain("No se guardó nada");
+            }
+            expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+            expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
+            expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+            expect(db.cvVariant.create).not.toHaveBeenCalled();
+            expect(skip.learnFromSkip).not.toHaveBeenCalled();
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each(["READY", "SAVED", "SKIPPED", "APPLIED", "INTERVIEW", "REJECTED"])(
+        "record_result no marca como enviada una oferta %s: solo las aprobadas o trabadas",
+        async (status) => {
+            db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt: null, cvId: null, notes: null });
+
+            const response = await callTool("record_result", { id: "app-1", status: "APPLIED", answers: [{ question: "Sueldo", answer: "2500 USD" }] });
+
+            expect(response.isError).toBe(true);
+            expect(response.text).toContain("APPROVED");
+            expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+            expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
+        }
+    );
+
+    it("record_result valida el estado leído dentro del candado, no el de antes de esperar", async () => {
+        // Afuera del candado la ve aprobada; cuando le toca el turno, otra llamada ya la registró como enviada
+        db.jobApplication.findFirst
+            .mockResolvedValueOnce({ id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: null })
+            .mockResolvedValueOnce({ status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z"), notes: null, cvVariantId: null });
+
+        const response = await callTool("record_result", { id: "app-1", status: "APPLIED", coverLetter: "Hola" });
+
+        expect(response.isError).toBe(true);
+        expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.jobApplication.findFirst.mock.invocationCallOrder[1]);
+        expect(db.jobApplication.findFirst.mock.calls[1][0].where).toEqual({ id: "app-1", profileId: "profile-1" });
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("record_result escribe solo si la oferta sigue en el estado que validó; si no, no guarda respuestas ni carta", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: null });
+        // El usuario la descartó en la web justo en el medio
+        db.jobApplication.updateMany.mockResolvedValue({ count: 0 });
+
+        const response = await callTool("record_result", {
+            id: "app-1", status: "APPLIED", answers: [{ question: "Sueldo", answer: "2500 USD" }], coverLetter: "Hola",
+        });
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].where).toEqual({ id: "app-1", profileId: "profile-1", status: "APPROVED" });
+        expect(response.isError).toBe(true);
+        expect(response.text).toContain("No se guardó nada");
+        expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("record_result no reescribe la fecha de envío de una oferta que ya la tenía", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "NEEDS_USER", appliedAt: new Date("2026-12-01T10:00:00.000Z"), cvId: null, notes: null,
+        });
+
+        const response = await callTool("record_result", { id: "app-1", status: "APPLIED" });
+
+        expect(response.isError).toBe(false);
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "APPLIED" });
     });
 
     it("get_preferences junta las reglas de la búsqueda con las preferencias", async () => {
@@ -272,7 +376,7 @@ describe("agentTools", () => {
     });
 
     it("registra la postulación enviada con sus respuestas, carta y CV adaptado", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: "cv-1" });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", appliedAt: null, cvId: "cv-1" });
         // Solo tpl-1 es del usuario; tpl-ajena se descarta como referencia
         db.answerTemplate.findMany.mockResolvedValue([{ id: "tpl-1" }]);
         db.cvVariant.create.mockResolvedValue({ id: "variant-1" });
@@ -295,7 +399,8 @@ describe("agentTools", () => {
         expect(db.cvVariant.create).toHaveBeenCalledWith(
             expect.objectContaining({ data: expect.objectContaining({ profileId: "profile-1", baseCvId: "cv-1" }) })
         );
-        const update = db.jobApplication.update.mock.calls[0][0];
+        const update = db.jobApplication.updateMany.mock.calls[0][0];
+        expect(update.where).toEqual({ id: "app-1", profileId: "profile-1", status: "APPROVED" });
         expect(update.data).toMatchObject({ status: "APPLIED", cvVariantId: "variant-1" });
         expect(update.data.appliedAt).toBeInstanceOf(Date);
         expect(db.applicationAnswer.deleteMany).toHaveBeenCalledWith({ where: { applicationId: "app-1" } });
@@ -307,11 +412,11 @@ describe("agentTools", () => {
     });
 
     it("una postulación trabada no marca fecha de envío ni toca respuestas que no se mandaron", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
 
         await callTool("record_result", { id: "app-1", status: "NEEDS_USER", notes: "Pide CAPTCHA" });
 
-        const update = db.jobApplication.update.mock.calls[0][0];
+        const update = db.jobApplication.updateMany.mock.calls[0][0];
         expect(update.data).toEqual({ status: "NEEDS_USER", notes: "Pide CAPTCHA" });
         expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
     });
@@ -445,20 +550,20 @@ describe("agentTools", () => {
     });
 
     it("guarda el link del formulario donde se postuló, para sugerir seguir esa empresa", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
 
         await callTool("record_result", { id: "app-1", status: "APPLIED", formUrl: "https://jobs.lever.co/webfx/123/apply" });
 
-        expect(db.jobApplication.update.mock.calls[0][0].data.applyUrl).toBe("https://jobs.lever.co/webfx/123/apply");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data.applyUrl).toBe("https://jobs.lever.co/webfx/123/apply");
     });
 
     it("no guarda un link de formulario que no es http(s)", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
 
         const result = await callTool("record_result", { id: "app-1", status: "APPLIED", formUrl: "javascript:alert(1)" });
 
         expect(result.isError).toBe(true);
-        expect(db.jobApplication.update).not.toHaveBeenCalled();
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
     });
 
     it("get_candidate devuelve el archivo de cada CV con su idioma, para subir el que corresponde", async () => {
@@ -521,7 +626,7 @@ describe("agentTools", () => {
     });
 
     it("record_result guarda de dónde salió cada respuesta", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
         db.answerTemplate.findMany.mockResolvedValue([]);
 
         await callTool("record_result", {
@@ -533,7 +638,7 @@ describe("agentTools", () => {
     });
 
     it("record_result reutiliza la versión de CV de la oferta en vez de dejar una huérfana", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: "cv-1", cvVariantId: "variant-1" });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: "cv-1", cvVariantId: "variant-1" });
         db.cvVariant.updateMany.mockResolvedValue({ count: 1 });
 
         await callTool("record_result", { id: "app-1", status: "APPLIED", cvVariant: { name: "CV para Acme v2", text: "texto nuevo" } });
@@ -543,22 +648,22 @@ describe("agentTools", () => {
             data: { name: "CV para Acme v2", text: "texto nuevo", baseCvId: "cv-1" },
         });
         expect(db.cvVariant.create).not.toHaveBeenCalled();
-        expect(db.jobApplication.update.mock.calls[0][0].data.cvVariantId).toBe("variant-1");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data.cvVariantId).toBe("variant-1");
     });
 
     it("record_result crea la versión de CV si la que tenía la oferta ya no existe", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null, cvVariantId: "variant-borrada" });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, cvVariantId: "variant-borrada" });
         db.cvVariant.updateMany.mockResolvedValue({ count: 0 });
         db.cvVariant.create.mockResolvedValue({ id: "variant-2" });
 
         await callTool("record_result", { id: "app-1", status: "APPLIED", cvVariant: { name: "CV", text: "texto" } });
 
         expect(db.cvVariant.create).toHaveBeenCalledTimes(1);
-        expect(db.jobApplication.update.mock.calls[0][0].data.cvVariantId).toBe("variant-2");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data.cvVariantId).toBe("variant-2");
     });
 
     it("record_result guarda con el candado del perfil, para que dos llamadas no creen dos versiones", async () => {
-        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", cvId: null });
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
         db.cvVariant.create.mockResolvedValue({ id: "variant-1" });
 
         await callTool("record_result", { id: "app-1", status: "APPLIED", cvVariant: { name: "CV", text: "texto" } });
