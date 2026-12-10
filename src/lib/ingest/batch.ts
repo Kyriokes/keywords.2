@@ -20,10 +20,10 @@ export const MIN_PROFILE_MS = 30_000;
  */
 export const PROFILE_CONCURRENCY = 4;
 /**
- * Un perfil buscado hace menos que esto no se vuelve a buscar. El cron corre varias veces por día (vercel.json),
- * con una hora o dos de diferencia: las corridas que siguen a la primera toman solo a los que quedaron afuera, en
- * vez de buscarle de nuevo a todos. Tiene que ser más que lo que separa a la primera corrida del día de la última
- * y bastante menos que un día.
+ * Un perfil buscado hace menos que esto no se vuelve a buscar. Así una corrida repetida (Vercel puede entregar
+ * dos veces el mismo cron) no le busca de nuevo a todos, y si se suman corridas en vercel.json con una hora o dos
+ * de diferencia, las que siguen a la primera toman solo a los que quedaron afuera. Tiene que ser más que lo que
+ * separa a la primera corrida del día de la última y bastante menos que un día.
  */
 export const RERUN_AFTER_MS = 6 * 60 * 60 * 1000;
 

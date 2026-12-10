@@ -2,9 +2,10 @@ import { timingSafeEqual } from "node:crypto";
 import { runDueSearches } from "@/lib/ingest/batch";
 
 // Búsqueda automática de ofertas para todos los que la activaron. La llama el cron de Vercel (vercel.json) con
-// `Authorization: Bearer $CRON_SECRET`; es ruta pública en el proxy. Corre varias veces por día: cada corrida busca
-// solo para los perfiles a los que les toca (ver runDueSearches), así que las que siguen a la primera toman los que
-// quedaron afuera y repetir una corrida no le busca dos veces a nadie.
+// `Authorization: Bearer $CRON_SECRET`; es ruta pública en el proxy. Hoy corre una vez por día. Cada corrida busca
+// solo para los perfiles a los que les toca (ver runDueSearches): si un día hacen falta más corridas, se suman
+// entradas en vercel.json con una hora o dos de diferencia y las que siguen a la primera toman a los que quedaron
+// afuera. Repetir una corrida no le busca dos veces a nadie.
 
 export const maxDuration = 300;
 
