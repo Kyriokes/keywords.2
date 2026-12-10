@@ -207,6 +207,17 @@ describe("generateCoverLetterForApplication", () => {
         expect(db.usageLog.create).not.toHaveBeenCalled();
     });
 
+    it("una ráfaga de cartas del mismo perfil se frena por minuto, sin llamar a la IA ni registrar el pedido", async () => {
+        rateLimit.isRateLimitedShared.mockImplementation(async (key: string) => key.startsWith("cover-letter-burst:"));
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        expect(result).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+        expect(rateLimit.isRateLimitedShared).toHaveBeenCalledWith("cover-letter-burst:profile-1", 6, 60 * 1000);
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+    });
+
     it("devolver una carta que ya existe no cuenta como intento", async () => {
         db.jobApplication.findFirst.mockResolvedValue({
             jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React y Node para el equipo de pagos", coverLetter: { text: CLEAN }, cvVariant: null,

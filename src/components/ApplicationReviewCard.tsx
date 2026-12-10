@@ -135,6 +135,8 @@ function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
                     tone: 'error',
                     text: result.code === "QUOTA_EXCEEDED"
                         ? `Límite diario alcanzado (${result.usedToday}/${result.limit}). No se puede reintentar hoy.`
+                        : result.code === "RATE_LIMITED"
+                        ? "Hiciste muchos análisis seguidos. Esperá un minuto y volvé a intentar."
                         : "Error al reintentar. Quizás no hay más IAs disponibles.",
                 });
                 return;

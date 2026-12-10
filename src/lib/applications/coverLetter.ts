@@ -16,6 +16,9 @@ const HOUR_MS = 60 * 60 * 1000;
 // Intentos de carta por perfil y por hora, salgan bien o mal: el tope diario devuelve el lugar cuando
 // la IA no responde, este no
 const LETTER_ATTEMPTS_PER_HOUR = 30;
+// Y por minuto: cada carta son hasta dos pedidos a proveedores que comparten todos los usuarios y que
+// limitan los pedidos por minuto; la ráfaga de un perfil no tiene que alcanzar para agotarlos
+const LETTER_ATTEMPTS_PER_MINUTE = 6;
 // Resultados en los que ningún proveedor llegó a responder: el pedido no ocupa lugar en el tope diario
 const NOT_ANSWERED_CODES = ["AI_SERVICE_UNAVAILABLE", "NO_CV"];
 // Tope de tecnologías faltantes que se nombran en el pedido: alcanza con las principales
@@ -210,6 +213,9 @@ export async function generateCoverLetterForApplication(
     // Acá adentro y no en quien llama: cubre tanto la cola como la tool del agente
     if (await isRateLimitedShared(`cover-letter:${profileId}`, LETTER_ATTEMPTS_PER_HOUR, HOUR_MS)) {
         return { ok: false, code: "RATE_LIMITED", message: "Pediste muchas cartas en poco tiempo. Probá de nuevo en un rato." };
+    }
+    if (await isRateLimitedShared(`cover-letter-burst:${profileId}`, LETTER_ATTEMPTS_PER_MINUTE, 60_000)) {
+        return { ok: false, code: "RATE_LIMITED", message: "Pediste varias cartas seguidas. Esperá un minuto y probá de nuevo." };
     }
 
     // Cada pedido a la IA se anota antes de hacerlo y después se cuenta: regenerar la misma carta también

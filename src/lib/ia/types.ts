@@ -23,4 +23,5 @@ export interface McpOptions {
 export type ProcessJobResult =
     | { ok: true; data: AiResponse }
     | { ok: false; code: "QUOTA_EXCEEDED"; usedToday: number; limit: number; resetsAt: Date }
-    | { ok: false; code: "UNAUTHENTICATED" | "INVALID_INPUT" | "AI_SERVICE_UNAVAILABLE" };
+    // RATE_LIMITED: demasiados intentos seguidos del mismo usuario; no se llamó a la IA ni se cobró
+    | { ok: false; code: "UNAUTHENTICATED" | "INVALID_INPUT" | "AI_SERVICE_UNAVAILABLE" | "RATE_LIMITED" };

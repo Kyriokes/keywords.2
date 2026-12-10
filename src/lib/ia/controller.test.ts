@@ -85,8 +85,19 @@ describe("processJobApplication", () => {
 
         const result = await processJobApplication("Oferta", "React y Node");
 
-        expect(result.ok).toBe(false);
+        expect(result).toEqual({ ok: false, code: "RATE_LIMITED" });
         expect(rateLimit.isRateLimitedShared).toHaveBeenCalledWith("analyze:user-1", 30, 60 * 60 * 1000);
+        expect(quota.checkAndConsumeQuota).not.toHaveBeenCalled();
+        expect(postToMcp).not.toHaveBeenCalled();
+    });
+
+    it("una ráfaga del mismo usuario se frena por minuto, antes de consumir cuota o llamar a la IA", async () => {
+        rateLimit.isRateLimitedShared.mockImplementation(async (key: string) => key.startsWith("analyze-burst:"));
+
+        const result = await processJobApplication("Oferta", "React y Node");
+
+        expect(result).toEqual({ ok: false, code: "RATE_LIMITED" });
+        expect(rateLimit.isRateLimitedShared).toHaveBeenCalledWith("analyze-burst:user-1", 5, 60 * 1000);
         expect(quota.checkAndConsumeQuota).not.toHaveBeenCalled();
         expect(postToMcp).not.toHaveBeenCalled();
     });

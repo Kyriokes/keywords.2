@@ -122,6 +122,8 @@ export default function AddJobPage() {
                     setQuota(prev => prev && { ...prev, used: result.usedToday, limit: result.limit });
                 } else if (result.code === "AI_SERVICE_UNAVAILABLE") {
                     toast.error("El servidor de IA no responde. Esperá un momento y volvé a intentar.");
+                } else if (result.code === "RATE_LIMITED") {
+                    toast.error("Hiciste muchos análisis seguidos. Esperá un minuto y volvé a intentar.");
                 } else if (result.code === "UNAUTHENTICATED") {
                     toast.error("Tu sesión expiró. Volvé a iniciar sesión.");
                 } else {
