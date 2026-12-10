@@ -36,6 +36,16 @@ export function isRateLimited(key: string, max: number, windowMs: number, cost =
     return limited;
 }
 
+/**
+ * true si la clave ya gastó su cupo, sin anotar un pedido. Para los límites que cuentan solo los pedidos que
+ * fallan: se consulta antes de atender y se anota (isRateLimited) recién cuando el pedido falló.
+ */
+export function hasReachedLimit(key: string, max: number, windowMs: number): boolean {
+    const now = Date.now();
+    const stamps = hits.get(key)?.stamps ?? [];
+    return stamps.filter((timestamp) => now - timestamp < windowMs).length >= max;
+}
+
 /** Claves que el límite está siguiendo; solo para las pruebas. */
 export function trackedKeys(): string[] {
     return Array.from(hits.keys());
