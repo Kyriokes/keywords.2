@@ -95,6 +95,27 @@ describe("campos que escribe quien publica", () => {
     });
 });
 
+describe("Computrabajo pasa por los mismos recortes que las demás fuentes", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("recorta el título y la empresa de una tarjeta", async () => {
+        const card =
+            `<article class="box_offer" data-id="ABC123"><a class="js-o-link fc_base" href="/ofertas-de-trabajo/oferta-ABC123">${"T".repeat(900)}</a>` +
+            `<a class="fc_base t_ellipsis">${"C".repeat(900)}</a><p class="fs13 fc_aux mt15">Hoy</p></article>`;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) => new Response(url.includes("/trabajo-de-") ? card : `<div div-link="oferta"><p>Programador React</p></div>`))
+        );
+
+        const jobs = await fetchAggregator("computrabajo", ["Full Stack Developer"]);
+
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0]).toMatchObject({ externalId: "ABC123", url: "https://ar.computrabajo.com/ofertas-de-trabajo/oferta-ABC123", description: "Programador React" });
+        expect(jobs[0].title).toHaveLength(200);
+        expect(jobs[0].company).toHaveLength(200);
+    });
+});
+
 describe("parsers", () => {
     it("Remotive", () => {
         const jobs = parseRemotive({

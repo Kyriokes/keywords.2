@@ -115,7 +115,8 @@ pnpm test
 ### 7. Estadísticas de la búsqueda
 - Cada búsqueda real (cron, "Buscar ahora" o `search_now`) guarda una fila en `SearchRun` y cada oferta que llegó, haya entrado o no a la cola, una en `IngestedOffer` con su decisión y su motivo.
 - Se ven en `/user/stats` ("Portales y resultados") y desde Claude con la herramienta `get_search_stats`.
-- Las ofertas que no se vuelven a ver en 90 días se borran.
+- Las ofertas que no se vuelven a ver en 90 días se borran. Las búsquedas de más de 90 días también, y de cada perfil se guardan como mucho las últimas 500.
+- Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 
 ## 🗺️ Roadmap y Visión Futura
 - **Fase 1:** Seguimiento core de candidatos, análisis de CVs y análisis de brechas (Actual).
