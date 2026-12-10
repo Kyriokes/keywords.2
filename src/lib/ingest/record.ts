@@ -134,3 +134,33 @@ export async function saveSearchRun(
     });
     await pruneSearchRuns(profileId, now);
 }
+
+/**
+ * Deja en las estadísticas una corrida que no llegó a terminar (se cortó por tiempo o falló), con lo que pasó en
+ * `errors`. Sin fuentes ni ofertas: no llegó a decidir nada. Antes esas corridas no dejaban ningún rastro y un
+ * perfil que se cortaba todos los días parecía, simplemente, no tener búsquedas.
+ */
+export async function saveFailedSearchRun(
+    profileId: string,
+    trigger: RunTrigger,
+    message: string,
+    durationMs: number,
+    now: Date = new Date()
+): Promise<void> {
+    await prisma.searchRun.create({
+        data: {
+            profileId,
+            trigger,
+            durationMs,
+            fetched: 0,
+            fresh: 0,
+            matchedRole: 0,
+            filtered: 0,
+            created: 0,
+            deferred: 0,
+            bySource: {},
+            errors: [message],
+        },
+    });
+    await pruneSearchRuns(profileId, now);
+}

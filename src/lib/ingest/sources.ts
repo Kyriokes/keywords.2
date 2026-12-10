@@ -611,19 +611,52 @@ async function fetchSameSite(url: string, headers: Record<string, string>): Prom
     }
 }
 
+/**
+ * Pedidos que salen a la vez hacia un mismo sitio, entre todas las búsquedas que corran en el proceso. Cada búsqueda
+ * ya pide de a pocos, pero el cron busca para varios perfiles a la vez y una prueba de filtros puede coincidir con
+ * otra: sin este tope, lo que le llega junto a un portal se multiplicaba por la cantidad de búsquedas en curso.
+ * Es lo máximo que hacía una búsqueda sola (las 16 páginas de Computrabajo).
+ */
+export const HOST_CONCURRENCY = 16;
+const hostSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+/** Corre `task` cuando hay lugar para un pedido más a ese sitio; los que esperan pasan en orden de llegada. */
+async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> {
+    const { hostname } = new URL(url);
+    let slots = hostSlots.get(hostname);
+    if (!slots) hostSlots.set(hostname, (slots = { active: 0, waiting: [] }));
+    const queue = slots;
+    if (queue.active >= HOST_CONCURRENCY) await new Promise<void>((resolve) => queue.waiting.push(resolve));
+    else queue.active++;
+    try {
+        return await task();
+    } finally {
+        // El lugar pasa directo al que sigue; si no espera nadie, se libera
+        const next = queue.waiting.shift();
+        if (next) next();
+        else if (--queue.active === 0) hostSlots.delete(hostname);
+    }
+}
+
+// El tope de tiempo de cada pedido corre desde que le toca salir, no mientras espera su lugar
+
 async function getJson(url: string): Promise<unknown> {
-    const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" });
-    return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
+    return withHostSlot(url, async () => {
+        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" });
+        return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
+    });
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
 export async function getText(url: string): Promise<string> {
-    const response = await fetchSameSite(url, {
-        "User-Agent": BROWSER_USER_AGENT,
-        Accept: "text/html,application/xhtml+xml",
-        "Accept-Language": "es-AR,es;q=0.9",
+    return withHostSlot(url, async () => {
+        const response = await fetchSameSite(url, {
+            "User-Agent": BROWSER_USER_AGENT,
+            Accept: "text/html,application/xhtml+xml",
+            "Accept-Language": "es-AR,es;q=0.9",
+        });
+        return readBody(response, MAX_TEXT_BYTES, url);
     });
-    return readBody(response, MAX_TEXT_BYTES, url);
 }
 
 type GetJson = (url: string) => Promise<unknown>;

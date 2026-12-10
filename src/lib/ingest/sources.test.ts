@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    HOST_CONCURRENCY,
     MAX_JSON_BYTES,
     MAX_TEXT_BYTES,
     fetchAtsBoard,
@@ -599,6 +600,50 @@ describe("pedidos a la vez", () => {
 
         expect(results).toEqual([50, 10, 40, 20, 30, 0]);
         expect(peak).toBe(2);
+    });
+
+    it("al mismo sitio no salen más que unos pocos pedidos a la vez, los pida quien los pida", async () => {
+        const running = new Map<string, number>();
+        const peak = new Map<string, number>();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) => {
+                const host = new URL(url).hostname;
+                running.set(host, (running.get(host) ?? 0) + 1);
+                peak.set(host, Math.max(peak.get(host) ?? 0, running.get(host)!));
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                running.set(host, running.get(host)! - 1);
+                return new Response("<p>ok</p>");
+            })
+        );
+
+        // Varias búsquedas corriendo juntas (los perfiles del cron, una prueba de filtros) le piden al mismo portal
+        const pages = await Promise.all([
+            ...Array.from({ length: HOST_CONCURRENCY * 3 }, (_, index) => getText(`https://ar.computrabajo.com/pagina-${index}`)),
+            ...Array.from({ length: 5 }, (_, index) => getText(`https://otro-portal.example/pagina-${index}`)),
+        ]);
+
+        expect(pages).toHaveLength(HOST_CONCURRENCY * 3 + 5);
+        expect(new Set(pages)).toEqual(new Set(["<p>ok</p>"]));
+        expect(peak.get("ar.computrabajo.com")).toBe(HOST_CONCURRENCY);
+        // Cada sitio tiene su propio tope: uno lento no frena a los demás
+        expect(peak.get("otro-portal.example")).toBe(5);
+    });
+
+    it("un pedido que falla le deja el lugar al que sigue", async () => {
+        const fetchMock = vi.fn(async (url: string) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            if (url.includes("/falla-")) throw new Error("caído");
+            return new Response("<p>ok</p>");
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const failures = await Promise.allSettled(
+            Array.from({ length: HOST_CONCURRENCY * 2 }, (_, index) => getText(`https://ar.computrabajo.com/falla-${index}`))
+        );
+
+        expect(failures.every((outcome) => outcome.status === "rejected")).toBe(true);
+        await expect(getText("https://ar.computrabajo.com/pagina")).resolves.toBe("<p>ok</p>");
     });
 
     it("SmartRecruiters pide los detalles de a pocos, no los 40 juntos", async () => {

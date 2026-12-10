@@ -7,7 +7,7 @@ const db = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
-import { MAX_RUNS_PER_PROFILE, saveSearchRun, upsertIngestedOffers } from "./record";
+import { MAX_RUNS_PER_PROFILE, saveFailedSearchRun, saveSearchRun, upsertIngestedOffers } from "./record";
 import type { IngestedOfferInput } from "./stats";
 import type { SearchRunResult } from "./run";
 
@@ -134,6 +134,25 @@ describe("saveSearchRun", () => {
         expect(db.ingestedOffer.createMany).toHaveBeenCalled();
         expect(db.ingestedOffer.deleteMany).toHaveBeenCalledWith({
             where: { profileId: "profile-1", lastSeenAt: { lt: new Date("2026-07-23T12:00:00.000Z") } },
+        });
+    });
+});
+
+describe("saveFailedSearchRun", () => {
+    it("una corrida que no terminó queda guardada con lo que pasó, sin tocar las ofertas", async () => {
+        await saveFailedSearchRun("profile-1", "CRON", "La búsqueda automática se cortó: tardó más de 90 s.", 90_012, NOW);
+
+        expect(db.searchRun.create).toHaveBeenCalledWith({
+            data: {
+                profileId: "profile-1", trigger: "CRON", durationMs: 90_012, fetched: 0, fresh: 0, matchedRole: 0, filtered: 0, created: 0, deferred: 0,
+                bySource: {}, errors: ["La búsqueda automática se cortó: tardó más de 90 s."],
+            },
+        });
+        expect(db.ingestedOffer.createMany).not.toHaveBeenCalled();
+        expect(db.ingestedOffer.deleteMany).not.toHaveBeenCalled();
+        // También limpia las corridas viejas: un perfil que se corta siempre no junta filas sin fin
+        expect(db.searchRun.deleteMany).toHaveBeenCalledWith({
+            where: { profileId: "profile-1", startedAt: { lt: new Date("2026-07-23T12:00:00.000Z") } },
         });
     });
 });

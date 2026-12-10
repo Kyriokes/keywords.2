@@ -36,7 +36,7 @@ import {
     type AtsSource,
     type IngestedJob,
 } from "./sources";
-import { saveSearchRun } from "./record";
+import { saveFailedSearchRun, saveSearchRun } from "./record";
 import { requirementsSection } from "./stack";
 import {
     REMEMBERED_DECISIONS,
@@ -647,10 +647,14 @@ export async function runJobSearch(
     );
 }
 
-/** Lo que la búsqueda anterior anotó de cada board, leído con cuidado: viene de una columna JSON. */
+/**
+ * Lo que la búsqueda anterior anotó de cada board, leído con cuidado: viene de una columna JSON. La anterior es la
+ * última que llegó a consultar alguna fuente: una corrida que se cortó o falló queda guardada sin fuentes y no dice
+ * nada de ningún board (si contara, un perfil que se corta seguido nunca llegaría a cerrar una oferta).
+ */
 async function previousBoardStats(profileId: string): Promise<Map<string, { fetched: number; missing: Set<string> }>> {
     const previous = await prisma.searchRun.findFirst({
-        where: { profileId },
+        where: { profileId, NOT: { bySource: { equals: {} } } },
         orderBy: { startedAt: "desc" },
         select: { bySource: true },
     });
@@ -767,6 +771,7 @@ export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { sta
  * cuando falla: va al final de la fila y se reintenta en la próxima.
  *
  * `timeoutMs` es el tope del perfil: pasado ese tiempo se lo suelta y la búsqueda colgada deja de escribir.
+ * La corrida que se corta o falla también queda en las estadísticas (saveFailedSearchRun), con lo que pasó.
  */
 export async function runScheduledSearch(
     settings: SearchSettingsInput & { profileId: string; lastRunAt: Date | null },
@@ -786,6 +791,7 @@ export async function runScheduledSearch(
         return { status: "FAILED" };
     }
 
+    const startedAt = Date.now();
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -809,6 +815,13 @@ export async function runScheduledSearch(
         await prisma.jobSearchSettings
             .updateMany({ where: { profileId }, data: { lastResult: "La búsqueda automática no llegó a terminar. Se vuelve a intentar en la próxima." } })
             .catch((saveError) => console.error("Search failure not saved:", saveError));
+        // El detalle de un error interno queda en el log de arriba: esto lo lee el usuario en sus estadísticas
+        const outcome = timedOut
+            ? `La búsqueda automática se cortó: tardó más de ${Math.round(timeoutMs / 1000)} s.`
+            : "La búsqueda automática falló antes de terminar.";
+        await saveFailedSearchRun(profileId, "CRON", outcome, Date.now() - startedAt).catch((saveError) =>
+            console.error("Failed search run not saved:", saveError)
+        );
         return { status: timedOut ? "TIMEOUT" : "FAILED" };
     } finally {
         clearTimeout(timer);

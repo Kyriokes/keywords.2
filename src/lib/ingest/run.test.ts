@@ -14,7 +14,7 @@ const db = vi.hoisted(() => ({
 const create = vi.hoisted(() => vi.fn());
 const fetchAggregator = vi.hoisted(() => vi.fn());
 const fetchAtsBoard = vi.hoisted(() => vi.fn());
-const record = vi.hoisted(() => ({ saveSearchRun: vi.fn() }));
+const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
 // El puesto que devuelve el clasificador; cada test puede cambiarlo
@@ -85,6 +85,7 @@ beforeEach(() => {
     preferences.loadPreferenceRules.mockResolvedValue(NO_PREFERENCES);
     skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => ({ skipped: items.map((item) => item.id), learned: [] }));
     record.saveSearchRun.mockResolvedValue(undefined);
+    record.saveFailedSearchRun.mockResolvedValue(undefined);
     fetchAggregator.mockResolvedValue([
         job("1", {}),
         job("2", { location: "USA" }),
@@ -683,8 +684,9 @@ describe("runJobSearch", () => {
 
             const result = await runJobSearch("profile-1", ats);
 
+            // La anterior es la última que llegó a consultar alguna fuente: una que se cortó (sin fuentes) no dice nada
             expect(db.searchRun.findFirst).toHaveBeenCalledWith({
-                where: { profileId: "profile-1" },
+                where: { profileId: "profile-1", NOT: { bySource: { equals: {} } } },
                 orderBy: { startedAt: "desc" },
                 select: { bySource: true },
             });
@@ -948,6 +950,47 @@ describe("runScheduledSearch", () => {
         await vi.advanceTimersByTimeAsync(10);
         expect(create).not.toHaveBeenCalled();
         expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+    });
+
+    it("un perfil que se corta por tiempo deja la corrida en las estadísticas, con lo que pasó", async () => {
+        vi.useFakeTimers();
+        fetchAggregator.mockReturnValue(new Promise(() => undefined));
+
+        const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await pending;
+
+        expect(record.saveFailedSearchRun).toHaveBeenCalledTimes(1);
+        expect(record.saveFailedSearchRun).toHaveBeenCalledWith("profile-1", "CRON", expect.stringContaining("tardó más de 60 s"), expect.any(Number));
+        expect(record.saveFailedSearchRun.mock.calls[0][3]).toBeGreaterThanOrEqual(60_000);
+        expect(record.saveSearchRun).not.toHaveBeenCalled();
+    });
+
+    it("un perfil cuya búsqueda se rompe también deja la corrida, sin copiar el error interno", async () => {
+        db.position.findMany.mockRejectedValue(new Error("db down at 10.0.0.7"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "FAILED" });
+
+        expect(record.saveFailedSearchRun).toHaveBeenCalledWith("profile-1", "CRON", expect.stringContaining("falló"), expect.any(Number));
+        // El detalle queda en el log del servidor: lo que se guarda lo ve el usuario en sus estadísticas
+        expect(record.saveFailedSearchRun.mock.calls[0][2]).not.toContain("db down");
+        log.mockRestore();
+    });
+
+    it("si la corrida fallida no se puede guardar, igual no tira", async () => {
+        db.position.findMany.mockRejectedValue(new Error("db down"));
+        record.saveFailedSearchRun.mockRejectedValue(new Error("db down"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "FAILED" });
+        log.mockRestore();
+    });
+
+    it("una búsqueda que termina bien no deja una corrida fallida", async () => {
+        await runScheduledSearch(scheduled, new Map(), 60_000);
+
+        expect(record.saveFailedSearchRun).not.toHaveBeenCalled();
     });
 
     it("si la búsqueda de un perfil se rompe, no tira: los demás perfiles siguen", async () => {
