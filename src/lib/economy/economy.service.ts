@@ -1,3 +1,6 @@
+// SIN USO: ningún punto de entrada de la app llama a este módulo (las tablas existen, vacías).
+// Antes de conectarlo hay que completarlo: valida el saldo con Balance.coins + gems pero consume solo los
+// buckets vigentes, no exige montos enteros y el índice único (userId, version) del schema no tiene migración.
 import prisma from "@/lib/prisma";
 import { ActionType, LedgerReason, TokenType, Direction, Prisma } from "@prisma/client";
 
