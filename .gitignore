@@ -43,3 +43,6 @@ next-env.d.ts
 
 # Borradores del CV con datos personales
 /cv-drafts/
+
+# Notas y reglas del IDE Trae: son borradores de trabajo y pueden tener datos personales
+/.trae/
