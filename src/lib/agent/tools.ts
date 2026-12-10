@@ -39,7 +39,7 @@ import { ToolError, defineTool, type McpTool } from "./mcp";
 const DESCRIPTION_PREVIEW = 12_000;
 
 /** Sube cuando cambian las herramientas: la skill lo compara para avisar que hay que reconectar el MCP. */
-export const SERVER_VERSION = "0.2.1";
+export const SERVER_VERSION = "0.3.0";
 
 /** Estados desde los que el usuario puede aprobar o descartar una oferta. */
 const REVIEWABLE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const;

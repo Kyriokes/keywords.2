@@ -345,6 +345,30 @@ describe("agentTools", () => {
         expect((await callTool("set_search_rules", {})).isError).toBe(true);
     });
 
+    it("set_search_rules tiene tope en el servidor para el sueldo mínimo y para las postulaciones por empresa", async () => {
+        settings.updateSearchRules.mockResolvedValue({});
+        const outOfRange = [
+            { minSalaryUsdMonthly: -1 },
+            { minSalaryUsdMonthly: 1_000_001 },
+            { minSalaryUsdMonthly: 2500.5 },
+            { minSalaryArsMonthly: -1 },
+            { minSalaryArsMonthly: 1_000_000_001 },
+            { maxPerCompanyPerMonth: 0 },
+            { maxPerCompanyPerMonth: LIMITS.maxPerCompanyPerMonth + 1 },
+            { maxPerCompanyPerMonth: null },
+        ];
+
+        for (const rules of outOfRange) {
+            expect((await callTool("set_search_rules", rules)).isError, JSON.stringify(rules)).toBe(true);
+        }
+        expect(settings.updateSearchRules).not.toHaveBeenCalled();
+
+        await callTool("set_search_rules", { minSalaryUsdMonthly: 2500, maxPerCompanyPerMonth: LIMITS.maxPerCompanyPerMonth });
+        expect(settings.updateSearchRules).toHaveBeenCalledWith("profile-1", {
+            minSalaryUsdMonthly: 2500, maxPerCompanyPerMonth: LIMITS.maxPerCompanyPerMonth,
+        });
+    });
+
     it("set_search_rules solo apaga o endurece la auto-aprobación: activarla o bajarla es desde la app", async () => {
         settings.updateSearchRules.mockResolvedValue({});
 
