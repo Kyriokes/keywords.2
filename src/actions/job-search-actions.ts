@@ -4,7 +4,8 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { suggestAtsBoards, type BoardSuggestion } from "@/lib/ingest/boards"
-import { runJobSearch, runSavedSearch, type SearchDecision } from "@/lib/ingest/run"
+import { previewSearch } from "@/lib/ingest/preview"
+import { runSavedSearch, type SearchDecision } from "@/lib/ingest/run"
 import { loadSearchSettings } from "@/lib/ingest/settings"
 import { AGGREGATOR_SOURCES, parseAtsBoard } from "@/lib/ingest/sources"
 import { listPreferences, type PreferenceRow } from "@/lib/preferences/preferences"
@@ -56,10 +57,11 @@ type EditableSettings = Pick<
   | "maxPerCompanyPerMonth"
 >
 
-// Probar filtros consulta las mismas APIs pero no guarda nada: unas pocas veces cada 10 minutos,
-// contadas en la base para que el tope valga entre todas las instancias
-const PREVIEW_MAX = 5
-const PREVIEW_WINDOW_MS = 10 * 60 * 1000
+// Probar filtros consulta las mismas APIs pero no guarda nada: unas pocas veces cada media hora (antes eran 30 por
+// hora, contra 1 por hora de la búsqueda real), contadas en la base para que el tope valga entre todas las
+// instancias. La ventana es la misma que dura el caché de respuestas: la primera prueba trae y las demás reutilizan.
+const PREVIEW_MAX = 6
+const PREVIEW_WINDOW_MS = 30 * 60 * 1000
 
 async function requireProfileId(): Promise<string> {
   const session = await auth()
@@ -150,6 +152,7 @@ export async function runJobSearchNow(): Promise<ActionResult<{ summary: string;
 /**
  * Prueba los filtros con la configuración del panel (aunque no esté guardada): busca como siempre
  * pero no carga nada en la cola. Devuelve qué entraría y por qué se descartó cada oferta.
+ * Los pedidos a los portales salen con caché, tope global por fuente y tope de tiempo (ver previewSearch).
  */
 export async function previewJobSearch(
   data: EditableSettings
@@ -159,9 +162,8 @@ export async function previewJobSearch(
   if (!parsed.ok) return parsed
 
   if (await isRateLimitedShared(`job-search-preview:${profileId}`, PREVIEW_MAX, PREVIEW_WINDOW_MS)) {
-    return { ok: false, code: "TOO_SOON", message: "Probaste los filtros varias veces seguidas. Esperá unos minutos." }
+    return { ok: false, code: "TOO_SOON", message: "Probaste los filtros varias veces seguidas. Esperá un rato y volvé a probar." }
   }
 
-  const result = await runJobSearch(profileId, parsed.data, new Map(), { dryRun: true })
-  return { ok: true, data: { summary: result.summary, decisions: result.decisions, errors: result.errors } }
+  return previewSearch(profileId, parsed.data)
 }

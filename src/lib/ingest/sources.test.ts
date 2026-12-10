@@ -3,6 +3,7 @@ import {
     HOST_CONCURRENCY,
     MAX_JSON_BYTES,
     MAX_TEXT_BYTES,
+    fetchAggregator,
     fetchAtsBoard,
     fetchGetOnBoard,
     getText,
@@ -582,6 +583,72 @@ describe("redirecciones de los portales", () => {
         await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/redirecciones/);
         // El pedido original y tres saltos
         expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+});
+
+describe("cortar una búsqueda", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Como fetch: con la señal ya cortada no sale ningún pedido, y uno en vuelo se cae cuando se corta. */
+    const abortable = (respond: (url: string) => Response | Promise<Response>) => {
+        const sent: string[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: RequestInit) => {
+                const signal = init?.signal;
+                if (signal?.aborted) throw signal.reason;
+                sent.push(url);
+                return Promise.race([
+                    Promise.resolve(respond(url)),
+                    new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })),
+                ]);
+            })
+        );
+        return sent;
+    };
+
+    it("un pedido en vuelo se cae cuando se corta la búsqueda que lo hizo", async () => {
+        const controller = new AbortController();
+        abortable(() => new Promise<Response>(() => undefined));
+
+        const pending = fetchAtsBoard("greenhouse", "acme", controller.signal);
+        controller.abort(new Error("cortada"));
+
+        await expect(pending).rejects.toThrow("cortada");
+    });
+
+    it("después del corte no salen más pedidos de detalle", async () => {
+        const controller = new AbortController();
+        const sent = abortable(async (url) => {
+            if (url.includes("/postings?")) return Response.json({ content: Array.from({ length: 40 }, (_, index) => ({ id: String(index) })) });
+            if (url.endsWith("/postings/2")) controller.abort(new Error("cortada"));
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return Response.json({});
+        });
+
+        await fetchAtsBoard("smartrecruiters", "endava", controller.signal).catch(() => undefined);
+
+        // La lista y los pocos detalles que ya habían salido juntos; los otros treinta y pico no se piden
+        expect(sent.length).toBeLessThanOrEqual(6);
+    });
+
+    it("las páginas de Computrabajo también dejan de pedirse", async () => {
+        const controller = new AbortController();
+        controller.abort(new Error("cortada"));
+        const sent = abortable(() => new Response("<p>ok</p>"));
+
+        await expect(fetchAggregator("computrabajo", ["Full Stack Developer"], controller.signal)).rejects.toThrow("cortada");
+        expect(sent).toEqual([]);
+    });
+
+    it("sin corte, el pedido sale con su propio tope de tiempo", async () => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => Response.json({ jobs: [] }));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await fetchAtsBoard("greenhouse", "acme");
+
+        expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+        expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
     });
 });
 

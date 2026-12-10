@@ -595,9 +595,11 @@ function redirectTarget(from: string, location: string | null): string {
  * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
  * la dirección que el portal indique. Un salto dentro del mismo sitio sí se sigue, hasta MAX_REDIRECTS.
  */
-async function fetchSameSite(url: string, headers: Record<string, string>): Promise<Response> {
-    // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo
-    const signal = AbortSignal.timeout(TIMEOUT_MS);
+async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal): Promise<Response> {
+    // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo; `abort` lo corta antes si la búsqueda
+    // que hizo el pedido se cortó
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
     let current = url;
     for (let hops = 0; ; hops++) {
         const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
@@ -640,21 +642,21 @@ async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> 
 
 // El tope de tiempo de cada pedido corre desde que le toca salir, no mientras espera su lugar
 
-async function getJson(url: string): Promise<unknown> {
+async function getJsonFrom(url: string, abort?: AbortSignal): Promise<unknown> {
     return withHostSlot(url, async () => {
-        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" });
+        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" }, abort);
         return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
     });
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
-export async function getText(url: string): Promise<string> {
+export async function getText(url: string, abort?: AbortSignal): Promise<string> {
     return withHostSlot(url, async () => {
-        const response = await fetchSameSite(url, {
-            "User-Agent": BROWSER_USER_AGENT,
-            Accept: "text/html,application/xhtml+xml",
-            "Accept-Language": "es-AR,es;q=0.9",
-        });
+        const response = await fetchSameSite(
+            url,
+            { "User-Agent": BROWSER_USER_AGENT, Accept: "text/html,application/xhtml+xml", "Accept-Language": "es-AR,es;q=0.9" },
+            abort
+        );
         return readBody(response, MAX_TEXT_BYTES, url);
     });
 }
@@ -691,8 +693,12 @@ export async function fetchGetOnBoard(terms: string[], get: GetJson): Promise<In
     return [...searches, ...categories.flat()].flatMap(parseGetOnBoard);
 }
 
-/** Ofertas recientes de un portal agregador. `terms` son los puestos buscados. */
-export async function fetchAggregator(source: AggregatorSource, terms: string[]): Promise<IngestedJob[]> {
+/**
+ * Ofertas recientes de un portal agregador. `terms` son los puestos buscados. Con `abort`, los pedidos se cortan
+ * (y no sale ninguno más) cuando se corta la búsqueda que los pidió; pasarlo solo si nadie más espera estos pedidos.
+ */
+export async function fetchAggregator(source: AggregatorSource, terms: string[], abort?: AbortSignal): Promise<IngestedJob[]> {
+    const getJson: GetJson = (url) => getJsonFrom(url, abort);
     switch (source) {
         case "remotive":
             // Pide no consultar más de unas pocas veces por día: un pedido por búsqueda
@@ -720,10 +726,14 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[])
             );
             return results.flatMap(parseJobicy);
         }
-        case "computrabajo":
+        case "computrabajo": {
             // Sin API: se leen las páginas de resultados por puesto y el detalle de las recientes. Pasan por job()
             // como las demás: mismos recortes y la misma comprobación del link
-            return compact((await fetchComputrabajo(terms, getText)).map(job));
+            const jobs = await fetchComputrabajo(terms, (url) => getText(url, abort));
+            // Un detalle que no llegó solo deja afuera esa oferta; si fue por el corte, lo que hay está incompleto
+            abort?.throwIfAborted();
+            return compact(jobs.map(job));
+        }
     }
 }
 
@@ -773,9 +783,10 @@ function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?
     return ids;
 }
 
-/** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. */
-export async function fetchAtsBoard(source: AtsSource, board: string): Promise<AtsListing> {
+/** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
+export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal): Promise<AtsListing> {
     const name = encodeURIComponent(board);
+    const getJson: GetJson = (url) => getJsonFrom(url, abort);
     const get = async (url: string) => {
         const data = await getJson(url);
         return { data, postings: atsPostings(source, data) };
@@ -812,6 +823,8 @@ export async function fetchAtsBoard(source: AtsSource, board: string): Promise<A
             const details = await mapLimit(ids, SMARTRECRUITERS_CONCURRENCY, (id) =>
                 getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
             );
+            // Si los detalles faltan porque la búsqueda se cortó, lo que hay está incompleto: no vale como respuesta
+            abort?.throwIfAborted();
             // Lo publicado es lo que dice la lista: un detalle que falló o que quedó fuera de los 40 sigue abierto.
             // Sin el total, una página llena no alcanza para saber si hay más.
             const total =

@@ -36,6 +36,7 @@ import {
     type AtsSource,
     type IngestedJob,
 } from "./sources";
+import type { ListingStore } from "./listingStore";
 import { saveFailedSearchRun, saveSearchRun } from "./record";
 import { requirementsSection } from "./stack";
 import {
@@ -194,6 +195,25 @@ function isOtherPosting(existing: RecentPosting, externalId: string): boolean {
     return board !== null && board === atsBoardOf(existing.externalId) && existing.externalId !== externalId;
 }
 
+export interface SearchRunOptions {
+    dryRun?: boolean;
+    now?: Date;
+    /** Corta la corrida: deja de evaluar, de escribir en la cuenta y de empezar pedidos nuevos a las fuentes. */
+    signal?: AbortSignal;
+    /**
+     * Corta también los pedidos que estén en vuelo. Solo cuando `cache` es de esta corrida: si lo comparten otras
+     * (los perfiles del cron), cortar una les cortaría el pedido a las demás.
+     */
+    abortRequests?: boolean;
+    /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
+    listings?: Pick<ListingStore, "get" | "set">;
+    /**
+     * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse"). Si tira, esa fuente no
+     * se consulta y queda anotada como caída con ese mensaje; las demás siguen.
+     */
+    admit?: (source: string) => Promise<void>;
+}
+
 /**
  * Busca ofertas para un perfil y deja en la cola (READY) las que encajan con sus puestos y su CV
  * y pasan los filtros. Con `dryRun` no guarda nada: cuenta qué entraría y por qué se descarta el resto.
@@ -202,7 +222,7 @@ export async function runJobSearch(
     profileId: string,
     settings: SearchSettingsInput,
     cache: FetchCache = new Map(),
-    opts: { dryRun?: boolean; now?: Date; signal?: AbortSignal } = {}
+    opts: SearchRunOptions = {}
 ): Promise<SearchRunResult> {
     const now = opts.now ?? new Date();
     const result: SearchRunResult = {
@@ -240,19 +260,32 @@ export async function runJobSearch(
         (AGGREGATOR_SOURCES as readonly string[]).includes(source)
     );
     const boards = settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null);
+    const requestSignal = opts.abortRequests ? opts.signal : undefined;
+    /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
+    const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>
+        cached(cache, key, async () => {
+            const stored = opts.listings?.get(key);
+            if (stored) return stored;
+            await opts.admit?.(source);
+            const listing = await fetchListing();
+            // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
+            requestSignal?.throwIfAborted();
+            opts.listings?.set(key, listing);
+            return listing;
+        });
     const requests = [
         ...aggregators.map((source) => ({
             label: source,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
-                cached(cache, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
-                    jobs: await fetchAggregator(source, terms),
+                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
+                    jobs: await fetchAggregator(source, terms, requestSignal),
                     openIds: null,
                 })),
         })),
         ...boards.map(({ source, board }) => ({
             label: `${source}:${board}`,
-            load: () => cached(cache, `${source}:${board}`, () => fetchAtsBoard(source, board)),
+            load: () => listingOf(source, `${source}:${board}`, () => fetchAtsBoard(source, board, requestSignal)),
         })),
     ];
     if (requests.length === 0) return finish("No hay fuentes activas.");
@@ -263,6 +296,9 @@ export async function runJobSearch(
     const loadRequest = async (request: (typeof requests)[number]) => {
         const stats = sourceStats(request.label);
         try {
+            // Una corrida cortada no empieza consultas nuevas. Va antes de tocar el caché de la corrida: un pedido
+            // rechazado por este corte no tiene que quedarle a los otros perfiles que lo comparten
+            opts.signal?.throwIfAborted();
             const { jobs, openIds } = await request.load();
             if (openIds) published.set(request.label, openIds);
             return jobs;

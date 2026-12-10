@@ -837,6 +837,117 @@ describe("runJobSearch", () => {
     });
 });
 
+describe("runJobSearch en \"Probar filtros\"", () => {
+    /** Un caché de respuestas como el de ./listingStore, a la vista del test. */
+    const store = () => {
+        const saved = new Map<string, unknown>();
+        return { saved, get: vi.fn((key: string) => saved.get(key) as never), set: vi.fn((key: string, listing: unknown) => void saved.set(key, listing)) };
+    };
+    const withBoard = { ...settings, atsBoards: ["greenhouse:acme"] };
+
+    beforeEach(() => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+    });
+
+    it("lo que ya se trajo hace poco no se vuelve a pedir en la prueba siguiente", async () => {
+        const listings = store();
+
+        const first = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, listings });
+        const second = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, listings });
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(1);
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect([...listings.saved.keys()].sort()).toEqual(["greenhouse:acme", "remotive"]);
+        expect(second.summary).toBe(first.summary);
+        expect(second.decisions).toEqual(first.decisions);
+    });
+
+    it("una fuente que falló no queda guardada: la prueba siguiente la vuelve a pedir", async () => {
+        const listings = store();
+        fetchAggregator.mockRejectedValueOnce(new Error("503"));
+
+        const first = await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings });
+        const second = await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings });
+
+        expect(first.errors).toEqual(["remotive: 503"]);
+        expect(second.errors).toEqual([]);
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+    });
+
+    it("una fuente que pasó su tope no se consulta y queda como caída; las demás siguen", async () => {
+        const admit = vi.fn(async (source: string) => {
+            if (source === "remotive") throw new Error("Se probó demasiadas veces");
+        });
+
+        const result = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, admit });
+
+        expect(admit.mock.calls.map(([source]) => source)).toEqual(["remotive", "greenhouse"]);
+        expect(fetchAggregator).not.toHaveBeenCalled();
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect(result.errors).toEqual(["remotive: Se probó demasiadas veces"]);
+        expect(result.bySource.remotive.error).toBe("Se probó demasiadas veces");
+    });
+
+    it("lo que sale del caché no gasta del tope de la fuente", async () => {
+        const listings = store();
+        const admit = vi.fn(async () => undefined);
+
+        await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings, admit });
+        await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings, admit });
+
+        expect(admit).toHaveBeenCalledTimes(1);
+    });
+
+    it("si la prueba se corta, no empieza a consultar más empresas", async () => {
+        const controller = new AbortController();
+        fetchAtsBoard.mockImplementation(async () => {
+            controller.abort(new Error("cortada"));
+            return { jobs: [], openIds: [] };
+        });
+        const atsBoards = Array.from({ length: 12 }, (_, index) => `greenhouse:empresa${index}`);
+
+        await expect(
+            runJobSearch("profile-1", { ...settings, atsBoards }, new Map(), { dryRun: true, signal: controller.signal })
+        ).rejects.toThrow("cortada");
+
+        // Las que ya habían salido juntas (de a 5) terminan; las otras 7 no llegan a pedirse
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(5);
+    });
+
+    it("con el caché propio, los pedidos en vuelo también reciben el corte", async () => {
+        const controller = new AbortController();
+
+        await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true });
+
+        expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], controller.signal);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal);
+    });
+
+    it("con el caché compartido entre perfiles (el cron), cortar un perfil no les corta el pedido a los demás", async () => {
+        const controller = new AbortController();
+
+        await runJobSearch("profile-1", withBoard, new Map(), { signal: controller.signal });
+
+        expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], undefined);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined);
+    });
+
+    it("lo que llegó mientras la prueba se cortaba puede estar incompleto: no se guarda", async () => {
+        const listings = store();
+        const controller = new AbortController();
+        fetchAggregator.mockImplementation(async () => {
+            controller.abort(new Error("cortada"));
+            return [job("1", {})];
+        });
+
+        await expect(
+            runJobSearch("profile-1", settings, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true, listings })
+        ).rejects.toThrow("cortada");
+
+        expect(listings.set).not.toHaveBeenCalled();
+    });
+});
+
 describe("runAndRecord", () => {
     it("guarda la corrida con quién la disparó", async () => {
         await runAndRecord("profile-1", settings, new Map(), "MANUAL");
