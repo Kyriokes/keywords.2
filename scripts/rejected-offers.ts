@@ -1,15 +1,19 @@
 // Solo lectura: no escribe nada en la base. Lista las ofertas que los filtros rechazaron en la última búsqueda,
 // con el motivo actual, para ver cuáles quedarían si se aflojara una regla.
-// Uso: npx tsx --env-file=.env scripts/rejected-offers.ts
-// Opcional: PROFILE_ID=... para elegir el perfil; LIMIT=60 para cuántas mostrar por motivo "blando".
-import { writeFileSync } from "node:fs";
+// Uso: PROFILE_ID=... npx tsx --env-file=.env scripts/rejected-offers.ts
+// PROFILE_ID es obligatorio: el informe tiene las ofertas de una persona y el script no elige un perfil por vos.
+// Opcional: OUT=ruta/del/informe.md (por defecto va a la carpeta temporal del sistema, fuera del repositorio);
+// LIMIT=60 para cuántas mostrar por motivo "blando".
+import { mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import { PrismaClient } from "@prisma/client";
 
 const prisma = new PrismaClient();
 
 const LIMIT = Number(process.env.LIMIT ?? 60);
 const HARD_LIMIT = 12;
-const OUT = process.env.OUT ?? ".trae/documents/rechazadas_ultima_busqueda.md";
+const OUT = resolve(process.env.OUT?.trim() || join(tmpdir(), "keywords", "rechazadas_ultima_busqueda.md"));
 
 // Motivos que difícilmente se arreglan aflojando una regla: se muestran pocos ejemplos
 const HARD = /otro pa[ií]s|liderazgo|Aviso en otro idioma|ciudadan|permiso de trabajo|Exige vivir|Pide (alem|franc|portug|ár|chin|pol|ital|japon|corean|ruso)|entrenar IA|No es una vacante|Sin sueldo|Evitás|mudanza|Presencial|Solo para|Only|Restringid/i;
@@ -22,13 +26,18 @@ const category = (reason: string) =>
         .trim();
 
 async function main() {
-    const profileId =
-        process.env.PROFILE_ID ??
-        (await prisma.ingestedOffer.findFirst({ orderBy: { lastSeenAt: "desc" }, select: { profileId: true } }))?.profileId;
-    if (!profileId) throw new Error("No hay ofertas registradas.");
+    // Antes, sin PROFILE_ID, tomaba el perfil con la búsqueda más reciente: podía ser el de cualquier usuario
+    const profileId = process.env.PROFILE_ID?.trim();
+    if (!profileId) {
+        throw new Error("Falta PROFILE_ID: indicá de qué perfil querés el informe (PROFILE_ID=... npx tsx --env-file=.env scripts/rejected-offers.ts).");
+    }
+    // Las carpetas de notas del editor no son lugar para datos de un perfil; se comprueba antes de consultar la base
+    if (OUT.split(sep).some((part) => part.toLowerCase() === ".trae")) {
+        throw new Error("OUT no puede estar dentro de una carpeta .trae/. Elegí otra ruta o dejá la carpeta temporal por defecto.");
+    }
 
     const latest = await prisma.ingestedOffer.findFirst({ where: { profileId }, orderBy: { lastSeenAt: "desc" }, select: { lastSeenAt: true } });
-    if (!latest) throw new Error("No hay ofertas registradas.");
+    if (!latest) throw new Error("No hay ofertas registradas para ese perfil.");
     const since = new Date(latest.lastSeenAt.getTime() - 10 * 60 * 1000);
 
     const offers = await prisma.ingestedOffer.findMany({
@@ -81,7 +90,9 @@ async function main() {
         if (list.length > shown.length) lines.push(`- … y ${list.length - shown.length} más`);
     }
 
-    writeFileSync(OUT, `${lines.join("\n")}\n`, "utf8");
+    // La carpeta se crea si falta; el informe queda legible solo para quien corre el script
+    mkdirSync(dirname(OUT), { recursive: true, mode: 0o700 });
+    writeFileSync(OUT, `${lines.join("\n")}\n`, { encoding: "utf8", mode: 0o600 });
     console.log(`Rechazadas: ${offers.length} (un motivo: ${single.length}, varios: ${multi}).`);
     console.log(`Informe: ${OUT}`);
 }
