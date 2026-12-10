@@ -21,6 +21,14 @@ export const CATEGORY_LABELS: Record<KeywordCategory, string> = {
     OTRA: "Otras",
 };
 
+/** Categorías que no nombran una tecnología: metodologías, conceptos y habilidades blandas. */
+const NOT_TECHNOLOGY = new Set<string>(["METODOLOGIA", "OTRA"]);
+
+/** Si la categoría es de tecnologías (lenguajes, frameworks, datos, cloud o herramientas). */
+export function isTechnologyCategory(category: string | null | undefined): boolean {
+    return isKeywordCategory(category) && !NOT_TECHNOLOGY.has(category);
+}
+
 export function isKeywordCategory(value: unknown): value is KeywordCategory {
     return typeof value === "string" && (KEYWORD_CATEGORIES as readonly string[]).includes(value);
 }

@@ -15,6 +15,8 @@ const fetchAtsBoard = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
+// El puesto que devuelve el clasificador; cada test puede cambiarlo
+const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" }));
 
 vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("@/lib/applications/create", () => ({ createApplicationForProfile: create }));
@@ -33,7 +35,7 @@ vi.mock("@/lib/keywords/dictionary", () => ({
 vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async (title: string) => ({
         roleId: "role-fs",
-        roleName: "Full Stack Developer",
+        roleName: classified.roleName,
         seniority: /senior/i.test(title) ? "SENIOR" : null,
         core: title.toLowerCase(),
     }),
@@ -70,6 +72,7 @@ const job = (id: string, fields: Record<string, unknown>) => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    classified.roleName = "Full Stack Developer";
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.jobApplication.findMany.mockResolvedValue([]);
@@ -273,6 +276,67 @@ describe("runJobSearch", () => {
             ["remotive:12", "Evitás Acme 12"],
             ["remotive:13", "Evitás PHP"],
         ]);
+    });
+
+    it("una tecnología a evitar descarta aunque se nombre fuera de los requisitos o sea una herramienta", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({
+            ...NO_PREFERENCES,
+            avoidTechNames: ["PHP", "JIRA_TOOL"],
+            avoidTechKeywordIds: new Set(["php", "jira_tool"]),
+        });
+        fetchAggregator.mockResolvedValue([
+            job("30", { description: "REACT NODE. You will also maintain our PHP monolith. Requirements: REACT NODE." }),
+            job("31", { description: "REACT NODE JIRA_TOOL" }),
+            job("32", { description: "REACT NODE" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:30", "REJECTED", "Evitás PHP"],
+            ["remotive:31", "REJECTED", "Evitás JIRA_TOOL"],
+            ["remotive:32", "PASSES", null],
+        ]);
+    });
+
+    it("una habilidad blanda guardada como tecnología a evitar no descarta ofertas", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({
+            ...NO_PREFERENCES,
+            avoidTechNames: ["TEAMWORK_SOFT"],
+            avoidTechKeywordIds: new Set(["teamwork_soft"]),
+        });
+        fetchAggregator.mockResolvedValue([job("33", { description: "REACT NODE TEAMWORK_SOFT" })]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.status, decision.reason])).toEqual([["PASSES", null]]);
+    });
+
+    it("una tecnología a evitar que el diccionario no conoce se busca como palabras enteras", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({ ...NO_PREFERENCES, avoidTechNames: ["Salesforce Apex"] });
+        fetchAggregator.mockResolvedValue([
+            job("34", { description: "REACT NODE. You will write Salesforce Apex triggers." }),
+            job("35", { title: "Full Stack Developer (salesforce apex)" }),
+            job("36", { description: "REACT NODE. We sell to Salesforce Apexio customers." }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:34", "REJECTED", "Evitás Salesforce Apex"],
+            ["remotive:35", "REJECTED", "Evitás Salesforce Apex"],
+            ["remotive:36", "PASSES", null],
+        ]);
+    });
+
+    it("en un puesto de IA/ML según el clasificador, entrenar modelos no descarta la oferta", async () => {
+        classified.roleName = "AI/ML Engineer";
+        db.position.findMany.mockResolvedValue([{ title: "AI/ML Engineer" }]);
+        fetchAggregator.mockResolvedValue([job("40", { title: "Engineer, Applied Research", description: "REACT NODE. You will train LLM models." })]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.status, decision.reason])).toEqual([["PASSES", null]]);
     });
 
     it("no deja entrar más ofertas de una empresa que las que admite el tope mensual", async () => {

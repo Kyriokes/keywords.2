@@ -72,6 +72,47 @@ describe("skipApplications", () => {
         expect(result.learned).toEqual([]);
     });
 
+    it("un detalle con varias tecnologías las aprende todas, y solo las tecnologías", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", company: "Ready", jobTitle: "Backend Developer", notes: null }]);
+        dictionary.detectKeywords.mockResolvedValue([
+            { id: "kw-java", name: "Java", category: "LENGUAJE", count: 1 },
+            { id: "kw-kotlin", name: "Kotlin", category: "LENGUAJE", count: 1 },
+            { id: "kw-team", name: "Trabajo en equipo", category: "OTRA", count: 1 },
+        ]);
+        preferences.savePreference.mockImplementation(async (_profileId: string, input: { value: string }) => ({
+            ok: true,
+            data: { id: `p-${input.value}`, value: input.value, created: true },
+        }));
+
+        const result = await skipApplications("profile-1", [{ id: "app-1", reason: "TECH", detail: "Java o Kotlin, con trabajo en equipo" }], QUEUE);
+
+        expect(preferences.savePreference.mock.calls.map(([, input]) => input.value)).toEqual(["Java", "Kotlin"]);
+        expect(result.learned).toEqual([
+            { kind: "AVOID_TECH", value: "Java" },
+            { kind: "AVOID_TECH", value: "Kotlin" },
+        ]);
+    });
+
+    it("un detalle que solo nombra metodologías o habilidades no enseña ninguna tecnología", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", company: "Ready", jobTitle: "Backend Developer", notes: null }]);
+        dictionary.detectKeywords.mockResolvedValue([{ id: "kw-scrum", name: "Scrum", category: "METODOLOGIA", count: 1 }]);
+
+        const result = await skipApplications("profile-1", [{ id: "app-1", reason: "TECH", detail: "mucho scrum" }], QUEUE);
+
+        expect(preferences.savePreference).not.toHaveBeenCalled();
+        expect(result).toEqual({ skipped: ["app-1"], learned: [] });
+    });
+
+    it("un detalle que el diccionario no conoce se guarda como está escrito", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", company: "Ready", jobTitle: "Backend Developer", notes: null }]);
+        preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p9", value: "Salesforce Apex", created: true } });
+
+        const result = await skipApplications("profile-1", [{ id: "app-1", reason: "TECH", detail: "Salesforce Apex" }], QUEUE);
+
+        expect(preferences.savePreference).toHaveBeenCalledWith("profile-1", expect.objectContaining({ kind: "AVOID_TECH", value: "Salesforce Apex" }));
+        expect(result.learned).toEqual([{ kind: "AVOID_TECH", value: "Salesforce Apex" }]);
+    });
+
     it("sin motivo descarta igual y no aprende nada", async () => {
         db.jobApplication.findMany.mockResolvedValue([{ id: "app-3", company: null, jobTitle: "Dev", notes: "Remoto" }]);
 
@@ -129,12 +170,11 @@ describe("skipData y learnFromSkip (para quien escribe el descarte dentro de su 
     it("learnFromSkip guarda la preferencia de un descarte por tecnología o empresa y devuelve lo nuevo", async () => {
         preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "Acme", created: true } });
 
-        expect(await learnFromSkip("profile-1", { reason: "COMPANY" }, { company: "Acme", jobTitle: "Dev" })).toEqual({
-            kind: "AVOID_COMPANY",
-            value: "Acme",
-        });
-        expect(await learnFromSkip("profile-1", { reason: "SALARY" }, { company: "Acme", jobTitle: "Dev" })).toBeNull();
-        expect(await learnFromSkip("profile-1", {}, { company: "Acme", jobTitle: "Dev" })).toBeNull();
+        expect(await learnFromSkip("profile-1", { reason: "COMPANY" }, { company: "Acme", jobTitle: "Dev" })).toEqual([
+            { kind: "AVOID_COMPANY", value: "Acme" },
+        ]);
+        expect(await learnFromSkip("profile-1", { reason: "SALARY" }, { company: "Acme", jobTitle: "Dev" })).toEqual([]);
+        expect(await learnFromSkip("profile-1", {}, { company: "Acme", jobTitle: "Dev" })).toEqual([]);
         expect(preferences.savePreference).toHaveBeenCalledTimes(1);
     });
 });

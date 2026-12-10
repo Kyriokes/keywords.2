@@ -62,7 +62,7 @@ beforeEach(() => {
     db.applicationAnswer.groupBy.mockResolvedValue([]);
     db.applicationAnswer.findMany.mockResolvedValue([]);
     db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
-    skip.learnFromSkip.mockResolvedValue(null);
+    skip.learnFromSkip.mockResolvedValue([]);
     skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => ({
         skipped: items.map((item) => item.id),
         learned: [],
@@ -143,7 +143,7 @@ describe("agentTools", () => {
         db.jobApplication.findFirst.mockResolvedValue({
             id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: "Remoto", company: "Acme", jobTitle: "Dev",
         });
-        skip.learnFromSkip.mockResolvedValue({ kind: "AVOID_TECH", value: "Go" });
+        skip.learnFromSkip.mockResolvedValue([{ kind: "AVOID_TECH", value: "Go" }]);
 
         const result = JSON.parse(
             (await callTool("record_result", { id: "app-1", status: "SKIPPED", reason: "TECH", detail: "Go", notes: "El usuario la descartó en el chat" })).text

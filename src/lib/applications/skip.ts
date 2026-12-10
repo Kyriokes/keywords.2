@@ -1,6 +1,7 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { LEARNED_FROM, type PreferenceKind } from "@/lib/preferences/kinds";
 import { savePreference } from "@/lib/preferences/preferences";
@@ -43,26 +44,29 @@ export function skipData(notes: string | null, input: Pick<SkipInput, "reason" |
 }
 
 /**
- * Aprende de un descarte que ya quedó escrito: por tecnología o por empresa crea la preferencia para que la
- * búsqueda no traiga más esas ofertas. Devuelve la preferencia si es nueva; null si el motivo no enseña nada
- * o ya existía. Toma el candado del perfil: no se llama dentro de otra transacción con ese candado.
+ * Aprende de un descarte que ya quedó escrito: por tecnología o por empresa crea las preferencias para que la
+ * búsqueda no traiga más esas ofertas ("Java o Kotlin" enseña las dos). Devuelve las que son nuevas; ninguna si
+ * el motivo no enseña nada o ya existían. Toma el candado del perfil: no se llama dentro de otra transacción
+ * con ese candado.
  */
 export async function learnFromSkip(
     profileId: string,
     input: Pick<SkipInput, "reason" | "detail">,
     application: { company: string | null; jobTitle: string }
-): Promise<Learned | null> {
+): Promise<Learned[]> {
     const kind = input.reason ? LEARNED_FROM[input.reason] : undefined;
-    if (!kind) return null;
-    const value = await learnedValue(kind, input.detail?.trim() || undefined, application.company);
-    if (!value) return null;
-    const saved = await savePreference(profileId, {
-        kind,
-        value,
-        origin: "LEARNED",
-        note: `Descartaste ${application.company ?? "una oferta"} (${application.jobTitle}) el ${dateLabel(new Date())}`,
-    });
-    return saved.ok && saved.data.created ? { kind, value: saved.data.value } : null;
+    if (!kind) return [];
+    const learned: Learned[] = [];
+    for (const value of await learnedValues(kind, input.detail?.trim() || undefined, application.company)) {
+        const saved = await savePreference(profileId, {
+            kind,
+            value,
+            origin: "LEARNED",
+            note: `Descartaste ${application.company ?? "una oferta"} (${application.jobTitle}) el ${dateLabel(new Date())}`,
+        });
+        if (saved.ok && saved.data.created) learned.push({ kind, value: saved.data.value });
+    }
+    return learned;
 }
 
 /**
@@ -92,17 +96,22 @@ export async function skipApplications(profileId: string, items: SkipInput[], al
         if (count !== 1) continue;
         skipped.push(application.id);
 
-        const lesson = await learnFromSkip(profileId, input, application);
-        if (lesson) learned.push(lesson);
+        learned.push(...(await learnFromSkip(profileId, input, application)));
     }
 
     return { skipped, learned };
 }
 
-/** Qué se guarda: la tecnología con el nombre del diccionario si la conoce, o la empresa de la oferta. */
-async function learnedValue(kind: PreferenceKind, detail: string | undefined, company: string | null): Promise<string | null> {
-    if (kind === "AVOID_COMPANY") return detail ?? company;
-    if (!detail) return null;
-    const [known] = await detectKeywords(detail);
-    return known?.name ?? detail;
+/**
+ * Qué se guarda: la empresa de la oferta, o cada tecnología del detalle con el nombre del diccionario ("Java o
+ * Kotlin" enseña las dos). Un detalle que el diccionario no conoce se guarda como está escrito y la búsqueda lo
+ * compara como palabras enteras; uno que solo nombra metodologías o habilidades no enseña nada, porque la búsqueda
+ * no descarta por ellas y avisar que se aprendió sería mentira.
+ */
+async function learnedValues(kind: PreferenceKind, detail: string | undefined, company: string | null): Promise<string[]> {
+    if (kind === "AVOID_COMPANY") return [detail ?? company].filter((value): value is string => !!value);
+    if (!detail) return [];
+    const known = await detectKeywords(detail);
+    if (known.length === 0) return [detail];
+    return known.filter((keyword) => isTechnologyCategory(keyword.category)).map((keyword) => keyword.name);
 }

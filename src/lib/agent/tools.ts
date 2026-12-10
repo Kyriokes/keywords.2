@@ -492,12 +492,12 @@ const recordResult = defineTool({
 
         // Si fue por tecnología o empresa, KeyWords lo aprende. Va después de soltar el candado (guardar la
         // preferencia lo vuelve a tomar) y solo si el descarte quedó escrito
-        const lesson =
+        const learned =
             input.status === "SKIPPED"
                 ? await learnFromSkip(ctx.profileId, { reason: input.reason, detail: input.detail }, application)
-                : null;
+                : [];
 
-        return { id: application.id, status: input.status, answersSaved: input.answers?.length ?? 0, learned: lesson ? [lesson] : [] };
+        return { id: application.id, status: input.status, answersSaved: input.answers?.length ?? 0, learned };
     },
 });
 

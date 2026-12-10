@@ -6,6 +6,7 @@ import { createApplicationForProfile } from "@/lib/applications/create";
 import { appendNote } from "@/lib/applications/notes";
 import { computeMatchScore } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
+import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
@@ -16,6 +17,7 @@ import {
     SENIORITY_POLICIES,
     WORK_MODES,
     checkEligibility,
+    mentionsPhrase,
     type EligibilityRules,
     type SeniorityPolicy,
     type WorkMode,
@@ -308,6 +310,12 @@ export async function runJobSearch(
     // Las empresas a evitar se guardan como las escribió el usuario: se llevan a la misma clave que usa el tope,
     // para que "Mercado Libre" también evite al board "mercadolibre"
     const avoidCompanies = new Set(Array.from(preferences.avoidCompanyKeys, (company) => companyKeyOf(company)));
+    // Una tecnología a evitar que el diccionario no conoce ("Salesforce Apex") no tiene id que comparar:
+    // se busca como está escrita, como palabras enteras
+    const avoidTechPhrases: string[] = [];
+    for (const name of preferences.avoidTechNames) {
+        if ((await detectKeywords(name)).length === 0) avoidTechPhrases.push(name);
+    }
 
     const cvKeywordIds = (
         await prisma.cVKeyword.findMany({ where: { cvId: activeCv.id }, select: { keywordId: true } })
@@ -422,6 +430,7 @@ export async function runJobSearch(
                 description,
                 seniority: titleSeniority,
                 seniorityHint: job.seniorityHint,
+                roleName,
                 salaryUsdMonthly: job.salaryUsdMonthly,
                 salaryMaxUsdMonthly: job.salaryMaxUsdMonthly,
             },
@@ -446,24 +455,28 @@ export async function runJobSearch(
             continue;
         }
 
-        // El stack del título no descarta por sí solo (con IA, un lenguaje nuevo no es un impedimento);
-        // solo cuenta para las tecnologías que el usuario evita
-        const titleStack = (await detectKeywords(job.title)).filter((keyword) => STACK_CATEGORIES.has(keyword.category));
-
-        // Lo que la sección de requisitos nombra es lo que de verdad piden: si ninguna está en el CV, es otro stack
-        const section = requirementsSection(description);
-        const requiredStack = section ? (await detectKeywords(section)).filter((keyword) => STACK_CATEGORIES.has(keyword.category)) : [];
-        const avoidedTech = [...titleStack, ...requiredStack].find((keyword) => preferences.avoidTechKeywordIds.has(keyword.id));
+        // Una tecnología que el usuario evita descarta la oferta la nombre donde la nombre, en el título o en
+        // cualquier parte de la descripción. Cuentan las tecnologías (también las herramientas), no las metodologías
+        // ni las habilidades blandas: casi todos los avisos nombran alguna.
+        const keywords = await detectKeywords(description);
+        const avoidedTech =
+            [...(await detectKeywords(job.title)), ...keywords].find(
+                (keyword) => isTechnologyCategory(keyword.category) && preferences.avoidTechKeywordIds.has(keyword.id)
+            )?.name ?? avoidTechPhrases.find((name) => mentionsPhrase(job.title, name) || mentionsPhrase(description, name));
         if (avoidedTech) {
-            reject(`Evitás ${avoidedTech.name}`);
+            reject(`Evitás ${avoidedTech}`);
             continue;
         }
+
+        // El stack del título no descarta por sí solo (con IA, un lenguaje nuevo no es un impedimento). Lo que la
+        // sección de requisitos nombra es lo que de verdad piden: si ninguna está en el CV, es otro stack
+        const section = requirementsSection(description);
+        const requiredStack = section ? (await detectKeywords(section)).filter((keyword) => STACK_CATEGORIES.has(keyword.category)) : [];
         if (requiredStack.length >= MIN_REQUIRED_STACK && !requiredStack.some((keyword) => cvKeywordSet.has(keyword.id))) {
             reject(`Los requisitos piden ${requiredStack.slice(0, 4).map((keyword) => keyword.name).join(", ")}`);
             continue;
         }
 
-        const keywords = await detectKeywords(description);
         const score = computeMatchScore(keywords, cvKeywordIds);
         if (score === null || score < eligibility.minScore) {
             reject(score === null ? "Sin keywords para comparar con el CV" : `Match ${score}% (mínimo ${eligibility.minScore}%)`, score);
