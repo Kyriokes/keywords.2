@@ -24,5 +24,9 @@ declare module "next-auth/jwt" {
   interface JWT {
     /** The user's role. */
     role: UserRole
+    /** Id del usuario en la base (igual a `sub`). */
+    id?: string
+    /** Cuándo se leyó el rol de la base por última vez (ms). */
+    roleCheckedAt?: number
   }
 }

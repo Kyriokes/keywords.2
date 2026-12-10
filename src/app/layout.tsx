@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { cookies } from "next/headers";
 import "./globals.css";
 import { Navbar } from "@/components/Navbar";
 import { Footer } from "@/components/Footer";
@@ -7,6 +8,8 @@ import { Toaster } from "sonner";
 import { ReviewOverlayWrapper } from "@/components/ReviewOverlayWrapper";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { auth } from "@/auth";
+import { SessionRefresher } from "@/components/SessionRefresher";
+import { isSessionCookieName } from "@/lib/auth/tokenRefresh";
 import { SEO } from "@/components/landing/copy";
 import { SITE_NAME, SITE_URL, THEME_DARK, THEME_LIGHT } from "@/lib/site";
 
@@ -59,6 +62,8 @@ export default async function RootLayout({
   children: React.ReactNode;
 }) {
   const session = await auth();
+  // También cuando la cookie existe pero ya no vale (usuario borrado): así se limpia
+  const hasSessionCookie = (await cookies()).getAll().some(({ name }) => isSessionCookieName(name));
 
   return (
     <html lang="es-AR" className={`${geistSans.variable} ${geistMono.variable}`}>
@@ -70,6 +75,7 @@ export default async function RootLayout({
           Saltar al contenido
         </a>
         <Toaster />
+        {hasSessionCookie && <SessionRefresher />}
         <ReviewOverlayWrapper />
         <ConfirmDialog />
         <Navbar session={session} />

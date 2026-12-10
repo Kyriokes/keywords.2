@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
     user: { findUnique: vi.fn(), create: vi.fn() },
     profile: { upsert: vi.fn() },
 }));
+const FIVE_MINUTES = 5 * 60 * 1000;
 // Auth.js queda afuera: se prueba la configuración que la app le entrega
 const nextAuth = vi.hoisted(() => ({ auth: vi.fn(), config: undefined as unknown, baseAdapter: { createUser: vi.fn(), getUser: vi.fn() } }));
 
@@ -187,5 +188,51 @@ describe("callback signIn", () => {
         db.account.findUnique.mockResolvedValue({ userId: "user-1" });
 
         expect(await signIn({ user: { id: "user-1", email: "ana@example.com" }, profile: googleProfile() })).toBe(true);
+    });
+});
+
+describe("callback jwt", () => {
+    type JwtParams = Parameters<NonNullable<NonNullable<NextAuthConfig["callbacks"]>["jwt"]>>[0];
+    const jwt = (params: Partial<JwtParams>) => config.callbacks!.jwt!(params as JwtParams);
+
+    it("al iniciar sesión copia id y rol del usuario y anota cuándo se revisó, sin otra lectura", async () => {
+        const before = Date.now();
+        const token = await jwt({ token: { sub: "user-1" }, user: { id: "user-1", role: "ADMIN" }, trigger: "signIn" } as Partial<JwtParams>);
+
+        expect(token).toMatchObject({ sub: "user-1", id: "user-1", role: "ADMIN" });
+        expect(token!.roleCheckedAt).toBeGreaterThanOrEqual(before);
+        expect(db.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("una sesión revisada hace más de cinco minutos toma el rol actual de la base", async () => {
+        db.user.findUnique.mockResolvedValue({ role: "ADMIN" });
+        const stale = { sub: "user-1", id: "user-1", role: "HUNTER" as const, roleCheckedAt: Date.now() - FIVE_MINUTES - 1000 };
+
+        expect(await jwt({ token: stale })).toMatchObject({ id: "user-1", role: "ADMIN" });
+        expect(db.user.findUnique.mock.calls[0][0]).toEqual({ where: { id: "user-1" }, select: { role: true } });
+    });
+
+    it("dentro de los cinco minutos no consulta la base", async () => {
+        const fresh = { sub: "user-1", id: "user-1", role: "HUNTER" as const, roleCheckedAt: Date.now() - 60_000 };
+
+        expect(await jwt({ token: fresh })).toBe(fresh);
+        expect(db.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("si el usuario fue borrado la sesión deja de valer", async () => {
+        db.user.findUnique.mockResolvedValue(null);
+
+        expect(await jwt({ token: { sub: "user-1", id: "user-1", role: "ADMIN" } })).toBeNull();
+    });
+
+    it("el rol nunca sale de lo que manda el cliente al actualizar la sesión", async () => {
+        db.user.findUnique.mockResolvedValue({ role: "HUNTER" });
+        const token = await jwt({
+            token: { sub: "user-1", id: "user-1", role: "HUNTER" },
+            trigger: "update",
+            session: { user: { role: "ADMIN" }, role: "ADMIN" },
+        });
+
+        expect(token).toMatchObject({ role: "HUNTER" });
     });
 });

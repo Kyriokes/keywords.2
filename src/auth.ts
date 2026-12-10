@@ -4,6 +4,7 @@ import { PrismaAdapter } from "@auth/prisma-adapter"
 import prisma from "@/lib/prisma"
 import authConfig from "./auth.config"
 import { decideSignIn, normalizeEmail, signInDenialPath } from "@/lib/auth/signInPolicy"
+import { refreshTokenRole } from "@/lib/auth/tokenRefresh"
 
 /**
  * Usuario de la sesión abierta en este navegador, si hay una.
@@ -41,6 +42,18 @@ const config: NextAuthConfig = {
   ...authConfig,
   callbacks: {
     ...authConfig.callbacks,
+    // El callback compartido con el proxy copia id y rol al iniciar sesión. Acá, donde hay base,
+    // se agrega la relectura del rol cada pocos minutos; el proxy no la hace y usa lo que diga la cookie.
+    async jwt(params) {
+      const token = await authConfig.callbacks.jwt(params)
+      if (params.user) return { ...token, roleCheckedAt: Date.now() }
+      return refreshTokenRole(
+        token,
+        (id) => prisma.user.findUnique({ where: { id }, select: { role: true } }),
+        Date.now(),
+        (error) => console.error("No se pudo releer el rol de la sesión:", error)
+      )
+    },
     // Corre antes de que Auth.js cree el usuario o vincule la cuenta. Las reglas están en
     // decideSignIn; acá solo se junta lo que necesitan. Si algo falla, Auth.js niega el ingreso.
     async signIn({ user, account, profile }) {
