@@ -20,6 +20,9 @@ export default {
   ],
   pages: {
     signIn: "/login",
+    // Los errores que no son del ingreso en sí (acceso denegado, falla del servidor) también
+    // vuelven al login con ?error=, en vez de la página en inglés que trae Auth.js
+    error: "/login",
   },
   callbacks: {
     // El rol solo se toma del usuario de la base al iniciar sesión. Nunca del `session`
