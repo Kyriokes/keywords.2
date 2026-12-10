@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { aliasKey, buildTextIndex, cleanToken, matchText, textMentions, tokenizeText, type AliasIndex } from "./core";
+import {
+    aliasKey,
+    buildTextIndex,
+    cleanToken,
+    matchText,
+    plainTerm,
+    textMentions,
+    tokenizeText,
+    type AliasIndex,
+} from "./core";
 
 function indexOf(entries: Array<[name: string, id: string, exactText?: string]>): AliasIndex {
     return new Map(entries.map(([name, keywordId, exactText]) => [aliasKey(name), { keywordId, exactText }]));
@@ -197,5 +206,27 @@ describe("cleanToken", () => {
         expect(cleanToken(token)).toBe(token);
         expect(tokenizeText(`${token} ${".".repeat(200_000)}`).length).toBe(1);
         expect(performance.now() - start).toBeLessThan(500);
+    });
+});
+
+describe("plainTerm", () => {
+    it("quita emoji y símbolos que no son de un nombre técnico", () => {
+        expect(plainTerm("Svelte 💩💩")).toBe("Svelte");
+        expect(plainTerm("B U N 🖕🖕🖕")).toBe("B U N");
+        expect(plainTerm("  React   (Hooks) ")).toBe("React Hooks");
+        expect(plainTerm("<b>Deno</b>")).toBe("b Deno /b");
+        expect(plainTerm("💩💩")).toBe("");
+    });
+
+    it("conserva letras con acento, números y los símbolos de nombres técnicos", () => {
+        for (const term of ["C#", "C++", ".NET", "Node.js", "CI/CD", "ASP.NET Core", "T-SQL", "Diseño UX/UI", "Inglés avanzado", "Vue 3"]) {
+            expect(plainTerm(term)).toBe(term);
+        }
+    });
+
+    it("no cambia la clave de alias del término", () => {
+        for (const term of ["Svelte 💩💩", "B U N 🖕🖕🖕", "React (Hooks)", "AT&T", "s.v.e.l.t.e", "Dénó", "C# / .NET", "«Kotlin»"]) {
+            expect(aliasKey(plainTerm(term)), term).toBe(aliasKey(term));
+        }
     });
 });

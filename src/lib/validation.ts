@@ -3,6 +3,7 @@ import { MIN_AVOID_PHRASE_LENGTH, SENIORITY_POLICIES, WORK_MODES, isValidAvoidPh
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
 import { SENIORITY_LEVELS } from "@/lib/positions/rules";
 import { PREFERENCE_KINDS } from "@/lib/preferences/kinds";
+import { plainTerm } from "@/lib/keywords/core";
 
 export const LIMITS = {
     title: 200,
@@ -47,28 +48,38 @@ export type ActionResult<T = undefined> =
     | { ok: true; data: T }
     | { ok: false; code: string; message: string };
 
-/**
- * Limpia una lista de términos conservando cómo están escritos: sin vacíos, sin repetidos
- * (ignorando mayúsculas), descarta los demasiado largos y recorta la lista.
- */
-export function sanitizeTerms(terms: unknown, max: number): string[] {
+/** Lista de términos sin vacíos, sin repetidos (ignorando mayúsculas), sin los demasiado largos y recortada. */
+function uniqueTerms(terms: unknown, max: number, clean: (term: string) => string): string[] {
     if (!Array.isArray(terms)) return [];
 
     const unique = new Map<string, string>();
     for (const term of terms) {
         if (unique.size >= max) break;
         if (typeof term !== "string") continue;
-        const trimmed = term.trim();
-        if (!trimmed || trimmed.length > LIMITS.keywordLength) continue;
-        const key = trimmed.toLowerCase();
-        if (!unique.has(key)) unique.set(key, trimmed);
+        const cleaned = clean(term);
+        if (!cleaned || cleaned.length > LIMITS.keywordLength) continue;
+        const key = cleaned.toLowerCase();
+        if (!unique.has(key)) unique.set(key, cleaned);
     }
     return Array.from(unique.values());
 }
 
-/** Como `sanitizeTerms`, pero devuelve todo en minúsculas. */
+/**
+ * Limpia una lista de términos conservando cómo están escritos: sin vacíos, sin repetidos
+ * (ignorando mayúsculas), descarta los demasiado largos y recorta la lista.
+ * Cada término queda solo con letras, números, espacios y + . # - / (ver `plainTerm`): un término
+ * que el diccionario no conoce se guarda como keyword nueva y su nombre lo ven otros usuarios.
+ */
+export function sanitizeTerms(terms: unknown, max: number): string[] {
+    return uniqueTerms(terms, max, plainTerm);
+}
+
+/**
+ * Como `sanitizeTerms`, pero en minúsculas y sin quitar símbolos: son textos que solo ve su
+ * dueño (keywords escritas en su CV, etiquetas de sus respuestas) y nunca crean keywords nuevas.
+ */
 export function sanitizeKeywords(keywords: unknown, max: number): string[] {
-    return sanitizeTerms(keywords, max).map((keyword) => keyword.toLowerCase());
+    return uniqueTerms(keywords, max, (keyword) => keyword.trim()).map((keyword) => keyword.toLowerCase());
 }
 
 /**

@@ -153,6 +153,19 @@ export function aliasKey(term: string): string {
     return tokenizeText(term).map((token) => token.key).join('');
 }
 
+/**
+ * Un término solo con letras, números, espacios y los símbolos de los nombres técnicos (+ . # - /).
+ * Lo demás (emoji, paréntesis, comillas) se cambia por un espacio en vez de borrarse: las palabras
+ * quedan separadas igual que antes y la clave de alias del término no cambia.
+ */
+export function plainTerm(term: string): string {
+    return term
+        .normalize('NFKC')
+        .replace(/[^\p{L}\p{N}\s+.#/-]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
 export interface AliasEntry {
     keywordId: string;
     /**

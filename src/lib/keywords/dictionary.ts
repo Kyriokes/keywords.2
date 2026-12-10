@@ -3,7 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { withProfileLock } from "@/lib/profileLock";
-import { aliasKey, matchText, type AliasIndex } from "./core";
+import { aliasKey, matchText, plainTerm, type AliasIndex } from "./core";
 import { toKeywordCategory, type KeywordCategory } from "./categories";
 
 export interface DictionaryKeyword {
@@ -32,8 +32,15 @@ export function invalidateDictionary() {
     generation++;
 }
 
-export function keywordName(keyword: { displayName: string | null; canonicalText: string }): string {
-    return keyword.displayName || keyword.canonicalText;
+/**
+ * Nombre visible de una keyword. El de una sin verificar lo escribió el primer usuario que mandó el
+ * término y lo ven todos los que la usan: si se sabe que no está aprobada (`isApproved: false`) se
+ * devuelve sin emoji ni símbolos. El de una aprobada lo eligió un admin y se respeta tal cual.
+ */
+export function keywordName(keyword: { displayName: string | null; canonicalText: string; isApproved?: boolean }): string {
+    const name = keyword.displayName || keyword.canonicalText;
+    if (keyword.isApproved !== false) return name;
+    return plainTerm(name) || plainTerm(keyword.canonicalText) || name;
 }
 
 /** Diccionario verificado: solo keywords aprobadas y no bloqueadas. */
@@ -217,7 +224,8 @@ export async function resolveTerms(terms: string[], options: ResolveTermsOptions
     for (const term of terms) {
         const key = aliasKey(term);
         if (key && !termByKey.has(key)) {
-            termByKey.set(key, term.trim());
+            // Sin emoji ni símbolos: si el término es nuevo, este texto queda como su nombre para todos
+            termByKey.set(key, plainTerm(term));
         }
     }
     if (termByKey.size === 0) {
@@ -311,7 +319,8 @@ export async function standardizeOfferKeywords(
             existing.cantidad += keyword.cantidad;
         } else {
             byIdentity.set(identity, {
-                nombre: match ? match.name : keyword.nombre,
+                // El nombre de una sin verificar lo puso otro usuario: se muestra el término de este
+                nombre: match?.verified ? match.name : keyword.nombre,
                 cantidad: keyword.cantidad,
                 verificada: match?.verified ?? false,
             });

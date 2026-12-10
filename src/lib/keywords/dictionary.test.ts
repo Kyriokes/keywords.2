@@ -17,7 +17,10 @@ import {
     deleteOrphanKeywords,
     getDictionary,
     invalidateDictionary,
+    keywordName,
+    lookupTerms,
     resolveTerms,
+    standardizeOfferKeywords,
 } from "./dictionary";
 import { getRoleCatalog, invalidateRoles } from "@/lib/positions/dictionary";
 
@@ -55,9 +58,56 @@ describe("diccionarios en memoria", () => {
     });
 });
 
+describe("nombre visible de una keyword sin verificar", () => {
+    // La escribió el primer usuario que mandó el término; el diccionario verificado no la conoce
+    const adulterated = { id: "k-bun", displayName: "B U N 🖕🖕🖕", canonicalText: "b u n 🖕🖕🖕", isApproved: false, isBlocked: false };
+    const approved = { id: "k-cs", displayName: "C# (.NET)", canonicalText: "c#", isApproved: true, isBlocked: false };
+
+    beforeEach(() => {
+        db.keywordAlias.findMany.mockImplementation(async ({ where }: { where: { aliasText?: { in: string[] } } }) => {
+            // Sin filtro por alias es la carga del diccionario verificado
+            if (!where.aliasText) {
+                return [{ aliasText: "c#", exactText: null, keyword: { ...approved, category: "LENGUAJE" } }];
+            }
+            return [
+                { aliasText: "bun", keyword: adulterated },
+                { aliasText: "c#", keyword: approved },
+            ].filter((alias) => where.aliasText!.in.includes(alias.aliasText));
+        });
+    });
+
+    it("keywordName la devuelve sin símbolos si se sabe que no está aprobada", () => {
+        expect(keywordName(adulterated)).toBe("B U N");
+        expect(keywordName({ displayName: null, canonicalText: "svelte 💩", isApproved: false })).toBe("svelte");
+        // Una aprobada la nombró un admin: se respeta tal cual, igual que cuando no se sabe el estado
+        expect(keywordName(approved)).toBe("C# (.NET)");
+        expect(keywordName({ displayName: "B U N 🖕🖕🖕", canonicalText: "bun" })).toBe("B U N 🖕🖕🖕");
+    });
+
+    it("lookupTerms no entrega el nombre con símbolos de una sin verificar", async () => {
+        const known = await lookupTerms(["Bun", "C#"]);
+
+        expect(known.get("bun")).toMatchObject({ id: "k-bun", name: "B U N", verified: false });
+        expect(known.get("c#")).toMatchObject({ id: "k-cs", name: "C# (.NET)", verified: true });
+    });
+
+    it("al revisar una oferta, una sin verificar se muestra como la escribió este usuario", async () => {
+        const keywords = await standardizeOfferKeywords(
+            [{ nombre: "Bun", cantidad: 2 }, { nombre: "bun", cantidad: 1 }, { nombre: "c#", cantidad: 1 }],
+            "",
+            10
+        );
+
+        expect(keywords).toEqual([
+            { nombre: "Bun", cantidad: 3, verificada: false },
+            { nombre: "C# (.NET)", cantidad: 1, verificada: true },
+        ]);
+    });
+});
+
 describe("resolveTerms", () => {
     // Base simulada mínima: keywords por canonicalText y alias por clave
-    let keywords: Array<{ id: string; canonicalText: string; createdByProfileId?: string }>;
+    let keywords: Array<{ id: string; canonicalText: string; displayName?: string; createdByProfileId?: string }>;
     let aliases: Map<string, string>;
 
     beforeEach(() => {
@@ -80,7 +130,7 @@ describe("resolveTerms", () => {
             keywords.filter((keyword) => where.canonicalText.in.includes(keyword.canonicalText))
         );
         db.keyword.createMany.mockImplementation(
-            async ({ data }: { data: Array<{ canonicalText: string; createdByProfileId?: string }> }) => {
+            async ({ data }: { data: Array<{ canonicalText: string; displayName?: string; createdByProfileId?: string }> }) => {
                 for (const row of data) {
                     if (!keywords.some((keyword) => keyword.canonicalText === row.canonicalText)) {
                         keywords.push({ id: `id-${row.canonicalText}`, ...row });
@@ -100,6 +150,15 @@ describe("resolveTerms", () => {
         expect(withProfileLock).not.toHaveBeenCalled();
         expect(db.keyword.count).not.toHaveBeenCalled();
         expect(keywords.every((keyword) => keyword.createdByProfileId === undefined)).toBe(true);
+    });
+
+    it("guarda el término nuevo sin emoji ni símbolos, con la misma clave de alias", async () => {
+        const ids = await resolveTerms(["Svelte 💩💩", "B U N 🖕🖕🖕", "Node.js"], { createdByProfileId: "profile-1" });
+
+        expect(ids).toHaveLength(3);
+        expect(keywords.map((keyword) => keyword.displayName)).toEqual(["Svelte", "B U N", "Node.js"]);
+        expect(keywords.map((keyword) => keyword.canonicalText)).toEqual(["svelte", "b u n", "node.js"]);
+        expect(Array.from(aliases.keys())).toEqual(["svelte", "bun", "nodejs"]);
     });
 
     it("con creador anota el perfil en cada keyword nueva y cuenta dentro del candado del perfil", async () => {

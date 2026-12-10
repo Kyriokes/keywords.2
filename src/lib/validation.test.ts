@@ -8,6 +8,8 @@ import {
     parseApplicationDate,
     parseApplicationStatus,
     preferenceSchema,
+    sanitizeKeywords,
+    sanitizeTerms,
     uploadCvSchema,
 } from "./validation";
 
@@ -199,5 +201,32 @@ describe("preferenceSchema", () => {
         expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: "Go" }).success).toBe(true);
         expect(preferenceSchema.safeParse({ kind: "AVOID_COMPANY", value: "EY" }).success).toBe(true);
         expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: " " }).success).toBe(false);
+    });
+});
+
+describe("sanitizeTerms", () => {
+    it("deja los términos sin emoji ni símbolos ajenos a un nombre técnico", () => {
+        expect(sanitizeTerms(["Svelte 💩💩", "B U N 🖕🖕🖕", "React (Hooks)", "💩"], 10)).toEqual(["Svelte", "B U N", "React Hooks"]);
+    });
+
+    it("conserva la escritura de los nombres técnicos", () => {
+        const terms = ["C#", "C++", ".NET", "Node.js", "CI/CD", "Inglés avanzado"];
+        expect(sanitizeTerms(terms, 10)).toEqual(terms);
+    });
+
+    it("sigue sacando vacíos, repetidos, términos largos y lo que no es texto", () => {
+        expect(sanitizeTerms([" React ", "react", "", 7, "x".repeat(81), "Go"], 10)).toEqual(["React", "Go"]);
+        expect(sanitizeTerms(["a", "b", "c"], 2)).toEqual(["a", "b"]);
+        expect(sanitizeTerms("React", 10)).toEqual([]);
+    });
+
+    it("dos términos que solo se distinguen por símbolos cuentan como uno", () => {
+        expect(sanitizeTerms(["Svelte", "Svelte 💩"], 10)).toEqual(["Svelte"]);
+    });
+});
+
+describe("sanitizeKeywords", () => {
+    it("no cambia: minúsculas, sin vacíos ni repetidos, con los símbolos que traiga", () => {
+        expect(sanitizeKeywords([" Sueldo $ ", "sueldo $", "C#", ""], 10)).toEqual(["sueldo $", "c#"]);
     });
 });
