@@ -71,6 +71,18 @@ describe("createApplicationForProfile", () => {
         expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(80);
     });
 
+    it("anota quién aprobó una oferta que entra aprobada", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "APPROVED" }, { approvedBy: "AUTO" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.approvedBy).toBe("AUTO");
+    });
+
+    it("no anota quién aprobó si la oferta no entra aprobada", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "READY" }, { approvedBy: "AUTO" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.approvedBy).toBeNull();
+    });
+
     it("hace los controles previos en paralelo, no uno detrás de otro", async () => {
         const started: string[] = [];
         let releaseCount!: () => void;

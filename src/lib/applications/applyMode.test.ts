@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyModeForUrl } from "./applyMode";
+import { applyDestination, applyModeForUrl } from "./applyMode";
 
 describe("applyModeForUrl", () => {
     it("deja que el agente complete los ATS que no piden cuenta", () => {
@@ -39,5 +39,35 @@ describe("applyModeForUrl", () => {
 
     it("tolera links inválidos", () => {
         expect(applyModeForUrl("no es un link")).toBe("EXTERNAL_FORM");
+    });
+});
+
+describe("applyDestination", () => {
+    it("dice a qué dominio se envía la postulación y si es un ATS conocido", () => {
+        expect(applyDestination("https://job-boards.greenhouse.io/acme/jobs/1")).toEqual({ host: "job-boards.greenhouse.io", knownAts: true });
+        expect(applyDestination("https://jobs.lever.co/acme/123/apply")).toEqual({ host: "jobs.lever.co", knownAts: true });
+        expect(applyDestination("https://JOBS.ashbyhq.com/acme/1")).toEqual({ host: "jobs.ashbyhq.com", knownAts: true });
+    });
+
+    it("un portal o el sitio de una empresa no es un ATS conocido", () => {
+        expect(applyDestination("https://www.getonbrd.com/jobs/programming/dev")).toEqual({ host: "www.getonbrd.com", knownAts: false });
+        expect(applyDestination("https://careers.acme.example/apply/1")).toEqual({ host: "careers.acme.example", knownAts: false });
+    });
+
+    it("no se confunde con dominios que solo contienen el nombre de un ATS", () => {
+        expect(applyDestination("https://greenhouse.io.evil.example/acme/jobs/1").knownAts).toBe(false);
+        expect(applyDestination("https://notlever.co/acme").knownAts).toBe(false);
+    });
+
+    it("un portal manual nunca cuenta como ATS conocido", () => {
+        expect(applyDestination("https://ciena.wd5.myworkdayjobs.com/en-US/Careers/job/1")).toEqual({
+            host: "ciena.wd5.myworkdayjobs.com",
+            knownAts: false,
+        });
+    });
+
+    it("sin link válido no hay destino", () => {
+        expect(applyDestination("no es un link")).toEqual({ host: null, knownAts: false });
+        expect(applyDestination(null)).toEqual({ host: null, knownAts: false });
     });
 });

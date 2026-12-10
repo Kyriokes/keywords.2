@@ -26,6 +26,41 @@ const MANUAL_DOMAINS = [
     "remoteok.com",
 ];
 
+/**
+ * ATS cuyo formulario se completa sin crear una cuenta: si el link es de uno de estos, el destino de los
+ * datos es la herramienta de selección de la empresa. Cualquier otro dominio es un portal o un sitio
+ * que eligió quien publicó el aviso.
+ */
+const KNOWN_ATS_DOMAINS = [
+    "greenhouse.io",
+    "lever.co",
+    "ashbyhq.com",
+    "workable.com",
+    "smartrecruiters.com",
+    "breezy.hr",
+    "bamboohr.com",
+    "recruitee.com",
+    "teamtailor.com",
+    "personio.com",
+    "personio.de",
+    "jobvite.com",
+    "pinpointhq.com",
+    "rippling.com",
+];
+
+const isUnder = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
+
+/** Dominio de un link http(s), en minúsculas; null si no es un link válido. */
+function hostOf(url: string | null | undefined): string | null {
+    if (!url) return null;
+    try {
+        const parsed = new URL(url);
+        return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname.toLowerCase() : null;
+    } catch {
+        return null;
+    }
+}
+
 /** Quién envía la postulación según el dominio del formulario. */
 export function applyModeForUrl(url: string): ApplyMode {
     let host: string;
@@ -34,6 +69,17 @@ export function applyModeForUrl(url: string): ApplyMode {
     } catch {
         return "EXTERNAL_FORM";
     }
-    const manual = MANUAL_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
-    return manual ? "UNSUPPORTED" : "EXTERNAL_FORM";
+    return isUnder(host, MANUAL_DOMAINS) ? "UNSUPPORTED" : "EXTERNAL_FORM";
+}
+
+/** A dónde van los datos de una postulación: el dominio del formulario y si es un ATS conocido. */
+export interface ApplyDestination {
+    host: string | null;
+    knownAts: boolean;
+}
+
+export function applyDestination(url: string | null | undefined): ApplyDestination {
+    const host = hostOf(url);
+    if (!host) return { host: null, knownAts: false };
+    return { host, knownAts: !isUnder(host, MANUAL_DOMAINS) && isUnder(host, KNOWN_ATS_DOMAINS) };
 }

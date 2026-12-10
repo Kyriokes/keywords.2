@@ -7,6 +7,7 @@ import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { computeMatchScore } from "./prepare";
+import type { ApprovalOrigin } from "./status";
 import { LIMITS, createApplicationSchema, firstIssueMessage, type ActionResult } from "@/lib/validation";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 
@@ -33,10 +34,13 @@ const storageFull: Rejection = { ok: false, code: "STORAGE_FULL", message: STORA
 /**
  * Crea una postulación en el perfil indicado. La comparten la carga desde la app y el agente:
  * valida, respeta el máximo por perfil, evita links repetidos y clasifica título y keywords.
+ * Si entra aprobada, `opts.approvedBy` deja anotado quién la aprobó.
  */
 export async function createApplicationForProfile(
     profileId: string,
-    data: unknown
+    data: unknown,
+    // Lo fija quien llama desde el servidor (la búsqueda, el agente, la app); nunca sale de `data`
+    opts: { approvedBy?: ApprovalOrigin } = {}
 ): Promise<ActionResult<{ application: ApplicationWithRelations; provider?: ProviderId }>> {
     const parsed = createApplicationSchema.safeParse(data);
     if (!parsed.success) {
@@ -113,6 +117,7 @@ export async function createApplicationForProfile(
                 // Sin valor, la base pone la fecha de hoy y el estado inicial
                 date: input.date,
                 status: input.status,
+                approvedBy: input.status === "APPROVED" ? (opts.approvedBy ?? null) : null,
 
                 company: input.company,
                 source: input.source,
