@@ -6,6 +6,10 @@ import type { Prisma } from "@prisma/client";
  * Los topes de validation.ts cuentan filas, no bytes: sin este, una cuenta (o un agente con su token)
  * podía llenar varios GB de la base compartida. Un uso real queda muy por debajo: miles de ofertas
  * con su descripción y sus respuestas son unas decenas de MB.
+ *
+ * Los CV que carga el usuario quedan afuera a propósito: ya tienen su propio techo, fijo y chico
+ * (LIMITS.cvsPerProfile CVs de hasta LIMITS.cvText caracteres, unos pocos MB), que no crece con el uso de la
+ * cuenta. Contarlos acá solo haría que cargar un CV pudiera fallar por las ofertas guardadas.
  */
 export const PROFILE_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024;
 
@@ -17,7 +21,10 @@ export function textBytes(...values: Array<string | null | undefined>): number {
     return values.reduce((total, value) => total + (value ? Buffer.byteLength(value, "utf8") : 0), 0);
 }
 
-/** Bytes de texto que ya guarda el perfil. octet_length lee el largo sin descomprimir el valor. */
+/**
+ * Bytes de texto que ya guarda el perfil: ofertas, respuestas, cartas y versiones de CV (los CV cargados no,
+ * ver arriba). octet_length lee el largo sin descomprimir el valor.
+ */
 export async function profileStorageBytes(tx: Prisma.TransactionClient, profileId: string): Promise<number> {
     const rows = await tx.$queryRaw<{ bytes: bigint | number | string | null }[]>`
         SELECT
