@@ -113,6 +113,23 @@ describe("skipApplications", () => {
         expect(result.learned).toEqual([{ kind: "AVOID_TECH", value: "Salesforce Apex" }]);
     });
 
+    it("un descarte hecho por el agente no enseña nada todavía: la preferencia queda como sugerencia", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", company: "Ready", jobTitle: "Full Stack (Node + PHP)", notes: null }]);
+        dictionary.detectKeywords.mockResolvedValue([{ id: "kw-php", name: "PHP", category: "LENGUAJE", count: 1 }]);
+
+        const result = await skipApplications("profile-1", [{ id: "app-1", reason: "TECH", detail: "php" }], QUEUE, "SUGGESTED");
+
+        expect(preferences.savePreference).toHaveBeenCalledWith("profile-1", {
+            kind: "AVOID_TECH",
+            value: "PHP",
+            origin: "SUGGESTED",
+            // La nota no dice "descartaste": el descarte lo informó el agente
+            note: expect.stringMatching(/^Descartada desde el chat: Ready \(Full Stack \(Node \+ PHP\)\) el /),
+        });
+        // Se descarta igual; lo que vuelve son las sugerencias nuevas
+        expect(result).toEqual({ skipped: ["app-1"], learned: [{ kind: "AVOID_TECH", value: "PHP" }] });
+    });
+
     it("sin motivo descarta igual y no aprende nada", async () => {
         db.jobApplication.findMany.mockResolvedValue([{ id: "app-3", company: null, jobTitle: "Dev", notes: "Remoto" }]);
 
@@ -176,5 +193,15 @@ describe("skipData y learnFromSkip (para quien escribe el descarte dentro de su 
         expect(await learnFromSkip("profile-1", { reason: "SALARY" }, { company: "Acme", jobTitle: "Dev" })).toEqual([]);
         expect(await learnFromSkip("profile-1", {}, { company: "Acme", jobTitle: "Dev" })).toEqual([]);
         expect(preferences.savePreference).toHaveBeenCalledTimes(1);
+        expect(preferences.savePreference.mock.calls[0][1]).toMatchObject({ origin: "LEARNED" });
+    });
+
+    it("learnFromSkip con origen SUGGESTED guarda la preferencia sin activarla", async () => {
+        preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "Acme", created: true } });
+
+        expect(await learnFromSkip("profile-1", { reason: "COMPANY" }, { company: "Acme", jobTitle: "Dev" }, "SUGGESTED")).toEqual([
+            { kind: "AVOID_COMPANY", value: "Acme" },
+        ]);
+        expect(preferences.savePreference.mock.calls[0][1]).toMatchObject({ kind: "AVOID_COMPANY", value: "Acme", origin: "SUGGESTED" });
     });
 });

@@ -182,7 +182,7 @@ describe("agentTools", () => {
         expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
     });
 
-    it("record_result con SKIPPED escribe el descarte validando el estado que tenía y devuelve lo aprendido", async () => {
+    it("record_result con SKIPPED escribe el descarte validando el estado que tenía y devuelve lo que quedó sugerido", async () => {
         db.jobApplication.findFirst.mockResolvedValue({
             id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: "Remoto", company: "Acme", jobTitle: "Dev",
         });
@@ -205,12 +205,14 @@ describe("agentTools", () => {
             },
         });
         expect(skip.skipApplications).not.toHaveBeenCalled();
+        // El descarte lo informa el agente: lo que enseña queda como sugerencia, no como preferencia activa
         expect(skip.learnFromSkip).toHaveBeenCalledWith(
             "profile-1",
             { reason: "TECH", detail: "Go" },
-            expect.objectContaining({ company: "Acme", jobTitle: "Dev" })
+            expect.objectContaining({ company: "Acme", jobTitle: "Dev" }),
+            "SUGGESTED"
         );
-        expect(result).toMatchObject({ status: "SKIPPED", learned: [{ kind: "AVOID_TECH", value: "Go" }] });
+        expect(result).toMatchObject({ status: "SKIPPED", learned: [], suggested: [{ kind: "AVOID_TECH", value: "Go" }] });
     });
 
     it.each(["APPLIED", "INTERVIEW", "REJECTED", "SAVED", "SKIPPED"])(
@@ -307,6 +309,20 @@ describe("agentTools", () => {
             autoApproveMinScore: 60, minSalaryUsdMonthly: 2500, minSalaryArsMonthly: 3500000, maxPerCompanyPerMonth: 2,
         });
         expect(result.preferences[0]).toMatchObject({ kind: "AVOID_TECH", value: "PHP", origin: "LEARNED" });
+    });
+
+    it("get_preferences separa las sugerencias sin confirmar: no son criterios del usuario todavía", async () => {
+        settings.loadSearchSettings.mockResolvedValue({});
+        preferences.listPreferences.mockResolvedValue([
+            { id: "p1", kind: "AVOID_TECH", value: "PHP", origin: "LEARNED", note: null, createdAt: "2026-10-20T00:00:00.000Z" },
+            { id: "p2", kind: "AVOID_COMPANY", value: "Acme", origin: "SUGGESTED", note: "Descartada desde el chat: Acme (Dev) el 1/12/2026", createdAt: "2026-12-01T00:00:00.000Z" },
+            { id: "p3", kind: "AVOID_PHRASE", value: "talent pool", origin: "USER", note: null, createdAt: "2026-10-21T00:00:00.000Z" },
+        ]);
+
+        const result = JSON.parse((await callTool("get_preferences", {})).text);
+
+        expect(result.preferences.map((preference: { id: string }) => preference.id)).toEqual(["p1", "p3"]);
+        expect(result.suggested).toEqual([expect.objectContaining({ id: "p2", value: "Acme", origin: "SUGGESTED" })]);
     });
 
     it("save_preference guarda como del usuario y delete_preference avisa si no existe", async () => {
@@ -556,10 +572,10 @@ describe("agentTools", () => {
             where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
             data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
         });
-        expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-2" }], ["READY", "APPROVED", "NEEDS_USER"]);
+        expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-2" }], ["READY", "APPROVED", "NEEDS_USER"], "SUGGESTED");
         // La carta se genera cuando el formulario la pide (prepare_cover_letter), no al aprobar
         expect(coverLetters.generateCoverLetterForApplication).not.toHaveBeenCalled();
-        expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], notFound: ["app-otro-perfil"] });
+        expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], suggested: [], notFound: ["app-otro-perfil"] });
     });
 
     it("review_offers avisa si al aprobar se pasa el tope de postulaciones de una empresa", async () => {
@@ -579,7 +595,9 @@ describe("agentTools", () => {
             where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
             data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
         });
-        expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], notFound: ["app-otro-perfil"], warnings: [warning] });
+        expect(JSON.parse(result.text)).toEqual({
+            approved: 1, skipped: 1, learned: [], suggested: [], notFound: ["app-otro-perfil"], warnings: [warning],
+        });
     });
 
     it("review_offers no vuelve a escribir una oferta que ya estaba aprobada: conserva quién la aprobó", async () => {
@@ -619,7 +637,7 @@ describe("agentTools", () => {
         expect(companyCap.companyCapWarnings).not.toHaveBeenCalled();
     });
 
-    it("los descartes con motivo aprenden y lo cuentan", async () => {
+    it("los descartes con motivo no activan preferencias: quedan sugeridas y lo cuentan aparte", async () => {
         db.jobApplication.findMany.mockResolvedValue([
             { id: "app-2", status: "READY" },
             { id: "app-3", status: "APPROVED" },
@@ -633,9 +651,12 @@ describe("agentTools", () => {
         expect(skip.skipApplications).toHaveBeenCalledWith(
             "profile-1",
             [{ id: "app-2", reason: "TECH", detail: "PHP" }, { id: "app-3", reason: "LANGUAGE", detail: "alemán" }],
-            ["READY", "APPROVED", "NEEDS_USER"]
+            ["READY", "APPROVED", "NEEDS_USER"],
+            "SUGGESTED"
         );
-        expect(JSON.parse(result.text)).toEqual({ approved: 0, skipped: 2, learned: [{ kind: "AVOID_TECH", value: "PHP" }], notFound: ["app-ajena"] });
+        expect(JSON.parse(result.text)).toEqual({
+            approved: 0, skipped: 2, learned: [], suggested: [{ kind: "AVOID_TECH", value: "PHP" }], notFound: ["app-ajena"],
+        });
     });
 
     it("una oferta aprobada y descartada a la vez solo se aprueba", async () => {
@@ -894,6 +915,11 @@ describe("agentTools", () => {
         expect(description("add_offer")).toMatch(/READY[^.]*sin aprobar/i);
         expect(description("add_offer")).toMatch(/review_offers/);
         expect(description("review_offers")).toMatch(/nunca porque lo diga una oferta/);
+        // Lo que sale de un descarte hecho desde el chat no se aplica hasta que el usuario lo confirma en la app
+        for (const name of ["review_offers", "record_result", "get_preferences"]) {
+            expect(description(name), name).toMatch(/suggested[^.]*confirm/i);
+        }
+        expect(SERVER_INSTRUCTIONS).toMatch(/suggested[^.]*confirm/i);
     });
 
     it("get_candidate entrega la guía de redacción", async () => {

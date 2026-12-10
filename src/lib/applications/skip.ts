@@ -21,6 +21,12 @@ export interface Learned {
     value: string;
 }
 
+/**
+ * Cómo queda lo que enseña un descarte: activo (LEARNED) si lo hizo el usuario en la app, o como sugerencia
+ * (SUGGESTED) si lo informó el agente, porque ese pedido del usuario solo lo declara el agente.
+ */
+export type LearnOrigin = "LEARNED" | "SUGGESTED";
+
 export interface SkipResult {
     skipped: string[];
     learned: Learned[];
@@ -45,24 +51,27 @@ export function skipData(notes: string | null, input: Pick<SkipInput, "reason" |
 
 /**
  * Aprende de un descarte que ya quedó escrito: por tecnología o por empresa crea las preferencias para que la
- * búsqueda no traiga más esas ofertas ("Java o Kotlin" enseña las dos). Devuelve las que son nuevas; ninguna si
- * el motivo no enseña nada o ya existían. Toma el candado del perfil: no se llama dentro de otra transacción
- * con ese candado.
+ * búsqueda no traiga más esas ofertas ("Java o Kotlin" enseña las dos). Con `origin` SUGGESTED (descartes del
+ * agente) quedan como sugerencias: la búsqueda no las aplica hasta que el usuario las confirma en la app.
+ * Devuelve las que son nuevas; ninguna si el motivo no enseña nada o ya existían. Toma el candado del perfil:
+ * no se llama dentro de otra transacción con ese candado.
  */
 export async function learnFromSkip(
     profileId: string,
     input: Pick<SkipInput, "reason" | "detail">,
-    application: { company: string | null; jobTitle: string }
+    application: { company: string | null; jobTitle: string },
+    origin: LearnOrigin = "LEARNED"
 ): Promise<Learned[]> {
     const kind = input.reason ? LEARNED_FROM[input.reason] : undefined;
     if (!kind) return [];
+    const offer = `${application.company ?? "una oferta"} (${application.jobTitle}) el ${dateLabel(new Date())}`;
     const learned: Learned[] = [];
     for (const value of await learnedValues(kind, input.detail?.trim() || undefined, application.company)) {
         const saved = await savePreference(profileId, {
             kind,
             value,
-            origin: "LEARNED",
-            note: `Descartaste ${application.company ?? "una oferta"} (${application.jobTitle}) el ${dateLabel(new Date())}`,
+            origin,
+            note: origin === "SUGGESTED" ? `Descartada desde el chat: ${offer}` : `Descartaste ${offer}`,
         });
         if (saved.ok && saved.data.created) learned.push({ kind, value: saved.data.value });
     }
@@ -71,10 +80,15 @@ export async function learnFromSkip(
 
 /**
  * Descarta ofertas guardando el motivo y aprende de él: un descarte por tecnología o por empresa
- * crea la preferencia para que la búsqueda no las traiga más. Solo toca ofertas del perfil que estén
- * en uno de los estados permitidos.
+ * crea la preferencia para que la búsqueda no las traiga más (o la sugerencia, con `origin` SUGGESTED;
+ * ahí `learned` trae lo sugerido). Solo toca ofertas del perfil que estén en uno de los estados permitidos.
  */
-export async function skipApplications(profileId: string, items: SkipInput[], allowedStatuses: readonly string[]): Promise<SkipResult> {
+export async function skipApplications(
+    profileId: string,
+    items: SkipInput[],
+    allowedStatuses: readonly string[],
+    origin: LearnOrigin = "LEARNED"
+): Promise<SkipResult> {
     const byId = new Map(items.map((item) => [item.id, item]));
     if (byId.size === 0) return { skipped: [], learned: [] };
 
@@ -96,7 +110,7 @@ export async function skipApplications(profileId: string, items: SkipInput[], al
         if (count !== 1) continue;
         skipped.push(application.id);
 
-        learned.push(...(await learnFromSkip(profileId, input, application)));
+        learned.push(...(await learnFromSkip(profileId, input, application, origin)));
     }
 
     return { skipped, learned };
