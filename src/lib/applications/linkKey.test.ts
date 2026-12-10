@@ -1,0 +1,60 @@
+import { describe, expect, it } from "vitest";
+import { linkKey } from "./linkKey";
+
+const same = (a: string, b: string) => expect(linkKey(a), `${a} = ${b}`).toBe(linkKey(b));
+const different = (a: string, b: string) => expect(linkKey(a), `${a} ≠ ${b}`).not.toBe(linkKey(b));
+
+describe("linkKey", () => {
+    it("la misma oferta con otra escritura del link da la misma clave", () => {
+        const offer = "https://boards.greenhouse.io/acme/jobs/123";
+        for (const variant of [
+            "https://boards.greenhouse.io/acme/jobs/123/",
+            "http://boards.greenhouse.io/acme/jobs/123",
+            "HTTPS://Boards.Greenhouse.io/Acme/Jobs/123",
+            "boards.greenhouse.io/acme/jobs/123",
+            "  https://boards.greenhouse.io/acme/jobs/123  ",
+            "https://boards.greenhouse.io/acme/jobs/123?",
+            "https://boards.greenhouse.io/acme/jobs/123#",
+            "https://boards.greenhouse.io/acme/jobs/123#app",
+            "https://boards.greenhouse.io/acme/jobs/123#:~:text=Senior",
+            "https://boards.greenhouse.io/acme/jobs/123?gh_src=abc",
+            "https://boards.greenhouse.io/acme/jobs/123?utm_source=mail&utm_medium=email&UTM_Campaign=x",
+        ]) {
+            same(variant, offer);
+        }
+        same("https://www.acme.com/careers/1", "https://acme.com/careers/1");
+        same("https://acme.com", "https://acme.com/");
+        same("https://jobs.lever.co/acme/abc?lever-source=LinkedIn", "https://jobs.lever.co/acme/abc");
+    });
+
+    it("saca los parámetros de seguimiento y deja los que identifican la oferta", () => {
+        same("https://acme.com/jobs?id=7&utm_campaign=x&fbclid=1&gclid=2", "https://acme.com/jobs?id=7");
+        different("https://acme.com/jobs?id=7", "https://acme.com/jobs?id=8");
+        // gh_jid es el id de la oferta en las páginas de empleo que embeben Greenhouse; gh_src solo el origen
+        different("https://acme.com/careers?gh_jid=1", "https://acme.com/careers?gh_jid=2");
+        different("https://acme.com/jobs/1?a=1&b=2", "https://acme.com/jobs/1?a=1");
+    });
+
+    it("ofertas distintas no comparten clave", () => {
+        different("https://acme.com/jobs/123", "https://acme.com/jobs/124");
+        different("https://jobs.acme.com/1", "https://acme.com/1");
+        different("https://acme.com:8443/jobs/1", "https://acme.com/jobs/1");
+        // Un ancla puede ser la ruta de la oferta (sitios que navegan con #): solo se sacan las que mueven la página
+        different("https://careers.acme.com/#/job/1", "https://careers.acme.com/#/job/2");
+        different("https://acme.com/careers#job-1", "https://acme.com/careers#job-2");
+        different("https://acme.com/careers#job-1", "https://acme.com/careers");
+    });
+
+    it("%, _ y la barra invertida son caracteres del link, no comodines", () => {
+        different("https://sitio.com/empleos/%", "https://sitio.com/empleos/123");
+        different("https://sitio.com/empleos/a_c", "https://sitio.com/empleos/abc");
+        different("https://sitio.com/empleos/%25", "https://sitio.com/empleos/x");
+        expect(() => linkKey("https://sitio.com/empleos/abc\\")).not.toThrow();
+    });
+
+    it("un texto que no es una dirección web se compara tal cual, sin distinguir mayúsculas", () => {
+        same("  No Es Un Link  ", "no es un link");
+        different("mailto:rrhh@acme.com", "mailto:otra@acme.com");
+        expect(linkKey("")).toBe("");
+    });
+});

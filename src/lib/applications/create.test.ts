@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
-    jobApplication: { count: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    jobApplication: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     position: { findFirst: vi.fn() },
     cV: { findFirst: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
@@ -31,12 +31,17 @@ vi.mock("@/lib/positions/dictionary", () => ({
 
 import { createApplicationForProfile, createApplicationFromWeb } from "./create";
 
+/** Lo que el control de repetidas lee de las ofertas que el perfil ya tiene. */
+const inProfile = (...offers: { link?: string; applyUrl?: string; externalId?: string }[]) =>
+    offers.map((offer) => ({ link: offer.link ?? null, applyUrl: offer.applyUrl ?? null, externalId: offer.externalId ?? null }));
+
 const base = { jobTitle: "Full Stack Developer", jobDescription: "React y Node", detectedWords: [] };
 
 beforeEach(() => {
     vi.clearAllMocks();
     db.jobApplication.count.mockResolvedValue(0);
     db.jobApplication.findFirst.mockResolvedValue(null);
+    db.jobApplication.findMany.mockResolvedValue([]);
     db.position.findFirst.mockResolvedValue(null);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.cVKeyword.findMany.mockResolvedValue([{ keywordId: "react" }]);
@@ -164,12 +169,72 @@ describe("createApplicationForProfile", () => {
         await expect(createApplicationForProfile("profile-1", base)).resolves.toMatchObject({ ok: false, code: "LIMIT_REACHED" });
 
         db.jobApplication.count.mockResolvedValue(0);
-        db.jobApplication.findFirst.mockResolvedValue({ id: "old" });
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://acme.com/1" }));
         await expect(createApplicationForProfile("profile-1", { ...base, link: "https://acme.com/1" })).resolves.toMatchObject({
             ok: false,
             code: "DUPLICATE_LINK",
         });
         expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+
+    it("la misma oferta con otra escritura del link no entra dos veces", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://boards.greenhouse.io/acme/jobs/123" }));
+
+        for (const link of [
+            "https://boards.greenhouse.io/acme/jobs/123?gh_src=abc",
+            "http://boards.greenhouse.io/acme/jobs/123/",
+            "https://Boards.Greenhouse.io/acme/jobs/123?utm_source=mail",
+        ]) {
+            await expect(createApplicationForProfile("profile-1", { ...base, link }), link).resolves.toMatchObject({ ok: false, code: "DUPLICATE_LINK" });
+        }
+        expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+
+    it("tampoco entra si su link es el formulario de una oferta que ya está", async () => {
+        db.jobApplication.findMany.mockResolvedValue(
+            inProfile({ link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://jobs.lever.co/acme/abc-1/" })
+        );
+
+        await expect(createApplicationForProfile("profile-1", { ...base, link: "https://jobs.lever.co/acme/abc-1" })).resolves.toMatchObject({
+            ok: false,
+            code: "DUPLICATE_LINK",
+        });
+    });
+
+    it("dos ofertas distintas pueden compartir el formulario (la página de empleos de la empresa)", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://acme.com/careers" }));
+
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://remotive.com/remote-jobs/dev-2", applyUrl: "https://acme.com/careers" })
+        ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("un link con %, _ o barra invertida no coincide con otros por comodín ni rompe el control", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://sitio.com/empleos/123" }, { link: "https://sitio.com/empleos/abc" }));
+
+        for (const link of ["https://sitio.com/empleos/%", "https://sitio.com/empleos/a_c", "https://sitio.com/empleos/nuevo\\"]) {
+            await expect(createApplicationForProfile("profile-1", { ...base, link }), link).resolves.toMatchObject({ ok: true });
+        }
+        // Los links no viajan a la base como patrón de búsqueda: se leen los del perfil y se comparan acá
+        for (const [query] of db.jobApplication.findMany.mock.calls) expect(query.where).toEqual({ profileId: "profile-1" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("no repite una oferta que ya entró con el mismo id de la fuente, aunque el link haya cambiado", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://boards.greenhouse.io/acme/jobs/123", externalId: "greenhouse:acme:123" }));
+
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://job-boards.greenhouse.io/acme/jobs/123", externalId: "greenhouse:acme:123" })
+        ).resolves.toMatchObject({ ok: false, code: "DUPLICATE_LINK" });
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://job-boards.greenhouse.io/acme/jobs/124", externalId: "greenhouse:acme:124" })
+        ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("sin link ni id de la fuente no hay con qué comparar: no lee las ofertas del perfil", async () => {
+        await expect(createApplicationForProfile("profile-1", base)).resolves.toMatchObject({ ok: true });
+
+        expect(db.jobApplication.findMany).not.toHaveBeenCalled();
     });
 
     it("las keywords nuevas se crean a nombre del perfil, para que valga su tope diario", async () => {
@@ -182,7 +247,7 @@ describe("createApplicationForProfile", () => {
         const tx = {
             jobApplication: {
                 count: vi.fn().mockResolvedValue(0),
-                findFirst: vi.fn().mockResolvedValue(null),
+                findMany: vi.fn().mockResolvedValue([]),
                 create: vi.fn().mockResolvedValue({ id: "app-tx" }),
             },
         };
@@ -193,7 +258,7 @@ describe("createApplicationForProfile", () => {
         expect(result).toMatchObject({ ok: true, data: { application: { id: "app-tx" } } });
         expect(withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
         expect(tx.jobApplication.count).toHaveBeenCalledWith({ where: { profileId: "profile-1" } });
-        expect(tx.jobApplication.findFirst).toHaveBeenCalledTimes(1);
+        expect(tx.jobApplication.findMany).toHaveBeenCalledTimes(1);
         expect(tx.jobApplication.create).toHaveBeenCalledTimes(1);
         expect(db.jobApplication.create).not.toHaveBeenCalled();
     });
@@ -216,7 +281,7 @@ describe("createApplicationForProfile", () => {
     });
 
     it("si otro pedido guardó el mismo link mientras tanto, no lo duplica", async () => {
-        db.jobApplication.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "gemela" });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce(inProfile({ link: "https://acme.com/1/" }));
 
         await expect(createApplicationForProfile("profile-1", { ...base, link: "https://acme.com/1" })).resolves.toMatchObject({
             ok: false,

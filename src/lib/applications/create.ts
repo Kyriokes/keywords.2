@@ -7,6 +7,7 @@ import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { isManualOffer } from "./applyMode";
+import { linkKey } from "./linkKey";
 import { computeMatchScore } from "./prepare";
 import type { ApprovalOrigin } from "./status";
 import { LIMITS, createApplicationSchema, firstIssueMessage, parseApplicationStatus, type ActionResult } from "@/lib/validation";
@@ -33,8 +34,38 @@ const duplicateLink: Rejection = { ok: false, code: "DUPLICATE_LINK", message: "
 const storageFull: Rejection = { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
 
 /**
+ * true si el perfil ya tiene esta oferta: otra con el mismo id en la fuente, o cuya publicación o cuyo formulario
+ * es este mismo link.
+ *
+ * Los links se comparan acá, por su clave (linkKey), y no con un filtro de la base. Así la misma oferta con otra
+ * escritura (barra final, parámetros de seguimiento, http, www, mayúsculas) no entra dos veces, y los caracteres
+ * %, _ y \ de un link son texto: un filtro sin distinguir mayúsculas los tomaba como comodines, rechazaba
+ * ofertas que no estaban y fallaba con un link terminado en barra invertida.
+ * El formulario de la oferta nueva no se compara: dos ofertas distintas pueden compartir la página general de
+ * empleos de la empresa.
+ * Lee tres columnas cortas de las ofertas del perfil (como mucho LIMITS.applicationsPerProfile filas).
+ */
+async function alreadyInProfile(
+    client: Pick<Prisma.TransactionClient, "jobApplication">,
+    profileId: string,
+    offer: { link?: string; externalId?: string }
+): Promise<boolean> {
+    if (!offer.link && !offer.externalId) return false;
+    const key = offer.link ? linkKey(offer.link) : null;
+    const existing = await client.jobApplication.findMany({
+        where: { profileId },
+        select: { link: true, applyUrl: true, externalId: true },
+    });
+    return existing.some(
+        (other) =>
+            (!!offer.externalId && other.externalId === offer.externalId) ||
+            (key !== null && [other.link, other.applyUrl].some((url) => !!url && linkKey(url) === key))
+    );
+}
+
+/**
  * Crea una postulación en el perfil indicado. La comparten la carga desde la app y el agente:
- * valida, respeta el máximo por perfil, evita links repetidos y clasifica título y keywords.
+ * valida, respeta el máximo por perfil, evita ofertas repetidas y clasifica título y keywords.
  * Si entra aprobada, `opts.approvedBy` deja anotado quién la aprobó.
  *
  * `data.applyMode` es lo que pide quien llama desde el servidor (la búsqueda lo calcula; la app y el agente
@@ -63,12 +94,7 @@ export async function createApplicationForProfile(
     // el que vale es el que se repite más abajo, dentro del candado del perfil.
     const [total, duplicate, position, activeCv] = await Promise.all([
         prisma.jobApplication.count({ where: { profileId } }),
-        input.link
-            ? prisma.jobApplication.findFirst({
-                  where: { profileId, link: { equals: input.link, mode: "insensitive" } },
-                  select: { id: true },
-              })
-            : null,
+        alreadyInProfile(prisma, profileId, input),
         input.positionTitle
             ? prisma.position.findFirst({ where: { profileId, title: input.positionTitle }, select: { id: true } })
             : null,
@@ -101,19 +127,11 @@ export async function createApplicationForProfile(
         score = computeMatchScore(offerKeywords, cvKeywords.map((k) => k.keywordId)) ?? undefined;
     }
 
-    // Contar, revisar el link y crear van juntos bajo el candado del perfil: sin él, dos pedidos
-    // simultáneos leían el mismo conteo y pasaban los dos el tope o guardaban el mismo link dos veces.
+    // Contar, revisar si ya está y crear van juntos bajo el candado del perfil: sin él, dos pedidos
+    // simultáneos leían el mismo conteo y pasaban los dos el tope o guardaban la misma oferta dos veces.
     const application = await withProfileLock(profileId, async (tx) => {
         if ((await tx.jobApplication.count({ where: { profileId } })) >= LIMITS.applicationsPerProfile) return limitReached;
-        if (
-            input.link &&
-            (await tx.jobApplication.findFirst({
-                where: { profileId, link: { equals: input.link, mode: "insensitive" } },
-                select: { id: true },
-            }))
-        ) {
-            return duplicateLink;
-        }
+        if (await alreadyInProfile(tx, profileId, input)) return duplicateLink;
         if (!(await hasStorageFor(tx, profileId, textBytes(input.jobDescription, input.notes)))) return storageFull;
 
         return tx.jobApplication.create({
