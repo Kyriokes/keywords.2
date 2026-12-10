@@ -1,4 +1,5 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
 export class GeminiProvider implements AiProvider {
@@ -13,10 +14,10 @@ export class GeminiProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const model = this.client.getGenerativeModel({ model: this.model });
-            const result = await model.generateContent(prompt);
+            const result = await model.generateContent(prompt, { signal: opts.signal, timeout: PROVIDER_TIMEOUT_MS });
             const response = await result.response;
             return response.text();
         } catch (error) {
@@ -28,7 +29,7 @@ export class GeminiProvider implements AiProvider {
     async checkHealth(): Promise<HealthCheckResult> {
         try {
             const model = this.client.getGenerativeModel({ model: this.model });
-            await model.generateContent("ping");
+            await model.generateContent("ping", { timeout: PROVIDER_TIMEOUT_MS });
             return { ok: true };
         } catch (e: unknown) {
             console.error("Gemini Health Check Failed:", e);

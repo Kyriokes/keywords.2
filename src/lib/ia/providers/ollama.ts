@@ -1,4 +1,5 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class OllamaProvider implements AiProvider {
     id = "ollama";
@@ -12,7 +13,7 @@ export class OllamaProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         const body = {
             model: this.model,
             prompt,
@@ -22,15 +23,16 @@ export class OllamaProvider implements AiProvider {
         };
 
         const controller = new AbortController();
-        const timeout = 30000; // 30s timeout for local
-        const id = setTimeout(() => controller.abort(), timeout);
+        const id = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+        // Se corta por tiempo propio (el ping no trae señal) o cuando lo pide quien llama
+        const signal = opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal;
 
         try {
             const res = await fetch(this.url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body),
-                signal: controller.signal,
+                signal,
             });
 
             if (!res.ok) {

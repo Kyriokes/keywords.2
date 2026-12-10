@@ -1,4 +1,4 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
 import { HfInference } from "@huggingface/inference";
 
 export class HuggingFaceProvider implements AiProvider {
@@ -13,7 +13,7 @@ export class HuggingFaceProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const completion = await this.client.chatCompletion({
                 model: this.model,
@@ -23,7 +23,7 @@ export class HuggingFaceProvider implements AiProvider {
                 max_tokens: 1024,
                 temperature: 0.1,
                 top_p: 0.95,
-            });
+            }, { signal: opts.signal, retry_on_error: false });
 
             return completion.choices[0]?.message?.content || "";
         } catch (error) {
@@ -38,7 +38,7 @@ export class HuggingFaceProvider implements AiProvider {
                 model: this.model,
                 messages: [{ role: "user", content: "ping" }],
                 max_tokens: 1,
-            });
+            }, { retry_on_error: false });
             return { ok: true };
         } catch (e: unknown) {
             console.error("HuggingFace Health Check Failed:", e);

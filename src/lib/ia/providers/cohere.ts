@@ -1,5 +1,9 @@
 import { CohereClient } from "cohere-ai";
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
+
+// El SDK reintenta dos veces por su cuenta y espera hasta cinco minutos: acá no
+const REQUEST_OPTIONS = { maxRetries: 0, timeoutInSeconds: PROVIDER_TIMEOUT_MS / 1000 };
 
 export class CohereProvider implements AiProvider {
     id = "cohere";
@@ -15,13 +19,13 @@ export class CohereProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const chatResponse = await this.client.chat({
                 model: this.model,
                 message: prompt,
                 temperature: 0,
-            });
+            }, { ...REQUEST_OPTIONS, abortSignal: opts.signal });
 
             return chatResponse.text;
         } catch (error) {
@@ -36,7 +40,7 @@ export class CohereProvider implements AiProvider {
                 model: this.model,
                 message: "ping",
                 maxTokens: 1,
-            });
+            }, REQUEST_OPTIONS);
             return { ok: true };
         } catch (e: unknown) {
             console.error("Cohere Health Check Failed:", e);

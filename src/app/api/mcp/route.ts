@@ -7,6 +7,10 @@ import { isRateLimitedShared } from "@/lib/rateLimit";
 // Servidor MCP para agentes como Claude Code. No usa la sesión con cookie: se autentica con
 // el token personal que el usuario genera en KeyWords (ruta pública en el proxy).
 
+// Una carta son hasta dos pedidos a la IA de 50 s cada uno (TOTAL_TIMEOUT_MS), y search_now consulta varios
+// portales: el mismo máximo que la cola, que hace las dos cosas desde la app
+export const maxDuration = 120;
+
 const MAX_BODY_BYTES = 1_000_000;
 const RATE_LIMIT = { max: 120, windowMs: 60_000 };
 

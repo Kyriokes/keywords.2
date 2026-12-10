@@ -8,9 +8,10 @@ const manager = vi.hoisted(() => ({
 }));
 vi.mock("./providerManager", () => manager);
 
-import { PROVIDER_TIMEOUT_MS, postToMcp } from "./client";
+import { PROVIDER_TIMEOUT_MS, TOTAL_TIMEOUT_MS, postToMcp } from "./client";
 
-const provider = (id: string, generate: () => Promise<string>) => ({ id, name: id, generate, checkHealth: vi.fn() });
+type Generate = (prompt: string, opts?: { signal?: AbortSignal }) => Promise<string>;
+const provider = (id: string, generate: Generate) => ({ id, name: id, generate, checkHealth: vi.fn() });
 const never = () => new Promise<string>(() => {});
 const failWith = (error: unknown) => async () => {
     throw error;
@@ -43,6 +44,80 @@ describe("postToMcp", () => {
         expect(manager.providerManager.reportTimeout).toHaveBeenCalledWith("groq", expect.stringContaining("no respondió"));
         expect(manager.providerManager.reportFailure).not.toHaveBeenCalled();
         expect(providers.getAiProvider).toHaveBeenLastCalledWith(["groq"]);
+    });
+
+    it("al vencer el tiempo le corta el pedido al proveedor, para que no siga generando", async () => {
+        const signals: AbortSignal[] = [];
+        const hanging: Generate = (_prompt, opts) => {
+            if (opts?.signal) signals.push(opts.signal);
+            return never();
+        };
+        providers.getAiProvider
+            .mockReturnValueOnce(provider("groq", hanging))
+            .mockReturnValueOnce(provider("gemini", async () => "listo"));
+
+        const pending = postToMcp("prompt");
+        await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS - 1);
+        expect(signals).toHaveLength(1);
+        expect(signals[0].aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(2);
+
+        await expect(pending).resolves.toEqual({ text: "listo", providerId: "gemini" });
+        expect(signals[0].aborted).toBe(true);
+    });
+
+    it("un pedido que respondió a tiempo no se corta", async () => {
+        let signal: AbortSignal | undefined;
+        providers.getAiProvider.mockReturnValueOnce(
+            provider("groq", async (_prompt, opts) => {
+                signal = opts?.signal;
+                return "listo";
+            })
+        );
+
+        await postToMcp("prompt");
+        await vi.advanceTimersByTimeAsync(2 * PROVIDER_TIMEOUT_MS);
+
+        expect(signal?.aborted).toBe(false);
+    });
+
+    it("el pedido completo, con todos sus intentos, no pasa del tiempo total", async () => {
+        const started: number[] = [];
+        const signals: AbortSignal[] = [];
+        providers.getAiProvider.mockImplementation((exclude: string[]) =>
+            provider(`p${exclude.length}`, (_prompt, opts) => {
+                started.push(Date.now());
+                if (opts?.signal) signals.push(opts.signal);
+                return never();
+            })
+        );
+        const begin = Date.now();
+
+        const pending = postToMcp("prompt");
+        let endedAt = 0;
+        const outcome = pending.catch(() => {
+            endedAt = Date.now();
+        });
+        await vi.advanceTimersByTimeAsync(10 * PROVIDER_TIMEOUT_MS);
+        await outcome;
+
+        expect(endedAt - begin).toBeLessThanOrEqual(TOTAL_TIMEOUT_MS);
+        expect(TOTAL_TIMEOUT_MS).toBeLessThan(60_000);
+        // Ningún pedido queda corriendo después de terminar
+        expect(signals.length).toBe(started.length);
+        expect(signals.every((signal) => signal.aborted)).toBe(true);
+    });
+
+    it("un intento recortado por el tiempo total no se le anota al proveedor como timeout", async () => {
+        providers.getAiProvider.mockImplementation((exclude: string[]) => provider(`p${exclude.length}`, never));
+
+        const outcome = postToMcp("prompt").catch(() => {});
+        await vi.advanceTimersByTimeAsync(10 * PROVIDER_TIMEOUT_MS);
+        await outcome;
+
+        // Solo el primero tuvo el tiempo entero
+        expect(manager.providerManager.reportTimeout).toHaveBeenCalledTimes(1);
+        expect(manager.providerManager.reportTimeout).toHaveBeenCalledWith("p0", expect.stringContaining("no respondió"));
     });
 
     it("si ninguno responde, termina con error en vez de quedarse esperando", async () => {

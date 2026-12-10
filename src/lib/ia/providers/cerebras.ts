@@ -1,4 +1,5 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 
 export class CerebrasProvider implements AiProvider {
@@ -12,11 +13,13 @@ export class CerebrasProvider implements AiProvider {
         this.client = new OpenAI({
             baseURL: 'https://api.cerebras.ai/v1',
             apiKey: apiKey,
+            maxRetries: 0,
+            timeout: PROVIDER_TIMEOUT_MS,
         });
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const completion = await this.client.chat.completions.create({
                 messages: [
@@ -26,7 +29,7 @@ export class CerebrasProvider implements AiProvider {
                 temperature: 0,
                 max_tokens: 1024,
                 stream: false
-            });
+            }, { signal: opts.signal });
 
             return completion.choices[0]?.message?.content || "";
         } catch (error) {

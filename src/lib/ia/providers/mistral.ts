@@ -1,5 +1,6 @@
 import { Mistral } from '@mistralai/mistralai';
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class MistralProvider implements AiProvider {
     id = "mistral";
@@ -11,11 +12,12 @@ export class MistralProvider implements AiProvider {
     constructor(apiKey: string, model: string = "ministral-14b-latest") {
         this.client = new Mistral({
             apiKey: apiKey,
+            timeoutMs: PROVIDER_TIMEOUT_MS,
         });
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const chatResponse = await this.client.chat.complete({
                 model: this.model,
@@ -24,7 +26,7 @@ export class MistralProvider implements AiProvider {
                 ],
                 temperature: 0,
                 maxTokens: 1024,
-            });
+            }, { signal: opts.signal });
 
             // Acceso al contenido de la respuesta
             const content = chatResponse.choices?.[0]?.message?.content;

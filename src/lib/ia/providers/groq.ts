@@ -1,4 +1,5 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { PROVIDER_TIMEOUT_MS } from "./limits";
 import Groq from "groq-sdk";
 
 export class GroqProvider implements AiProvider {
@@ -11,11 +12,13 @@ export class GroqProvider implements AiProvider {
     constructor(apiKey: string, model: string = "qwen/qwen3.8-27b") {
         this.client = new Groq({
             apiKey: apiKey,
+            maxRetries: 0,
+            timeout: PROVIDER_TIMEOUT_MS,
         });
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
         try {
             const chatCompletion = await this.client.chat.completions.create({
                 messages: [
@@ -25,7 +28,7 @@ export class GroqProvider implements AiProvider {
                 temperature: 0,
                 max_tokens: 1024,
                 stream: false
-            });
+            }, { signal: opts.signal });
 
             return chatCompletion.choices[0]?.message?.content || "";
         } catch (error) {
