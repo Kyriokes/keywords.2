@@ -29,6 +29,11 @@ export interface SourceStats {
     passed: number;
     rejected: number;
     error: string | null;
+    /**
+     * Solo en el board de un ATS: las ofertas abiertas de la cuenta (su externalId) que el board no publicó en esta
+     * búsqueda, con la lista completa. Si en la búsqueda siguiente siguen faltando, se dan por cerradas.
+     */
+    missing?: string[];
 }
 
 export function emptySourceStats(): SourceStats {

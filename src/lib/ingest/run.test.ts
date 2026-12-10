@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
     cV: { findFirst: vi.fn() },
     jobApplication: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     ingestedOffer: { findMany: vi.fn() },
+    searchRun: { findFirst: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
     jobSearchSettings: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
 }));
@@ -78,6 +79,7 @@ beforeEach(() => {
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.jobApplication.findMany.mockResolvedValue([]);
     db.ingestedOffer.findMany.mockResolvedValue([]);
+    db.searchRun.findFirst.mockResolvedValue(null);
     db.cVKeyword.findMany.mockResolvedValue(["react", "node", "typescript"].map((keywordId) => ({ keywordId })));
     create.mockImplementation(async (_profileId: string, input: { externalId: string }) => ({ ok: true, data: { application: { id: `app-${input.externalId}` } } }));
     preferences.loadPreferenceRules.mockResolvedValue(NO_PREFERENCES);
@@ -646,26 +648,145 @@ describe("runJobSearch", () => {
         expect(result.offers[1]).toMatchObject({ decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Remotive (remoto)" });
     });
 
-    it("descarta como cerradas las ofertas de un ATS que respondió y ya no las publica", async () => {
-        fetchAggregator.mockResolvedValue([]);
-        fetchAtsBoard.mockResolvedValue([job("acme:1", { source: "greenhouse", url: "https://boards.greenhouse.io/acme/jobs/1" })]);
-        db.jobApplication.findMany
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([
-                { id: "app-open", externalId: "greenhouse:acme:1" },
-                { id: "app-gone", externalId: "greenhouse:acme:999" },
-            ]);
+    describe("ofertas que su ATS dejó de publicar", () => {
+        const ats = { ...settings, atsBoards: ["greenhouse:acme"] };
+        const posting = job("acme:1", { source: "greenhouse", url: "https://boards.greenhouse.io/acme/jobs/1" });
+        const stats = { fetched: 1, fresh: 0, matchedRole: 0, passed: 0, rejected: 0, error: null };
+        /** Lo que anotó del board la búsqueda anterior. */
+        const previousRun = (board: Record<string, unknown>) => db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:acme": { ...stats, ...board } } });
+        /** Las ofertas del board que siguen abiertas en la cuenta. */
+        const openInAccount = (...ids: string[]) =>
+            db.jobApplication.findMany
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce(ids.map((id) => ({ id: `app-${id}`, externalId: `greenhouse:acme:${id}` })));
 
-        const result = await runJobSearch("profile-1", { ...settings, atsBoards: ["greenhouse:acme"] });
+        beforeEach(() => {
+            fetchAggregator.mockResolvedValue([]);
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1"] });
+        });
 
-        expect(skip.skipApplications).toHaveBeenCalledWith(
-            "profile-1",
-            [{ id: "app-gone", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" }],
-            ["READY", "APPROVED"]
-        );
-        expect(result.closed).toBe(1);
-        expect(result.summary).toContain("1 oferta que seguías ya no está publicada y se descartó.");
+        it("la primera vez que una oferta falta no se cierra: queda anotada para la búsqueda siguiente", async () => {
+            openInAccount("1", "999");
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.closed).toBe(0);
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999"]);
+        });
+
+        it("descarta como cerrada la que falta en dos búsquedas seguidas", async () => {
+            openInAccount("1", "999", "1000");
+            // La 999 ya faltaba en la búsqueda anterior; la 1000 falta hoy por primera vez
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(db.searchRun.findFirst).toHaveBeenCalledWith({
+                where: { profileId: "profile-1" },
+                orderBy: { startedAt: "desc" },
+                select: { bySource: true },
+            });
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [{ id: "app-999", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" }],
+                ["READY", "APPROVED"]
+            );
+            expect(result.closed).toBe(1);
+            expect(result.summary).toContain("1 oferta que seguías ya no está publicada y se descartó.");
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999", "greenhouse:acme:1000"]);
+        });
+
+        it("una publicación que sigue en la lista del ATS no se cierra aunque no se haya podido leer", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1", "acme:999"] });
+            openInAccount("1", "999");
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toBeUndefined();
+        });
+
+        it("si la lista del ATS no vino completa, no da por cerrada ninguna oferta", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null });
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            // Ni siquiera busca qué ofertas del board siguen abiertas: con esa lista no se puede comparar
+            expect(db.jobApplication.findMany).toHaveBeenCalledTimes(2);
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.closed).toBe(0);
+            expect(result.bySource["greenhouse:acme"].missing).toBeUndefined();
+        });
+
+        it("si la búsqueda anterior no pudo leer el board, la falta de hoy cuenta como la primera", async () => {
+            openInAccount("1", "999");
+            previousRun({ error: "503 Service Unavailable", missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999"]);
+        });
+
+        it("si el board pasa de tener ofertas a ninguna de una búsqueda a la otra, todavía no cierra nada", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            openInAccount("1", "999");
+            previousRun({ fetched: 3, missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:1", "greenhouse:acme:999"]);
+        });
+
+        it("si el board sigue sin ofertas en la búsqueda siguiente, ahí sí se cierran", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            openInAccount("1", "999");
+            previousRun({ fetched: 0, missing: ["greenhouse:acme:1", "greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [
+                    { id: "app-1", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" },
+                    { id: "app-999", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" },
+                ],
+                ["READY", "APPROVED"]
+            );
+            expect(result.closed).toBe(2);
+        });
+
+        it("no toma por faltante la oferta de otro board que la consulta trajo por tener un nombre parecido", async () => {
+            // En la base, el "_" del nombre del board vale por cualquier carácter: "my_co" también trae las de "myxco"
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: ["my_co:1"] });
+            db.jobApplication.findMany
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([
+                    { id: "app-1", externalId: "greenhouse:my_co:1" },
+                    { id: "app-other", externalId: "greenhouse:myxco:5" },
+                ]);
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:my_co": { ...stats, missing: ["greenhouse:myxco:5"] } } });
+
+            const result = await runJobSearch("profile-1", { ...settings, atsBoards: ["greenhouse:my_co"] });
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:my_co"].missing).toBeUndefined();
+        });
+
+        it("lo que anotó la búsqueda anterior se lee con cuidado: si no tiene la forma esperada, no cierra nada", async () => {
+            openInAccount("1", "999");
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:acme": { missing: "greenhouse:acme:999" } } });
+
+            await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
     });
 
     it("si el ATS falló, no da por cerrada ninguna oferta", async () => {
@@ -685,7 +806,7 @@ describe("runJobSearch", () => {
             peak = Math.max(peak, ++running);
             await new Promise((resolve) => setTimeout(resolve, 2));
             running--;
-            return [job(`${board}:1`, { source: "greenhouse", company: board, url: `https://boards.greenhouse.io/${board}/jobs/1` })];
+            return { jobs: [job(`${board}:1`, { source: "greenhouse", company: board, url: `https://boards.greenhouse.io/${board}/jobs/1` })], openIds: [`${board}:1`] };
         });
         const atsBoards = Array.from({ length: 12 }, (_, index) => `greenhouse:empresa${index}`);
 

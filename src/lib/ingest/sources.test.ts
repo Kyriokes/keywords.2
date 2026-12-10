@@ -479,9 +479,9 @@ describe("tamaño de las respuestas", () => {
         const board = { jobs: [{ id: 7, title: "Full Stack Developer", absolute_url: "https://boards.greenhouse.io/acme/jobs/7", content: "<p>React y Node</p>" }] };
         vi.stubGlobal("fetch", vi.fn(async () => Response.json(board)));
 
-        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toEqual([
-            expect.objectContaining({ externalId: "acme:7", description: "React y Node" }),
-        ]);
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({
+            jobs: [expect.objectContaining({ externalId: "acme:7", description: "React y Node" })],
+        });
     });
 });
 
@@ -524,10 +524,108 @@ describe("pedidos a la vez", () => {
             })
         );
 
-        const jobs = await fetchAtsBoard("smartrecruiters", "endava");
+        const { jobs } = await fetchAtsBoard("smartrecruiters", "endava");
 
         expect(jobs.map((job) => job.externalId)).toEqual(Array.from({ length: 40 }, (_, index) => `endava:${index}`).filter((id) => id !== "endava:3"));
         expect(peak).toBeGreaterThan(1);
         expect(peak).toBeLessThanOrEqual(5);
+    });
+});
+
+describe("lo que publica hoy un board", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const respond = (body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+    const greenhouseJob = (id: number, content: string | null) => ({
+        id, title: "Full Stack Developer", absolute_url: `https://boards.greenhouse.io/acme/jobs/${id}`, content,
+    });
+
+    it("una respuesta sin la forma esperada es un error del board, no una lista vacía", async () => {
+        for (const body of [{}, { error: "rate limited" }, { jobs: "no" }, null]) {
+            respond(body);
+            await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow("Respuesta inesperada de Greenhouse");
+            await expect(fetchAtsBoard("ashby", "acme")).rejects.toThrow("Respuesta inesperada de Ashby");
+            await expect(fetchAtsBoard("workable", "acme")).rejects.toThrow("Respuesta inesperada de Workable");
+            await expect(fetchAtsBoard("lever", "acme")).rejects.toThrow("Respuesta inesperada de Lever");
+            await expect(fetchAtsBoard("smartrecruiters", "acme")).rejects.toThrow("Respuesta inesperada de SmartRecruiters");
+        }
+    });
+
+    it("una lista vacía con la forma esperada es un board sin ofertas", async () => {
+        respond({ jobs: [], meta: { total: 0 } });
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toEqual({ jobs: [], openIds: [] });
+
+        respond([]);
+        await expect(fetchAtsBoard("lever", "acme")).resolves.toEqual({ jobs: [], openIds: [] });
+    });
+
+    it("informa todo lo que el ATS publica, también lo que no se pudo leer", async () => {
+        // La 8 no trae descripción: no sirve como oferta, pero sigue publicada
+        respond({ jobs: [greenhouseJob(7, "<p>React y Node</p>"), greenhouseJob(8, null)], meta: { total: 2 } });
+
+        const listing = await fetchAtsBoard("greenhouse", "acme");
+
+        expect(listing.jobs.map((job) => job.externalId)).toEqual(["acme:7"]);
+        expect(listing.openIds).toEqual(["acme:7", "acme:8"]);
+    });
+
+    it("cada ATS identifica sus publicaciones con su propio campo", async () => {
+        respond([{ id: "ab", text: "PM" }]);
+        expect((await fetchAtsBoard("lever", "beta")).openIds).toEqual(["beta:ab"]);
+
+        respond({ jobs: [{ id: "x1", title: "Eng" }] });
+        expect((await fetchAtsBoard("ashby", "c")).openIds).toEqual(["c:x1"]);
+
+        respond({ name: "Acme", jobs: [{ shortcode: "A1B2", title: "Eng" }] });
+        expect((await fetchAtsBoard("workable", "acme")).openIds).toEqual(["acme:A1B2"]);
+    });
+
+    it("si el ATS avisa que hay más publicaciones que las que mandó, la lista no vale como completa", async () => {
+        respond({ jobs: [greenhouseJob(7, "<p>React</p>")], meta: { total: 2 } });
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ jobs: [{ externalId: "acme:7" }], openIds: null });
+    });
+
+    it("una publicación sin id deja la lista como incompleta", async () => {
+        respond({ jobs: [greenhouseJob(7, "<p>React</p>"), { title: "Sin id" }] });
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ openIds: null });
+    });
+
+    describe("SmartRecruiters", () => {
+        const posting = (id: string) => ({
+            id,
+            name: "Full Stack Developer",
+            postingUrl: `https://jobs.smartrecruiters.com/Endava/${id}`,
+            jobAd: { sections: { jobDescription: { text: "<p>React</p>" } } },
+        });
+        const stub = (list: unknown, failing: string[] = []) =>
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async (url: string) => {
+                    if (url.includes("/postings?")) return Response.json(list);
+                    const id = url.split("/").pop()!;
+                    return failing.includes(id) ? new Response("no", { status: 429 }) : Response.json(posting(id));
+                })
+            );
+        const content = (count: number) => Array.from({ length: count }, (_, index) => ({ id: String(index) }));
+
+        it("lo publicado es lo que dice la lista, aunque falle un detalle o haya más de 40", async () => {
+            stub({ content: content(60), totalFound: 60 }, ["3", "5"]);
+
+            const listing = await fetchAtsBoard("smartrecruiters", "endava");
+
+            expect(listing.jobs).toHaveLength(38);
+            expect(listing.openIds).toEqual(Array.from({ length: 60 }, (_, index) => `endava:${index}`));
+        });
+
+        it("si hay más publicaciones que las que entran en un pedido, la lista no vale como completa", async () => {
+            stub({ content: content(100), totalFound: 250 });
+            expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
+
+            // Sin el total, una página llena tampoco alcanza para saberlo
+            stub({ content: content(100) });
+            expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
+        });
     });
 });

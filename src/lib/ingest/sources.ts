@@ -492,6 +492,8 @@ export function parseAtsBoard(value: string): { source: AtsSource; board: string
 const USER_AGENT = "KeyWords job tracker (+https://kwtools.vercel.app)";
 // Las páginas públicas de Computrabajo responden a un navegador, no a un cliente genérico
 const BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+/** Publicaciones que se piden en la lista de SmartRecruiters (un solo pedido, sin paginar). */
+const SMARTRECRUITERS_LIST_LIMIT = 100;
 /** Detalles que se piden por empresa en SmartRecruiters (un pedido por publicación). */
 const SMARTRECRUITERS_MAX_DETAILS = 40;
 /** Detalles de SmartRecruiters que se piden a la vez. */
@@ -636,22 +638,83 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[])
     }
 }
 
-/** Ofertas abiertas de una empresa en su ATS. */
-export async function fetchAtsBoard(source: AtsSource, board: string): Promise<IngestedJob[]> {
+/** Lo que publica hoy una empresa en su ATS. */
+export interface AtsListing {
+    /** Las publicaciones que se pudieron leer enteras. */
+    jobs: IngestedJob[];
+    /**
+     * Ids ("empresa:id", como el externalId de las ofertas) de todo lo que el ATS dice que está publicado, se haya
+     * podido leer o no. null si la lista no vino completa: con eso no se puede decir que una oferta ya no está.
+     */
+    openIds: string[] | null;
+}
+
+/** Dónde viene la lista de publicaciones en la respuesta de cada ATS (null: la respuesta es la lista) y cuál es su id. */
+const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
+    greenhouse: { list: "jobs", id: "id" },
+    lever: { list: null, id: "id" },
+    ashby: { list: "jobs", id: "id" },
+    workable: { list: "jobs", id: "shortcode" },
+    smartrecruiters: { list: "content", id: "id" },
+};
+
+/**
+ * La lista de publicaciones dentro de la respuesta de un ATS. Si no está donde tiene que estar, el pedido falló:
+ * leerla como una lista vacía hacía pasar por cerradas todas las ofertas de esa empresa.
+ */
+function atsPostings(source: AtsSource, data: unknown): unknown[] {
+    const { list } = ATS_LIST[source];
+    const postings = list === null ? data : isObject(data) ? data[list] : undefined;
+    if (!Array.isArray(postings)) throw new Error(`Respuesta inesperada de ${SOURCE_LABELS[source]}`);
+    return postings;
+}
+
+/**
+ * Los ids de todo lo publicado, tomados de la lista y no de las ofertas que se armaron con ella: una publicación sin
+ * descripción no sirve como oferta, pero sigue abierta. null si el ATS avisa que hay más (`total`) o si alguna no trae id.
+ */
+function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?: unknown): string[] | null {
+    if (typeof total === "number" && total > postings.length) return null;
+    const ids: string[] = [];
+    for (const posting of postings) {
+        const id = isObject(posting) ? posting[ATS_LIST[source].id] : undefined;
+        if (typeof id !== "number" && !(typeof id === "string" && id)) return null;
+        ids.push(`${board}:${id}`);
+    }
+    return ids;
+}
+
+/** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. */
+export async function fetchAtsBoard(source: AtsSource, board: string): Promise<AtsListing> {
     const name = encodeURIComponent(board);
+    const get = async (url: string) => {
+        const data = await getJson(url);
+        return { data, postings: atsPostings(source, data) };
+    };
     switch (source) {
-        case "greenhouse":
-            return parseGreenhouse(await getJson(`https://boards-api.greenhouse.io/v1/boards/${name}/jobs?content=true`), board);
-        case "lever":
-            return parseLever(await getJson(`https://api.lever.co/v0/postings/${name}?mode=json`), board);
-        case "ashby":
-            return parseAshby(await getJson(`https://api.ashbyhq.com/posting-api/job-board/${name}`), board);
-        case "workable":
-            return parseWorkable(await getJson(`https://apply.workable.com/api/v1/widget/accounts/${name}?details=true`), board);
+        case "greenhouse": {
+            const { data, postings } = await get(`https://boards-api.greenhouse.io/v1/boards/${name}/jobs?content=true`);
+            const total = isObject(data) && isObject(data.meta) ? data.meta.total : undefined;
+            return { jobs: parseGreenhouse(data, board), openIds: openIdsOf(source, board, postings, total) };
+        }
+        case "lever": {
+            const { data, postings } = await get(`https://api.lever.co/v0/postings/${name}?mode=json`);
+            return { jobs: parseLever(data, board), openIds: openIdsOf(source, board, postings) };
+        }
+        case "ashby": {
+            const { data, postings } = await get(`https://api.ashbyhq.com/posting-api/job-board/${name}`);
+            return { jobs: parseAshby(data, board), openIds: openIdsOf(source, board, postings) };
+        }
+        case "workable": {
+            const { data, postings } = await get(`https://apply.workable.com/api/v1/widget/accounts/${name}?details=true`);
+            return { jobs: parseWorkable(data, board), openIds: openIdsOf(source, board, postings) };
+        }
         case "smartrecruiters": {
             // La lista no trae la descripción: se piden los detalles de las publicadas en Argentina
-            const list = await getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings?country=ar&limit=100`);
-            const ids = (isObject(list) && Array.isArray(list.content) ? list.content : [])
+            const { data: list, postings } = await get(
+                `https://api.smartrecruiters.com/v1/companies/${name}/postings?country=ar&limit=${SMARTRECRUITERS_LIST_LIMIT}`
+            );
+            const ids = postings
                 .filter(isObject)
                 .map((posting) => str(posting.id))
                 .filter((id): id is string => !!id)
@@ -660,7 +723,18 @@ export async function fetchAtsBoard(source: AtsSource, board: string): Promise<I
             const details = await mapLimit(ids, SMARTRECRUITERS_CONCURRENCY, (id) =>
                 getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
             );
-            return details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []);
+            // Lo publicado es lo que dice la lista: un detalle que falló o que quedó fuera de los 40 sigue abierto.
+            // Sin el total, una página llena no alcanza para saber si hay más.
+            const total =
+                isObject(list) && typeof list.totalFound === "number"
+                    ? list.totalFound
+                    : postings.length >= SMARTRECRUITERS_LIST_LIMIT
+                      ? Infinity
+                      : undefined;
+            return {
+                jobs: details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []),
+                openIds: openIdsOf(source, board, postings, total),
+            };
         }
     }
 }

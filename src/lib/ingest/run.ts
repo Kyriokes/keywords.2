@@ -32,6 +32,7 @@ import {
     mapLimit,
     parseAtsBoard,
     type AggregatorSource,
+    type AtsListing,
     type AtsSource,
     type IngestedJob,
 } from "./sources";
@@ -51,8 +52,9 @@ import { buildNotes } from "./summary";
 /**
  * Pedidos compartidos entre los usuarios de una misma búsqueda: cada portal se consulta una
  * sola vez aunque lo usen muchos, para no castigar sus APIs ni el tiempo de la función.
+ * Los portales no dicen qué tienen publicado en total: su `openIds` va siempre en null.
  */
-export type FetchCache = Map<string, Promise<IngestedJob[]>>;
+export type FetchCache = Map<string, Promise<AtsListing>>;
 
 export interface SearchSettingsInput {
     sources: string[];
@@ -149,7 +151,7 @@ function toRules(settings: SearchSettingsInput, preferences: PreferenceRules): E
     };
 }
 
-function cached(cache: FetchCache, key: string, load: () => Promise<IngestedJob[]>): Promise<IngestedJob[]> {
+function cached(cache: FetchCache, key: string, load: () => Promise<AtsListing>): Promise<AtsListing> {
     let pending = cache.get(key);
     if (!pending) {
         pending = load();
@@ -243,9 +245,10 @@ export async function runJobSearch(
             label: source,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
-                cached(cache, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, () =>
-                    fetchAggregator(source, terms)
-                ),
+                cached(cache, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
+                    jobs: await fetchAggregator(source, terms),
+                    openIds: null,
+                })),
         })),
         ...boards.map(({ source, board }) => ({
             label: `${source}:${board}`,
@@ -255,10 +258,14 @@ export async function runJobSearch(
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
     const sourceStats = (label: string) => (result.bySource[label] ??= emptySourceStats());
+    // Lo que cada board de ATS publica hoy, cuando su lista vino completa: contra eso se cierran las que ya no están
+    const published = new Map<string, string[]>();
     const loadRequest = async (request: (typeof requests)[number]) => {
         const stats = sourceStats(request.label);
         try {
-            return await request.load();
+            const { jobs, openIds } = await request.load();
+            if (openIds) published.set(request.label, openIds);
+            return jobs;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             stats.error = message;
@@ -618,7 +625,7 @@ export async function runJobSearch(
 
     // 4. Las ofertas que seguíamos en un ATS y ya no aparecen en él están cerradas
     opts.signal?.throwIfAborted();
-    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, unique);
+    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, published, unique);
 
     // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
     const failedRequests = result.errors.map((error) => error.split(":")[0]);
@@ -640,28 +647,76 @@ export async function runJobSearch(
     );
 }
 
+/** Lo que la búsqueda anterior anotó de cada board, leído con cuidado: viene de una columna JSON. */
+async function previousBoardStats(profileId: string): Promise<Map<string, { fetched: number; missing: Set<string> }>> {
+    const previous = await prisma.searchRun.findFirst({
+        where: { profileId },
+        orderBy: { startedAt: "desc" },
+        select: { bySource: true },
+    });
+    const boards = new Map<string, { fetched: number; missing: Set<string> }>();
+    const bySource = previous?.bySource;
+    if (!bySource || typeof bySource !== "object" || Array.isArray(bySource)) return boards;
+    for (const [label, stats] of Object.entries(bySource)) {
+        // Si esa vez el board falló, lo que haya anotado no dice nada sobre qué estaba publicado
+        if (!stats || typeof stats !== "object" || Array.isArray(stats) || stats.error) continue;
+        const missing = Array.isArray(stats.missing) ? stats.missing.filter((id): id is string => typeof id === "string") : [];
+        boards.set(label, { fetched: typeof stats.fetched === "number" ? stats.fetched : 0, missing: new Set(missing) });
+    }
+    return boards;
+}
+
 /**
- * Descarta (CLOSED) las ofertas READY/APPROVED que vinieron de un ATS que respondió bien en esta búsqueda y ya
- * no las publica. Si el board falló, no se toca nada: no se sabe si la oferta sigue.
+ * Descarta (CLOSED) las ofertas READY/APPROVED que su ATS dejó de publicar. Cerrar de más le saca al usuario
+ * ofertas que ya aprobó y siguen abiertas, así que solo se cierra con evidencia firme:
+ * - el board respondió bien y mandó la lista completa de lo que publica (no alcanza con lo que se llegó a leer);
+ * - la oferta falta en dos búsquedas seguidas: la primera vez solo queda anotada en las estadísticas del board;
+ * - si el board pasó de tener ofertas a ninguna de una búsqueda a la otra, todavía no se cierra nada: es más
+ *   probable una respuesta rota que una empresa que cerró todo de golpe.
  */
 async function closeMissingBoardOffers(
     profileId: string,
     boards: { source: AtsSource; board: string }[],
     bySource: Record<string, SourceStats>,
+    published: Map<string, string[]>,
     fetched: Map<string, IngestedJob>
 ): Promise<number> {
-    const healthy = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error);
-    if (healthy.length === 0) return 0;
+    const complete = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error && published.has(`${source}:${board}`));
+    if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({
         where: {
             profileId,
             status: { in: [...OPEN_STATUSES] },
-            OR: healthy.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
+            OR: complete.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
         },
         select: { id: true, externalId: true },
     });
-    const stale = open.filter((app) => app.externalId && !fetched.has(app.externalId));
+
+    // Lo que hoy falta en cada board queda anotado: es lo que la búsqueda siguiente compara
+    const missing = new Map<string, { id: string; externalId: string }[]>();
+    for (const { source, board } of complete) {
+        const label = `${source}:${board}`;
+        const listed = new Set(published.get(label)!.map((id) => `${source}:${id}`));
+        const gone = open.flatMap((app) =>
+            app.externalId?.startsWith(`${label}:`) && !listed.has(app.externalId) && !fetched.has(app.externalId)
+                ? [{ id: app.id, externalId: app.externalId }]
+                : []
+        );
+        if (gone.length === 0) continue;
+        missing.set(label, gone);
+        bySource[label].missing = gone.map((app) => app.externalId);
+    }
+    if (missing.size === 0) return 0;
+
+    const previous = await previousBoardStats(profileId);
+    const stale: { id: string; externalId: string }[] = [];
+    for (const [label, gone] of missing) {
+        const before = previous.get(label);
+        if (!before) continue;
+        if (published.get(label)!.length === 0 && before.fetched > 0) continue;
+        stale.push(...gone.filter((app) => before.missing.has(app.externalId)));
+    }
     if (stale.length === 0) return 0;
 
     const { skipped } = await skipApplications(
@@ -669,7 +724,7 @@ async function closeMissingBoardOffers(
         stale.map((app) => ({
             id: app.id,
             reason: "CLOSED" as const,
-            detail: `Ya no está publicada en ${sourceLabel(app.externalId!.split(":")[0])}`,
+            detail: `Ya no está publicada en ${sourceLabel(app.externalId.split(":")[0])}`,
         })),
         OPEN_STATUSES
     );
