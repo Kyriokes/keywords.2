@@ -3,4 +3,5 @@
 -- Las plantillas que ya estaban quedan como USER: es el valor que las protege.
 
 -- AlterTable
-ALTER TABLE "AnswerTemplate" ADD COLUMN "origin" TEXT NOT NULL DEFAULT 'USER';
+-- IF NOT EXISTS: si la base ya recibió la columna con `prisma db push`, la migración no falla.
+ALTER TABLE "AnswerTemplate" ADD COLUMN IF NOT EXISTS "origin" TEXT NOT NULL DEFAULT 'USER';

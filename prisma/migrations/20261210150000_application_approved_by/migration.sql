@@ -3,4 +3,5 @@
 -- solo declara el agente. Columna opcional: las filas que ya estaban quedan en NULL (origen desconocido).
 
 -- AlterTable
-ALTER TABLE "JobApplication" ADD COLUMN "approvedBy" TEXT;
+-- IF NOT EXISTS: si la base ya recibió la columna con `prisma db push`, la migración no falla.
+ALTER TABLE "JobApplication" ADD COLUMN IF NOT EXISTS "approvedBy" TEXT;
