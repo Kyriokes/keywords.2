@@ -20,6 +20,7 @@ vi.mock("@/lib/positions/dictionary", () => ({ classifyJobTitle: vi.fn(async () 
 
 import { processJobApplication } from "./controller";
 
+const CONSUMED_AT = new Date("2026-03-09T15:00:00.000Z");
 const VALID = JSON.stringify({ palabrasClave: [{ nombre: "React", cantidad: 2 }], puesto: "Frontend" });
 
 beforeEach(() => {
@@ -28,7 +29,7 @@ beforeEach(() => {
     auth.mockResolvedValue({ user: { id: "user-1" } });
     db.profile.findUnique.mockResolvedValue({ id: "profile-1" });
     factory.isProviderConfigured.mockReturnValue(true);
-    quota.checkAndConsumeQuota.mockResolvedValue({ allowed: true, consumed: true });
+    quota.checkAndConsumeQuota.mockResolvedValue({ allowed: true, consumed: true, consumedAt: CONSUMED_AT });
     quota.refundQuota.mockResolvedValue(undefined);
     rateLimit.isRateLimitedShared.mockResolvedValue(false);
 });
@@ -43,13 +44,22 @@ describe("processJobApplication", () => {
         expect(quota.refundQuota).not.toHaveBeenCalled();
     });
 
-    it("si ningún proveedor respondió, devuelve el análisis descontado", async () => {
+    it("si ningún proveedor respondió, devuelve el análisis descontado al contador del día en que se cobró", async () => {
         postToMcp.mockRejectedValue(new Error("All AI providers failed."));
 
         const result = await processJobApplication("Oferta", "React y Node");
 
         expect(result).toEqual({ ok: false, code: "AI_SERVICE_UNAVAILABLE" });
-        expect(quota.refundQuota).toHaveBeenCalledWith("user-1");
+        expect(quota.refundQuota).toHaveBeenCalledWith("user-1", CONSUMED_AT);
+    });
+
+    it("a quien no se le cobró (un administrador) no se le devuelve nada", async () => {
+        quota.checkAndConsumeQuota.mockResolvedValue({ allowed: true, consumed: false });
+        postToMcp.mockRejectedValue(new Error("All AI providers failed."));
+
+        await processJobApplication("Oferta", "React y Node");
+
+        expect(quota.refundQuota).not.toHaveBeenCalled();
     });
 
     it("si la IA respondió algo que no es JSON, el análisis se cobra igual", async () => {

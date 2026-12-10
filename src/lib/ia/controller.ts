@@ -92,7 +92,7 @@ export async function processJobApplication(
 
         // Ningún proveedor llegó a responder: se le devuelve el análisis descontado
         if (quotaResult.consumed) {
-            await refundQuota(userId).catch((e) => console.error("Error refunding quota:", e));
+            await refundQuota(userId, quotaResult.consumedAt).catch((e) => console.error("Error refunding quota:", e));
         }
         return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
     }
