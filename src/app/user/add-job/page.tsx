@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { processJobApplication } from "@/lib/ia/controller";
+import { analysisFields } from "@/lib/applications/pendingAnalysis";
 import { getMyQuotaStatus } from "@/actions/quota-actions";
 import { toast } from "sonner";
 import { Check, Loader2, Minus } from "lucide-react";
@@ -138,20 +139,16 @@ export default function AddJobPage() {
                 return;
             }
 
-            const aiResponse = result.data;
-            const rawJobTitle = aiResponse.puesto || "Oferta Laboral";
-            const provider = aiResponse.provider || "unknown";
-            
+            // Lo mismo que toma el reintento con otra IA (pendingAfterRetry)
+            const { unverifiedWords, provider, ...fromAnalysis } = analysisFields(result.data);
+
             logGeneration(provider);
 
             setPendingApplication({
                 data: {
-                    jobTitle: rawJobTitle,
+                    ...fromAnalysis,
                     jobDescription: rawText,
-                    detectedWords: aiResponse.palabrasClave.map(k => k.nombre),
                     positionId: undefined,
-                    role: aiResponse.rol,
-                    seniority: aiResponse.seniority,
                     link: link.trim(),
                     company: company.trim() || undefined,
                     // Sin link propio del formulario, Claude usa el de la publicación.
@@ -159,7 +156,7 @@ export default function AddJobPage() {
                     applyUrl: intent === "CLAUDE" ? applyUrl.trim() || undefined : undefined
                 },
                 status: INTENTS[intent].status,
-                unverifiedWords: aiResponse.palabrasClave.filter(k => k.verificada === false).map(k => k.nombre),
+                unverifiedWords,
                 providerUsed: provider,
                 excludedProviders: []
             });

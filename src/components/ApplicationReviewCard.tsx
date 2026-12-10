@@ -12,6 +12,7 @@ import { Badge } from '@/components/ui/badge';
 import { Loader2, X, Check, RefreshCw, AlertTriangle } from 'lucide-react';
 import { toast } from 'sonner';
 import { SENIORITY_LABELS, isSeniority } from '@/lib/positions/rules';
+import { pendingAfterRetry } from '@/lib/applications/pendingAnalysis';
 
 export function ApplicationReviewCard() {
     const { pendingApplication, setPendingApplication } = useApplicationStore();
@@ -116,17 +117,13 @@ function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
         } catch(e) { console.error("Feedback error", e); }
 
         try {
-            // Exclude current provider + any previously excluded
-            const newExcluded = [...excludedProviders, providerUsed];
-
+            // El mismo pedido que la primera vez (título genérico y el texto de la oferta), sin las IA ya descartadas
             const result = await processJobApplication(
-                "Oferta Laboral", // Assuming generic title if not stored, but we should use data.jobTitle if it's the raw title?
-                // Wait, data.jobTitle in PendingApplication might be the *detected* position if we overwrote it.
-                // data.jobDescription is the raw text.
+                "Oferta Laboral",
                 data.jobDescription ?? "",
                 {
-                    excludeProviders: newExcluded,
-                    autoSelect: true // We assume autoSelect logic was desired or we re-use detection
+                    excludeProviders: [...excludedProviders, providerUsed],
+                    autoSelect: true
                 }
             );
 
@@ -146,25 +143,10 @@ function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
                 return;
             }
 
-            // Re-map result
-            // Note: We keep the original 'data' (link, raw text) but update the AI parts
-            const newProvider = result.data.provider || "unknown";
-            logGeneration(newProvider);
-
-            setPendingApplication({
-                data: {
-                   ...data,
-                   detectedWords: result.data.palabrasClave.map(k => k.nombre),
-                   // If position was auto-selected, update it?
-                   // Ideally we should preserve the logic from the page, but here we are disconnected.
-                   // We will assume the position stays same unless user changes it manually later,
-                   // OR we update it if it was "otros".
-                   // For simplicity, let's update detected words mainly.
-                },
-                unverifiedWords: result.data.palabrasClave.filter(k => k.verificada === false).map(k => k.nombre),
-                providerUsed: newProvider,
-                excludedProviders: newExcluded
-            });
+            // Lo que dijo la IA anterior se reemplaza entero: puesto, rol, nivel y keywords salen del resultado nuevo
+            const next = pendingAfterRetry(pending, result.data);
+            logGeneration(next.providerUsed);
+            setPendingApplication(next);
             setNotice({ tone: 'info', text: 'Reintentado. Nuevo resultado generado.' });
         } catch (e) {
             console.error(e);
