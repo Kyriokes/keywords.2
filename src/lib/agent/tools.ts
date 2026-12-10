@@ -308,10 +308,14 @@ const saveAnswerTemplate = defineTool({
     },
 });
 
+/** Lo que add_offer le recuerda al agente en cada respuesta: cargar una oferta no la aprueba. */
+const ADD_OFFER_NEXT =
+    "Quedó en la cola (READY), sin aprobar. Para postular, el usuario tiene que decir en el chat que la aprueba; recién ahí llamá a review_offers.";
+
 const addOffer = defineTool({
     name: "add_offer",
     description:
-        "Carga una oferta en KeyWords. Por defecto queda en la cola (READY) para que el usuario la apruebe. link es la publicación; applyUrl el formulario externo si es otro. Quién la envía lo decide KeyWords por el dominio (el applyMode viene en la respuesta): si la publicación o el formulario están en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED y la envía el usuario. Llamala solo cuando el usuario pide cargar esa oferta; status APPROVED requiere que el usuario confirme en el chat que quiere postularse, si no dejala en READY. Si devuelve warning, con esa oferta se pasa el tope de postulaciones a la empresa que fijó el usuario: avisale antes de seguir.",
+        "Carga una oferta en KeyWords. Siempre queda en la cola (READY), sin aprobar: cargarla no es aprobarla. Si el usuario quiere postularse, tiene que decirlo en el chat y ahí la aprobás con review_offers. link es la publicación; applyUrl el formulario externo si es otro. Quién la envía lo decide KeyWords por el dominio (el applyMode viene en la respuesta): si la publicación o el formulario están en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED y la envía el usuario. Llamala solo cuando el usuario pide cargar esa oferta. Si devuelve warning, con esa oferta se pasa el tope de postulaciones a la empresa que fijó el usuario: avisale antes de seguir.",
     input: z.object({
         jobTitle: z.string().trim().min(1).max(LIMITS.title),
         jobDescription: z.string().max(LIMITS.jobDescription),
@@ -319,12 +323,14 @@ const addOffer = defineTool({
         applyUrl: z.string().max(LIMITS.link).optional(),
         company: z.string().max(LIMITS.company).optional(),
         source: z.string().max(LIMITS.source).optional(),
-        status: z.enum(["READY", "APPROVED", "SAVED"]).default("READY"),
         notes: z.string().max(LIMITS.notes).optional(),
     }),
     run: async (ctx: AgentContext, input) => {
         const result = await createApplicationForProfile(ctx.profileId, {
             ...input,
+            // Desde el agente una oferta entra a la cola y nada más: aprobarla es un paso aparte (review_offers),
+            // después de que el usuario diga que sí. Si entrara aprobada, pasaría directo a la tanda que se completa sola.
+            status: "READY",
             // Quién envía el formulario no sale de lo que diga el agente: entra como formulario externo y
             // createApplicationForProfile la deja manual si el dominio de la publicación o del formulario lo pide
             applyMode: "EXTERNAL_FORM",
@@ -334,12 +340,13 @@ const addOffer = defineTool({
         if (!result.ok) throw new ToolError(result.message);
         const { application } = result.data;
         // El tope por empresa lo aplica la búsqueda. Acá la oferta la pidió el usuario: se carga igual y se avisa
-        const [warning] = application.status === "SAVED" ? [] : await companyCapWarnings(ctx.profileId, [application.id]);
+        const [warning] = await companyCapWarnings(ctx.profileId, [application.id]);
         return {
             id: application.id,
             status: application.status,
             applyMode: application.applyMode,
             jobTitle: application.jobTitle,
+            next: ADD_OFFER_NEXT,
             ...(warning ? { warning } : {}),
         };
     },

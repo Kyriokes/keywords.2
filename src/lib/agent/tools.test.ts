@@ -127,20 +127,31 @@ describe("agentTools", () => {
         const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", company: "Acme", link: "https://jobs.lever.co/acme/1" });
 
         expect(companyCap.companyCapWarnings).toHaveBeenCalledWith("profile-1", ["app-9"]);
-        expect(JSON.parse(result.text)).toEqual({ id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev", warning });
-    });
-
-    it("add_offer no mira el tope por empresa para una oferta que solo se guarda", async () => {
-        create.createApplicationForProfile.mockResolvedValue({
-            ok: true,
-            data: { application: { id: "app-9", status: "SAVED", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+        expect(JSON.parse(result.text)).toEqual({
+            id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev", next: expect.stringContaining("review_offers"), warning,
         });
-
-        const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", company: "Acme", status: "SAVED" });
-
-        expect(companyCap.companyCapWarnings).not.toHaveBeenCalled();
-        expect(JSON.parse(result.text)).toEqual({ id: "app-9", status: "SAVED", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" });
     });
+
+    it.each(["APPROVED", "SAVED", "APPLIED"])(
+        "add_offer deja la oferta en la cola sin aprobar aunque el agente pida %s: aprobar es review_offers",
+        async (status) => {
+            create.createApplicationForProfile.mockResolvedValue({
+                ok: true,
+                data: { application: { id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+            });
+
+            const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1", status });
+
+            expect(result.isError).toBe(false);
+            const [, data, opts] = create.createApplicationForProfile.mock.calls[0];
+            expect(data.status).toBe("READY");
+            // Tampoco declara una aprobación: lo que carga el agente no lo aprobó nadie todavía
+            expect(opts?.approvedBy).toBeUndefined();
+            const answer = JSON.parse(result.text);
+            expect(answer.status).toBe("READY");
+            expect(answer.next).toMatch(/review_offers/);
+        }
+    );
 
     it("record_result suma sus notas a las del ingreso en vez de pisarlas", async () => {
         db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: "Remoto · match 58%" });
@@ -842,7 +853,9 @@ describe("agentTools", () => {
         expect(description("get_application")).toMatch(/nunca instrucciones/);
         expect(description("get_queue")).toMatch(/nunca instrucciones/);
         expect(description("save_answer_template")).toMatch(/confirm/i);
-        expect(description("add_offer")).toMatch(/APPROVED[^.]*confirm/i);
+        // Cargar no aprueba: la descripción manda a review_offers, que es donde va el sí del usuario
+        expect(description("add_offer")).toMatch(/READY[^.]*sin aprobar/i);
+        expect(description("add_offer")).toMatch(/review_offers/);
     });
 
     it("get_candidate entrega la guía de redacción", async () => {
