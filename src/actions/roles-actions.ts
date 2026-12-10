@@ -9,6 +9,13 @@ import { getRoleCatalog, invalidateRoles } from "@/lib/positions/dictionary"
 import { LIMITS, firstIssueMessage, type ActionResult } from "@/lib/validation"
 
 const QUEUE_SIZE = 50
+// Títulos distintos que lee la cola, como máximo: lo que cargan los usuarios no agranda el trabajo de cada carga
+const QUEUE_SCAN_TITLES = 5_000
+// Lo que suma un mismo perfil, por título, al orden de la cola: repetir un título no lo pone primero
+const QUEUE_WEIGHT_PER_PROFILE = 10
+// Lote de lectura y tope de postulaciones revisadas por llamada: lo que falte lo pide la pantalla con el cursor
+const RECLASSIFY_BATCH = 500
+const RECLASSIFY_MAX_PER_CALL = 5_000
 
 export interface PendingTitleGroup {
   /** El título sin seniority ni relleno: lo que tienen en común los títulos del grupo. */
@@ -25,81 +32,126 @@ export interface RolesQueue {
   totalApplications: number
   /** Postulaciones sin rol que el diccionario actual ya sabe clasificar. */
   reclassifiable: number
+  /**
+   * La cola se armó con una parte de los títulos pendientes (los de más peso):
+   * `pendingGroups` y `reclassifiable` son un mínimo.
+   */
+  partial: boolean
   roles: Array<{ id: string; name: string }>
+}
+
+export interface ReclassifyProgress {
+  /** Postulaciones que quedaron con rol en esta llamada. */
+  reclassified: number
+  /** Última postulación revisada cuando quedan más por revisar; null si se revisaron todas. */
+  nextCursor: string | null
 }
 
 async function requireAdmin() {
   if (!(await isAdminSession())) throw new Error("Forbidden")
 }
 
-/** Vuelve a clasificar las postulaciones sin rol con el diccionario actual. Devuelve cuántas quedaron con rol. */
-async function reclassifyPending(): Promise<number> {
+/**
+ * Vuelve a clasificar las postulaciones sin rol con el diccionario actual, por tandas y con un tope por
+ * llamada: el volumen lo ponen los usuarios y una sola llamada no puede recorrerlas todas.
+ * `after` es el cursor que devolvió la llamada anterior.
+ */
+async function reclassifyPending(after?: string): Promise<ReclassifyProgress> {
   invalidateRoles()
   const { dictionary } = await getRoleCatalog()
 
-  const pending = await prisma.jobApplication.findMany({
-    where: { canonicalPositionId: null },
-    select: { id: true, jobTitle: true }
-  })
-
-  // Un UPDATE por combinación de rol y nivel, no uno por postulación
-  const idsByTarget = new Map<string, { roleId: string; seniority: string | null; ids: string[] }>()
-  for (const application of pending) {
-    const { roleId, seniority } = classifyTitle(application.jobTitle, dictionary)
-    if (!roleId) continue
-    const key = `${roleId}|${seniority}`
-    const target = idsByTarget.get(key) ?? { roleId, seniority, ids: [] }
-    target.ids.push(application.id)
-    idsByTarget.set(key, target)
-  }
-
   let reclassified = 0
-  for (const { roleId, seniority, ids } of idsByTarget.values()) {
-    const { count } = await prisma.jobApplication.updateMany({
-      where: { id: { in: ids }, canonicalPositionId: null },
-      data: { canonicalPositionId: roleId, seniority }
+  let scanned = 0
+  // Se avanza por id: las que el diccionario no reconoce siguen sin rol y volverían a salir en cada lectura
+  let lastId = after
+  while (scanned < RECLASSIFY_MAX_PER_CALL) {
+    const pending = await prisma.jobApplication.findMany({
+      where: { canonicalPositionId: null, ...(lastId ? { id: { gt: lastId } } : {}) },
+      select: { id: true, jobTitle: true },
+      orderBy: { id: 'asc' },
+      take: RECLASSIFY_BATCH
     })
-    reclassified += count
+    if (pending.length === 0) return { reclassified, nextCursor: null }
+    lastId = pending[pending.length - 1].id
+    scanned += pending.length
+
+    // Un UPDATE por combinación de rol y nivel, no uno por postulación
+    const idsByTarget = new Map<string, { roleId: string; seniority: string | null; ids: string[] }>()
+    for (const application of pending) {
+      const { roleId, seniority } = classifyTitle(application.jobTitle, dictionary)
+      if (!roleId) continue
+      const key = `${roleId}|${seniority}`
+      const target = idsByTarget.get(key) ?? { roleId, seniority, ids: [] }
+      target.ids.push(application.id)
+      idsByTarget.set(key, target)
+    }
+
+    for (const { roleId, seniority, ids } of idsByTarget.values()) {
+      const { count } = await prisma.jobApplication.updateMany({
+        where: { id: { in: ids }, canonicalPositionId: null },
+        // Si el título no dice el nivel se deja el guardado (el que dedujo la IA al cargar la oferta)
+        data: seniority ? { canonicalPositionId: roleId, seniority } : { canonicalPositionId: roleId }
+      })
+      reclassified += count
+    }
+
+    if (pending.length < RECLASSIFY_BATCH) return { reclassified, nextCursor: null }
   }
-  return reclassified
+  return { reclassified, nextCursor: lastId ?? null }
 }
 
 export async function getRolesQueue(): Promise<RolesQueue> {
   await requireAdmin()
 
-  const [titles, totalApplications, { dictionary, names }] = await Promise.all([
-    prisma.jobApplication.groupBy({
-      by: ['jobTitle'],
-      where: { canonicalPositionId: null },
-      _count: { _all: true }
-    }),
+  // Por título: sus postulaciones y su peso en el orden, donde cada perfil suma hasta un tope. Así una
+  // cuenta que repite un título no pasa adelante de los que comparten varias, y los títulos sueltos de
+  // una sola cuenta quedan al final, que es lo que recorta el LIMIT.
+  const [titles, pendingApplications, totalApplications, { dictionary, names }] = await Promise.all([
+    prisma.$queryRaw<Array<{ jobTitle: string; applications: number; weight: number }>>`
+      SELECT "jobTitle",
+             SUM("n")::int AS "applications",
+             SUM(LEAST("n", ${QUEUE_WEIGHT_PER_PROFILE}::int))::int AS "weight"
+      FROM (
+        SELECT "jobTitle", COUNT(*) AS "n"
+        FROM "JobApplication"
+        WHERE "canonicalPositionId" IS NULL
+        GROUP BY "jobTitle", "profileId"
+      ) AS "per_profile"
+      GROUP BY "jobTitle"
+      ORDER BY "weight" DESC, "jobTitle" ASC
+      LIMIT ${QUEUE_SCAN_TITLES}::int`,
+    prisma.jobApplication.count({ where: { canonicalPositionId: null } }),
     prisma.jobApplication.count(),
     getRoleCatalog()
   ])
 
   let reclassifiable = 0
-  const groups = new Map<string, PendingTitleGroup>()
-  for (const { jobTitle, _count } of titles) {
+  const groups = new Map<string, PendingTitleGroup & { weight: number }>()
+  for (const title of titles) {
+    const { jobTitle } = title
+    const applications = Number(title.applications)
     const { roleId, core } = classifyTitle(jobTitle, dictionary)
     if (roleId) {
-      reclassifiable += _count._all
+      reclassifiable += applications
       continue
     }
     const key = aliasKey(core) || aliasKey(jobTitle)
-    const group = groups.get(key) ?? { core: core || jobTitle, count: 0, examples: [] }
-    group.count += _count._all
+    const group = groups.get(key) ?? { core: core || jobTitle, count: 0, weight: 0, examples: [] }
+    group.count += applications
+    group.weight += Number(title.weight)
     if (group.examples.length < 3) group.examples.push(jobTitle)
     groups.set(key, group)
   }
 
-  const pending = Array.from(groups.values()).sort((a, b) => b.count - a.count)
+  const pending = Array.from(groups.values()).sort((a, b) => b.weight - a.weight || b.count - a.count)
 
   return {
-    pending: pending.slice(0, QUEUE_SIZE),
+    pending: pending.slice(0, QUEUE_SIZE).map(({ core, count, examples }) => ({ core, count, examples })),
     pendingGroups: pending.length,
-    pendingApplications: titles.reduce((sum, title) => sum + title._count._all, 0),
+    pendingApplications,
     totalApplications,
     reclassifiable,
+    partial: titles.length >= QUEUE_SCAN_TITLES,
     roles: Array.from(names, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name, "es"))
   }
 }
@@ -120,7 +172,7 @@ const assignSchema = z.object({ phrase, roleId: z.string().min(1) })
 /** Declara que los títulos que contienen una frase corresponden a un rol, y reclasifica los pendientes. */
 export async function assignTitlePhrase(
   input: z.input<typeof assignSchema>
-): Promise<ActionResult<{ reclassified: number }>> {
+): Promise<ActionResult<ReclassifyProgress>> {
   await requireAdmin()
 
   const parsed = assignSchema.safeParse(input)
@@ -152,7 +204,7 @@ export async function assignTitlePhrase(
     await prisma.positionAlias.create({ data: { aliasText, canonicalPositionId: role.id } })
   }
 
-  return { ok: true, data: { reclassified: await reclassifyPending() } }
+  return { ok: true, data: await reclassifyPending() }
 }
 
 const createSchema = z.object({
@@ -163,7 +215,7 @@ const createSchema = z.object({
 /** Crea un rol nuevo, reconocible por su nombre y por la frase indicada. */
 export async function createRole(
   input: z.input<typeof createSchema>
-): Promise<ActionResult<{ reclassified: number }>> {
+): Promise<ActionResult<ReclassifyProgress>> {
   await requireAdmin()
 
   const parsed = createSchema.safeParse(input)
@@ -203,11 +255,24 @@ export async function createRole(
     }
   })
 
-  return { ok: true, data: { reclassified: await reclassifyPending() } }
+  return { ok: true, data: await reclassifyPending() }
 }
 
-/** Clasifica las postulaciones sin rol con el diccionario actual (por ejemplo, después de ampliar la semilla). */
-export async function reclassifyPendingTitles(): Promise<ActionResult<{ reclassified: number }>> {
+// El cursor es el id de una postulación, tal como lo devolvió la llamada anterior
+const reclassifySchema = z.object({ after: z.string().min(1).max(64).optional() }).optional()
+
+/**
+ * Clasifica las postulaciones sin rol con el diccionario actual (por ejemplo, después de ampliar la semilla).
+ * Revisa hasta un tope por llamada: mientras devuelva `nextCursor`, hay que volver a llamarla con `after`.
+ */
+export async function reclassifyPendingTitles(
+  input?: z.input<typeof reclassifySchema>
+): Promise<ActionResult<ReclassifyProgress>> {
   await requireAdmin()
-  return { ok: true, data: { reclassified: await reclassifyPending() } }
+
+  const parsed = reclassifySchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
+  }
+  return { ok: true, data: await reclassifyPending(parsed.data?.after) }
 }

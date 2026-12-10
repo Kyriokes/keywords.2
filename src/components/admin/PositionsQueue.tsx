@@ -12,14 +12,19 @@ import {
   getRolesQueue,
   reclassifyPendingTitles,
   type PendingTitleGroup,
+  type ReclassifyProgress,
   type RolesQueue,
 } from "@/actions/roles-actions";
+import { finishReclassify } from "@/lib/positions/reclassify";
 import { OTHER_ROLE } from "@/lib/positions/rules";
 import type { ActionResult } from "@/lib/validation";
 
 const NEW_ROLE = "__new__";
 
-type Resolution = Promise<ActionResult<{ reclassified: number }>>;
+type Resolution = Promise<ActionResult<ReclassifyProgress>>;
+
+const classifiedText = (count: number) =>
+  count === 1 ? "1 postulación quedó clasificada" : `${count} postulaciones quedaron clasificadas`;
 
 export function PositionsQueue() {
   const [queue, setQueue] = useState<RolesQueue | null>(null);
@@ -49,10 +54,16 @@ export function PositionsQueue() {
         toast.error(result.message);
         return;
       }
-      const { reclassified } = result.data;
-      toast.success(
-        reclassified === 1 ? "1 postulación quedó clasificada" : `${reclassified} postulaciones quedaron clasificadas`
-      );
+      // El servidor revisa un tope de postulaciones por llamada: se sigue desde el cursor hasta terminar
+      const outcome = await finishReclassify(result.data, (after) => reclassifyPendingTitles({ after }));
+      if (outcome.complete) {
+        toast.success(classifiedText(outcome.reclassified));
+      } else {
+        toast.error(
+          `${classifiedText(outcome.reclassified)}, pero no se llegó a revisar todas` +
+            `${outcome.message ? ` (${outcome.message})` : ""}. Usá "Clasificarlas" para seguir.`
+        );
+      }
       setQueue(await getRolesQueue());
     } catch {
       toast.error("No se pudo guardar el cambio.");
@@ -76,13 +87,9 @@ export function PositionsQueue() {
 
       {queue && (queue.reclassifiable > 0 || queue.pending.length > 0) && (
         <CardContent className="space-y-4">
-          {queue.reclassifiable > 0 && (
+          {(queue.reclassifiable > 0 || queue.partial) && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-4 text-sm">
-              <p>
-                {queue.reclassifiable === 1
-                  ? "Hay 1 postulación sin rol que el diccionario ya sabe clasificar."
-                  : `Hay ${queue.reclassifiable} postulaciones sin rol que el diccionario ya sabe clasificar.`}
-              </p>
+              <p>{reclassifiableText(queue)}</p>
               <Button size="sm" disabled={busy} onClick={() => resolve(reclassifyPendingTitles())}>
                 Clasificarlas
               </Button>
@@ -105,7 +112,8 @@ export function PositionsQueue() {
 
           {queue.pendingGroups > queue.pending.length && (
             <p className="text-sm text-muted-foreground">
-              Se muestran los {queue.pending.length} grupos con más postulaciones, de {queue.pendingGroups}.
+              Se muestran los primeros {queue.pending.length} grupos, de {queue.partial ? "más de " : ""}
+              {queue.pendingGroups}.
             </p>
           )}
         </CardContent>
@@ -122,7 +130,22 @@ function summaryText(queue: RolesQueue): string {
   const summary = `${classified} de ${queue.totalApplications} postulaciones tienen un rol asignado (${share}%).`;
 
   if (queue.pendingGroups === 0) return summary;
-  return `${summary} Abajo están los títulos que el diccionario no reconoce, agrupados por lo que tienen en común.`;
+  // El orden no es el de la cantidad que se ve: lo que repite una misma persona suma hasta un tope
+  return (
+    `${summary} Abajo están los títulos que el diccionario no reconoce, agrupados por lo que tienen en común. ` +
+    "Van primero los más repetidos entre distintas personas."
+  );
+}
+
+function reclassifiableText(queue: RolesQueue): string {
+  const known = "sin rol que el diccionario ya sabe clasificar.";
+  const amount = queue.reclassifiable === 1 ? "1 postulación" : `${queue.reclassifiable} postulaciones`;
+
+  // Con una cola más larga que lo leído, lo contado es un mínimo, y cero no quiere decir que no haya
+  if (!queue.partial) return `Hay ${amount} ${known}`;
+  return queue.reclassifiable > 0
+    ? `Hay al menos ${amount} ${known}`
+    : `La cola es más larga que lo que se llegó a leer: puede haber postulaciones ${known}`;
 }
 
 interface PendingTitleRowProps {
