@@ -281,6 +281,7 @@ model AnswerTemplate {
   tags      String[]
   language  String?
   mode      String   @default("VERBATIM") // VERBATIM se copia tal cual; ADAPT Claude la reescribe para la oferta. Valores en src/lib/validation.ts (ANSWER_MODES)
+  origin    String   @default("USER") // Quién la guardó: USER (el usuario en la app) o AGENT (el agente por MCP). El agente no pisa las del usuario
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -354,7 +355,7 @@ model SearchPreference {
   kind      String // AVOID_TECH | AVOID_COMPANY | AVOID_PHRASE; valores en src/lib/preferences/kinds.ts
   value     String // Como se muestra: "PHP", "Fueled", "talent pool"
   valueKey  String // value en minúsculas y sin acentos, para no repetir
-  origin    String   @default("USER") // USER (lo cargó el usuario) o LEARNED (salió de un descarte)
+  origin    String   @default("USER") // USER (lo cargó el usuario), LEARNED (salió de un descarte suyo) o SUGGESTED (lo propuso el agente; no se aplica hasta que el usuario lo confirma)
   note      String? // "Descartaste Draftboard (Backend Engineer NestJS/Go) el 20/10/2026"
   createdAt DateTime @default(now())
 
