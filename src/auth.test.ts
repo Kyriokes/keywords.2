@@ -1,0 +1,135 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { NextAuthConfig } from "next-auth";
+
+const db = vi.hoisted(() => ({
+    account: { findUnique: vi.fn() },
+    user: { findUnique: vi.fn(), create: vi.fn() },
+    profile: { upsert: vi.fn() },
+}));
+// Auth.js queda afuera: se prueba la configuración que la app le entrega
+const nextAuth = vi.hoisted(() => ({ auth: vi.fn(), config: undefined as unknown, baseAdapter: { createUser: vi.fn(), getUser: vi.fn() } }));
+
+vi.mock("@/lib/prisma", () => ({ default: db }));
+vi.mock("@auth/prisma-adapter", () => ({ PrismaAdapter: () => nextAuth.baseAdapter }));
+vi.mock("next-auth", () => ({
+    default: (config: unknown) => {
+        nextAuth.config = config;
+        return { handlers: {}, auth: nextAuth.auth, signIn: vi.fn(), signOut: vi.fn() };
+    },
+}));
+
+import "./auth";
+
+const config = nextAuth.config as NextAuthConfig;
+type SignInParams = Parameters<NonNullable<NonNullable<NextAuthConfig["callbacks"]>["signIn"]>>[0];
+
+// Lo que Auth.js le pasa al callback: `account.type` es "oidc" para los dos proveedores
+const googleAccount = {
+    provider: "google",
+    type: "oidc",
+    providerAccountId: "108000000000000000001",
+    access_token: "access",
+    id_token: "id",
+    token_type: "bearer",
+    scope: "openid email profile",
+    expires_at: 1_800_000_000,
+} as SignInParams["account"];
+const linkedinAccount = { provider: "linkedin", type: "oidc", providerAccountId: "li-AbC123", access_token: "access", id_token: "id" } as SignInParams["account"];
+
+const googleProfile = (overrides: Record<string, unknown> = {}) => ({
+    iss: "https://accounts.google.com",
+    sub: "108000000000000000001",
+    email: "ana@example.com",
+    email_verified: true,
+    name: "Ana",
+    ...overrides,
+});
+const linkedinProfile = (overrides: Record<string, unknown> = {}) => ({
+    iss: "https://www.linkedin.com/oauth",
+    sub: "li-AbC123",
+    email: "ana@example.com",
+    name: "Ana",
+    ...overrides,
+});
+// Sin cuenta vinculada, Auth.js arma el usuario desde el perfil, con un id al azar
+const providerUser = { id: "00000000-0000-4000-8000-000000000000", email: "ana@example.com", name: "Ana" };
+
+const signIn = (params: Partial<SignInParams>) => config.callbacks!.signIn!({ user: providerUser, account: googleAccount, ...params } as SignInParams);
+
+beforeEach(() => {
+    vi.resetAllMocks();
+    nextAuth.auth.mockResolvedValue(null);
+    db.account.findUnique.mockResolvedValue(null);
+    db.user.findUnique.mockResolvedValue(null);
+});
+
+describe("callback signIn", () => {
+    it("Google con email verificado y sin usuario previo: deja crear el usuario", async () => {
+        expect(await signIn({ profile: googleProfile() })).toBe(true);
+        expect(db.account.findUnique.mock.calls[0][0].where).toEqual({
+            provider_providerAccountId: { provider: "google", providerAccountId: "108000000000000000001" },
+        });
+        expect(db.user.findUnique.mock.calls[0][0].where).toEqual({ email: "ana@example.com" });
+    });
+
+    it("Google sin email verificado no crea un usuario", async () => {
+        expect(await signIn({ profile: googleProfile({ email_verified: false }) })).toBe(
+            "/login/oauth-error?reason=oauth_email_unverified"
+        );
+    });
+
+    it("LinkedIn entra con email_verified como booleano o como texto", async () => {
+        expect(await signIn({ account: linkedinAccount, profile: linkedinProfile({ email_verified: true }) })).toBe(true);
+        expect(await signIn({ account: linkedinAccount, profile: linkedinProfile({ email_verified: "true" }) })).toBe(true);
+    });
+
+    it("LinkedIn sin email_verified no crea un usuario", async () => {
+        expect(await signIn({ account: linkedinAccount, profile: linkedinProfile() })).toBe(
+            "/login/oauth-error?reason=oauth_email_unverified"
+        );
+    });
+
+    it("quien ya tiene la cuenta vinculada entra aunque el proveedor no mande email_verified", async () => {
+        db.account.findUnique.mockResolvedValue({ userId: "user-1" });
+
+        const user = { id: "user-1", email: "ana@example.com" };
+        expect(await signIn({ user, profile: googleProfile({ email_verified: undefined }) })).toBe(true);
+        // Con la cuenta ya vinculada el email no decide nada
+        expect(db.user.findUnique).not.toHaveBeenCalled();
+    });
+
+    it("si el email ya es de otro usuario no se vincula la cuenta: se avisa", async () => {
+        db.user.findUnique.mockResolvedValue({ id: "user-1" });
+
+        expect(await signIn({ account: linkedinAccount, profile: linkedinProfile({ email_verified: true }) })).toBe(
+            "/login/oauth-error?reason=oauth_email_in_use"
+        );
+    });
+
+    it("el email se compara en minúsculas y sin espacios", async () => {
+        await signIn({ user: { ...providerUser, email: undefined }, profile: googleProfile({ email: "  Ana@Example.com " }) });
+
+        expect(db.user.findUnique.mock.calls[0][0].where).toEqual({ email: "ana@example.com" });
+    });
+
+    it("sin email no crea un usuario", async () => {
+        expect(await signIn({ user: { ...providerUser, email: undefined }, profile: googleProfile({ email: undefined }) })).toBe(
+            "/login/oauth-error?reason=oauth_email_missing"
+        );
+    });
+
+    it("con una sesión abierta no suma una cuenta nueva a ese usuario", async () => {
+        nextAuth.auth.mockResolvedValue({ user: { id: "user-1" } });
+
+        expect(await signIn({ profile: googleProfile({ sub: "otra", email: "otra@example.com" }) })).toBe(
+            "/login/oauth-error?reason=oauth_session_active"
+        );
+    });
+
+    it("con una sesión abierta, volver a entrar con la cuenta propia funciona", async () => {
+        nextAuth.auth.mockResolvedValue({ user: { id: "user-1" } });
+        db.account.findUnique.mockResolvedValue({ userId: "user-1" });
+
+        expect(await signIn({ user: { id: "user-1", email: "ana@example.com" }, profile: googleProfile() })).toBe(true);
+    });
+});
