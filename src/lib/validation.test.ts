@@ -165,6 +165,20 @@ describe("cvFileSchema", () => {
         expect(cvFileSchema.parse({ language: null, fileUrl: "", filePath: "  " })).toEqual({ language: null, fileUrl: null, filePath: null });
     });
 
+    it("la ruta local tiene que ser un documento: .pdf, .doc o .docx, sin importar mayúsculas", () => {
+        const withPath = (filePath: string) => cvFileSchema.safeParse({ language: "en", fileUrl: "", filePath });
+
+        for (const filePath of ["/home/vos/cv.pdf", "C:\\Users\\vos\\CV.PDF", "~/Documentos/cv final.docx", "D:\\cv.Doc"]) {
+            expect(withPath(filePath).success, filePath).toBe(true);
+        }
+        const rejected = ["C:\\Users\\vos\\.ssh\\id_ed25519", "/home/vos/.ssh/id_rsa", "/home/vos/.env", "cv.pdf.exe", "notas.txt", "cv.pdf/", ".pdf"];
+        for (const filePath of rejected) {
+            const result = withPath(filePath);
+            expect(result.success, filePath).toBe(false);
+            expect(result.error?.issues[0].message, filePath).toBe("La ruta tiene que ser la de un archivo .pdf, .doc o .docx.");
+        }
+    });
+
     it("rechaza idiomas desconocidos, links que no son web y rutas con saltos de línea", () => {
         expect(cvFileSchema.safeParse({ language: "fr", fileUrl: "", filePath: "" }).success).toBe(false);
         expect(cvFileSchema.safeParse({ language: "en", fileUrl: "javascript:alert(1)", filePath: "" }).success).toBe(false);

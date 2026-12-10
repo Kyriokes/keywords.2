@@ -310,6 +310,9 @@ export const skipReasonSchema = z.object({
 /** Idiomas en los que el usuario puede tener su CV; `/postular` elige el del idioma de la oferta. */
 export const CV_LANGUAGES = ["en", "es"] as const;
 
+/** Un nombre de archivo que termina en .pdf, .doc o .docx (con cualquier carpeta adelante). */
+const CV_DOCUMENT_PATH = /[^\\/]\.(pdf|docx?)$/i;
+
 /** Archivo de un CV para subir en los formularios: idioma, link público al PDF y ruta en la PC del usuario. */
 export const cvFileSchema = z.object({
     language: z.enum(CV_LANGUAGES).nullable(),
@@ -330,6 +333,8 @@ export const cvFileSchema = z.object({
         .max(LIMITS.cvFilePath, "La ruta del archivo es demasiado larga.")
         // Una ruta de archivo no lleva saltos de línea ni caracteres de control
         .refine((value) => !/[\u0000-\u001f]/.test(value), "La ruta del archivo no es válida.")
+        // El agente sube ese archivo a formularios de terceros: solo puede ser un documento, no cualquier archivo de la PC
+        .refine((value) => !value || CV_DOCUMENT_PATH.test(value), "La ruta tiene que ser la de un archivo .pdf, .doc o .docx.")
         .transform((value) => value || null),
 });
 
