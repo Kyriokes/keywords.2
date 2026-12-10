@@ -441,8 +441,9 @@ const recordResult = defineTool({
             // sitio cualquiera queda en las notas: que el agente lo abra solo la próxima vez sería confiar en
             // la página que lo llevó hasta ahí.
             const formUrl = input.status === "SKIPPED" ? undefined : input.formUrl;
-            const replacesForm = !!formUrl && (input.status === "APPLIED" || isKnownFormDestination(formUrl, current.applyUrl ?? current.link));
-            const formNote = formUrl && !replacesForm ? `Formulario donde se trabó: ${formUrl}` : null;
+            const newApplyUrl =
+                formUrl && (input.status === "APPLIED" || isKnownFormDestination(formUrl, current.applyUrl ?? current.link)) ? formUrl : undefined;
+            const formNote = formUrl && !newApplyUrl ? `Formulario donde se trabó: ${formUrl}` : null;
 
             // El resumen del ingreso se conserva; lo que pasó al postular va debajo
             const reported = [input.notes, formNote].filter((line): line is string => !!line);
@@ -457,8 +458,8 @@ const recordResult = defineTool({
                     ...(input.status === "SKIPPED" ? skipData(notes, input) : reported.length ? { notes } : {}),
                     // El formulario real permite sugerir seguir a esa empresa en su ATS. Si está en un portal
                     // manual, la oferta deja de figurar como formulario que completa el agente
-                    ...(formUrl && replacesForm ? { applyUrl: formUrl } : {}),
-                    ...(formUrl && replacesForm && applyModeForUrl(formUrl) === "UNSUPPORTED" ? { applyMode: "UNSUPPORTED" } : {}),
+                    ...(newApplyUrl ? { applyUrl: newApplyUrl } : {}),
+                    ...(newApplyUrl && applyModeForUrl(newApplyUrl) === "UNSUPPORTED" ? { applyMode: "UNSUPPORTED" } : {}),
                     ...(variant ? { cvVariantId: variant.id } : {}),
                 },
             });
