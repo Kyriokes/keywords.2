@@ -20,6 +20,7 @@ import {
     TECH_HINTS,
     TECH_SIGNALS,
     TITLE_NOISE,
+    WEAK_SENIORITY_TERMS,
     WEB_ROLE,
     type Seniority,
 } from "./rules";
@@ -90,6 +91,7 @@ const seniorityIndex: AliasIndex = new Map(
     )
 );
 
+const weakSeniorityKeys = new Set(WEAK_SENIORITY_TERMS.map(aliasKey));
 const noiseKeys = new Set(TITLE_NOISE.map(aliasKey));
 const needsSignalKeys = new Set(NEEDS_TECH_SIGNAL.map(aliasKey));
 const techSignalKeys = new Set(TECH_SIGNALS.map(aliasKey));
@@ -121,6 +123,18 @@ function mostSpecific(mentions: Mention[]): Mention | null {
         (best, mention) => (!best || mention.size > best.size ? mention : best),
         null
     );
+}
+
+/** De las coincidencias que se pisan queda la más larga: "semi senior" le gana a "senior". */
+function withoutOverlaps(mentions: Mention[]): Mention[] {
+    const kept: Mention[] = [];
+    for (const mention of [...mentions].sort((a, b) => b.size - a.size)) {
+        const end = mention.start + mention.size;
+        if (kept.every((other) => end <= other.start || mention.start >= other.start + other.size)) {
+            kept.push(mention);
+        }
+    }
+    return kept;
 }
 
 function pickRole(mentions: Mention[], dictionary: RoleDictionary): Mention | null {
@@ -174,21 +188,31 @@ export function classifyTitle(title: string, dictionary: RoleDictionary): TitleC
 
     // El seniority se busca fuera de la frase de rol: en "Tech Lead", "Lead" es parte del puesto
     const inRole = (position: number) => !!role && position >= role.start && position < role.start + role.size;
-    const seniorityMention = mostSpecific(
+
+    // "Lead", "staff" o "middle" también son palabras comunes ("Lead Generation", "Middle Office"):
+    // valen como nivel solo si hay un rol y están pegadas a un rol o una tecnología del título
+    const roleTokens = new Set<number>();
+    for (const mention of [...roleMentions, ...hintMentions]) {
+        for (let offset = 0; offset < mention.size; offset++) roleTokens.add(mention.start + offset);
+    }
+    const nextToRole = (position: number) => roleTokens.has(position - 1) || roleTokens.has(position + 1);
+    const isWeak = (mention: Mention) => mention.size === 1 && weakSeniorityKeys.has(tokens[mention.start].key);
+
+    const levelMentions = withoutOverlaps(
         allMentions(tokens, seniorityIndex).filter((mention) => !inRole(mention.start))
-    );
+    ).filter((mention) => !isWeak(mention) || (!!role && nextToRole(mention.start)));
+
+    // Con dos niveles distintos ("QA Senior/Junior") no se elige uno: queda sin nivel
+    const levels = new Set(levelMentions.map((mention) => mention.keywordId));
+    const seniority = levels.size === 1 ? (levelMentions[0].keywordId as Seniority) : null;
 
     const inSeniority = (position: number) =>
-        !!seniorityMention && position >= seniorityMention.start && position < seniorityMention.start + seniorityMention.size;
+        levelMentions.some((mention) => position >= mention.start && position < mention.start + mention.size);
 
     const core = tokens
         .filter((token, position) => !inSeniority(position) && !noiseKeys.has(token.key))
         .map((token) => token.raw.toLowerCase())
         .join(" ");
 
-    return {
-        roleId: role?.keywordId ?? null,
-        seniority: (seniorityMention?.keywordId as Seniority | undefined) ?? null,
-        core,
-    };
+    return { roleId: role?.keywordId ?? null, seniority, core };
 }

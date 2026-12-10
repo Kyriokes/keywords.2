@@ -21,10 +21,17 @@ export function isSeniority(value: unknown): value is Seniority {
 export const SENIORITY_TERMS: Record<Seniority, string[]> = {
     TRAINEE: ["trainee", "intern", "internship", "pasante", "pasantía", "becario", "becaria", "practicante"],
     JUNIOR: ["junior", "jr", "entry level"],
-    SEMI_SENIOR: ["semi senior", "semisenior", "semi sr", "ssr", "mid", "mid level", "middle", "intermedio"],
+    SEMI_SENIOR: ["semi senior", "semisenior", "semi sr", "ssr", "mid", "mid level", "mid senior", "middle", "intermedio"],
     SENIOR: ["senior", "sr"],
     LEAD: ["lead", "líder", "principal", "staff"],
 };
+
+/**
+ * Términos de nivel que también son palabras comunes ("Lead Generation", "Staff Accountant",
+ * "Middle Office", "Mid Market"): cuentan como nivel solo pegados a un rol o una tecnología reconocidos
+ * ("Lead Frontend Developer", "QA Lead").
+ */
+export const WEAK_SENIORITY_TERMS = ["lead", "staff", "principal", "middle", "mid"];
 
 // Nombres de roles a los que las reglas se refieren. La semilla tiene que incluirlos
 // (lo verifica el test de integridad de roles.json).

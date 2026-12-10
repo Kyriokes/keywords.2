@@ -190,6 +190,53 @@ describe("classifyTitle", () => {
         expect(classify("Vendedor Senior")).toEqual([null, "SENIOR"]);
     });
 
+    it("lead, staff, principal y middle no son un nivel si no acompañan a un rol reconocido", () => {
+        expect(classify("Lead Generation Specialist")).toEqual([null, null]);
+        expect(classify("Staff Accountant")).toEqual([null, null]);
+        expect(classify("Middle Office Analyst")).toEqual([null, null]);
+        expect(classify("Mid Market Account Executive")).toEqual([null, null]);
+        expect(classify("Principal Investigator")).toEqual([null, null]);
+        // Hay rol, pero la palabra no está pegada a él
+        expect(classify("Middle Office Developer")).toEqual(["Software Developer", null]);
+        expect(classify("Staff Augmentation - Java Developer")).toEqual(["Backend Developer", null]);
+    });
+
+    it.each([
+        ["Staff Software Engineer", "Software Developer", "LEAD"],
+        ["Principal Data Scientist", "Data Scientist", "LEAD"],
+        ["Desarrollador Principal", "Software Developer", "LEAD"],
+        ["QA Lead", "QA Analyst", "LEAD"],
+        ["Java Developer Lead", "Backend Developer", "LEAD"],
+        ["Lead Go Engineer", "Backend Developer", "LEAD"],
+        ["Middle Backend Developer", "Backend Developer", "SEMI_SENIOR"],
+        ["Backend Developer Mid", "Backend Developer", "SEMI_SENIOR"],
+        ["Líder de Ventas", null, "LEAD"],
+    ])("%s: la palabra pegada al rol sí es el nivel", (title, role, seniority) => {
+        expect(classify(title)).toEqual([role, seniority]);
+    });
+
+    it("reconoce Mid-Senior en sus distintas escrituras", () => {
+        expect(classify("Mid-Senior Backend Developer")).toEqual(["Backend Developer", "SEMI_SENIOR"]);
+        expect(classify("Mid Senior Backend Developer")).toEqual(["Backend Developer", "SEMI_SENIOR"]);
+        expect(classify("Backend Developer (Mid-Senior level)")).toEqual(["Backend Developer", "SEMI_SENIOR"]);
+    });
+
+    it("con dos niveles distintos en el título no elige ninguno", () => {
+        expect(classify("QA Senior/Junior")).toEqual(["QA Analyst", null]);
+        expect(classify("Desarrollador Jr / Ssr")).toEqual(["Software Developer", null]);
+        expect(classify("Senior Staff Software Engineer")).toEqual(["Software Developer", null]);
+        // El mismo nivel escrito dos veces no es un conflicto
+        expect(classify("Senior Backend Developer (Sr)")).toEqual(["Backend Developer", "SENIOR"]);
+    });
+
+    it("el núcleo conserva las palabras que no eran un nivel y pierde todas las que sí", () => {
+        const core = (title: string) => classifyTitle(title, dictionary).core;
+        expect(core("Lead Generation Specialist")).toBe("lead generation specialist");
+        expect(core("Staff Accountant")).toBe("staff accountant");
+        expect(core("QA Senior/Junior")).toBe("qa");
+        expect(core("Lead Frontend Developer")).toBe("frontend developer");
+    });
+
     it("arma un núcleo sin seniority ni relleno, para agrupar títulos parecidos", () => {
         const core = (title: string) => classifyTitle(title, dictionary).core;
         expect(core("Vendedor de Software Sr - Remoto")).toBe("vendedor software");
