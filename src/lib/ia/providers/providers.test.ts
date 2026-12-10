@@ -285,6 +285,26 @@ describe("reintentos y esperas propias de los SDK", () => {
         }
     });
 
+    it("el ping de huggingface se corta solo al vencer el tiempo por proveedor (su SDK no tiene espera máxima)", async () => {
+        vi.useFakeTimers();
+        try {
+            // Un pedido que no contesta nunca y solo termina si lo cortan
+            sdk.huggingface.chatCompletion.mockImplementation(
+                (_args: unknown, options?: { signal?: AbortSignal }) =>
+                    new Promise((_, reject) => {
+                        options?.signal?.addEventListener("abort", () => reject(Object.assign(new Error("This operation was aborted"), { name: "AbortError" })));
+                    })
+            );
+
+            const pending = new HuggingFaceProvider("key").checkHealth();
+            await vi.advanceTimersByTimeAsync(PROVIDER_TIMEOUT_MS + 1);
+
+            expect(await pending).toEqual({ ok: false, error: "No respondió a tiempo" });
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
     it("gemini corta por su cuenta al vencer el tiempo por proveedor, también en el ping", async () => {
         sdk.gemini.generateContent.mockResolvedValue({ response: { text: () => "listo", candidates: [{ finishReason: "STOP" }] } });
         const provider = new GeminiProvider("key");

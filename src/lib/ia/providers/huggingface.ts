@@ -1,6 +1,6 @@
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
 import { describeProviderError } from "../helpers/classifyProviderError";
-import { MAX_OUTPUT_TOKENS } from "./limits";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import { HfInference } from "@huggingface/inference";
 
 export class HuggingFaceProvider implements AiProvider {
@@ -36,12 +36,15 @@ export class HuggingFaceProvider implements AiProvider {
     }
 
     async checkHealth(): Promise<HealthCheckResult> {
+        // Este SDK no tiene una espera máxima propia: sin esto un ping podría quedar colgado
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
         try {
             await this.client.chatCompletion({
                 model: this.model,
                 messages: [{ role: "user", content: "ping" }],
                 max_tokens: 1,
-            }, { retry_on_error: false });
+            }, { retry_on_error: false, signal: controller.signal });
             return { ok: true };
         } catch (e: unknown) {
             console.error("HuggingFace Health Check Failed:", e);
@@ -52,6 +55,8 @@ export class HuggingFaceProvider implements AiProvider {
             }
             // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
             return { ok: false, error: describeProviderError(e) };
+        } finally {
+            clearTimeout(timer);
         }
     }
 }
