@@ -22,8 +22,20 @@ describe("computeMatchScore", () => {
         expect(computeMatchScore(offer, ["react", "node"])).toBe(100);
     });
 
-    it("cuenta las keywords que todavía no tienen categoría (las nuevas, sin verificar)", () => {
-        expect(computeMatchScore([{ id: "react", category: "FRAMEWORK" }, { id: "nueva", category: null }], ["react"])).toBe(50);
+    it("no cuenta los términos sin verificar que propuso la IA: ningún CV puede tenerlos", () => {
+        const offer = [
+            { id: "react", category: "FRAMEWORK", isApproved: true },
+            { id: "trabajo-en-equipo", category: null, isApproved: false },
+            { id: "ingles-avanzado", category: null, isApproved: false },
+        ];
+        expect(computeMatchScore(offer, ["react"])).toBe(100);
+        // Una oferta que solo trae términos sin verificar no tiene con qué compararse
+        expect(computeMatchScore(offer.slice(1), ["react"])).toBeNull();
+    });
+
+    it("una keyword verificada cuenta aunque no tenga categoría, y también la que no dice si lo está (las del diccionario)", () => {
+        expect(computeMatchScore([{ id: "react", category: "FRAMEWORK" }, { id: "sin-categoria", category: null, isApproved: true }], ["react"])).toBe(50);
+        expect(computeMatchScore([{ id: "react", category: "FRAMEWORK" }, { id: "del-diccionario", category: null }], ["react"])).toBe(50);
     });
 
     it("devuelve null si falta la oferta o el CV para comparar", () => {

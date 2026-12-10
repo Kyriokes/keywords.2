@@ -90,12 +90,13 @@ export async function createApplicationForProfile(
     const classified = await classifyJobTitle(input.jobTitle);
 
     // Si no viene un score de afuera, se calcula: tecnologías de la oferta que ya están en el CV activo.
-    // La categoría se lee de la base porque los términos recibidos pueden ser keywords nuevas, sin verificar.
+    // La categoría y si está verificada se leen de la base: los términos recibidos pueden ser keywords nuevas,
+    // sin verificar, que quedan guardadas en la oferta pero no cuentan para el match (computeMatchScore).
     let score = input.score;
     if (score === undefined) {
         const [cvKeywords, offerKeywords] = await Promise.all([
             activeCv ? prisma.cVKeyword.findMany({ where: { cvId: activeCv.id }, select: { keywordId: true } }) : [],
-            prisma.keyword.findMany({ where: { id: { in: keywordIds } }, select: { id: true, category: true } }),
+            prisma.keyword.findMany({ where: { id: { in: keywordIds } }, select: { id: true, category: true, isApproved: true } }),
         ]);
         score = computeMatchScore(offerKeywords, cvKeywords.map((k) => k.keywordId)) ?? undefined;
     }

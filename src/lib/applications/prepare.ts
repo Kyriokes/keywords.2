@@ -8,16 +8,27 @@ import { AI_TELLS, WRITING_GUIDE } from "./voice";
 /**
  * Categorías que no cuentan para el match: habilidades blandas ("Comunicación") y metodologías genéricas
  * ("Code Review"). Casi ningún CV las nombra, así que bajaban el porcentaje sin decir nada del stack.
- * Las keywords sin categoría (nuevas, sin verificar) sí cuentan.
+ * Una keyword verificada que todavía no tiene categoría sí cuenta.
  */
 const NOT_STACK_CATEGORIES = new Set<string | null>(["OTRA", "METODOLOGIA"]);
 
-/** Porcentaje (0-100) de las tecnologías de la oferta que están en el CV; null si no hay con qué comparar. */
+/**
+ * Porcentaje (0-100) de las tecnologías de la oferta que están en el CV; null si no hay con qué comparar.
+ *
+ * Los términos sin verificar (`isApproved: false`: los propuso la IA al cargar la oferta y el diccionario no los
+ * aprobó) no cuentan. Un CV solo se vincula a keywords verificadas, así que nunca podría tenerlos: cada uno bajaba
+ * el match aunque el CV dijera esas mismas palabras. Sin `isApproved` (las keywords que detecta el diccionario,
+ * verificadas todas) la keyword cuenta.
+ */
 export function computeMatchScore(
-    offerKeywords: { id: string; category: string | null }[],
+    offerKeywords: { id: string; category: string | null; isApproved?: boolean }[],
     cvKeywordIds: Iterable<string>
 ): number | null {
-    const offer = new Set(offerKeywords.filter((keyword) => !NOT_STACK_CATEGORIES.has(keyword.category)).map((keyword) => keyword.id));
+    const offer = new Set(
+        offerKeywords
+            .filter((keyword) => keyword.isApproved !== false && !NOT_STACK_CATEGORIES.has(keyword.category))
+            .map((keyword) => keyword.id)
+    );
     if (offer.size === 0) return null;
     const cv = new Set(cvKeywordIds);
     if (cv.size === 0) return null;

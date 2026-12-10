@@ -23,6 +23,8 @@ vi.mock("@/lib/keywords/dictionary", () => ({
 
 // Categoría de cada keyword en la base: las demás son lenguajes
 const CATEGORIES: Record<string, string> = { comunicacion: "OTRA" };
+// Términos que propuso la IA y el diccionario todavía no verificó: sin categoría y sin aprobar
+const UNVERIFIED = new Set(["trabajo-en-equipo", "ingles-avanzado"]);
 vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async () => ({ roleId: "role-fs", roleName: "Full Stack Developer", seniority: null, core: "full stack" }),
 }));
@@ -38,8 +40,13 @@ beforeEach(() => {
     db.position.findFirst.mockResolvedValue(null);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.cVKeyword.findMany.mockResolvedValue([{ keywordId: "react" }]);
-    db.keyword.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id, category: CATEGORIES[id] ?? "LENGUAJE" }))
+    // Como la base: devuelve solo las columnas pedidas
+    db.keyword.findMany.mockImplementation(async ({ where, select }: { where: { id: { in: string[] } }; select: { isApproved?: boolean } }) =>
+        where.id.in.map((id) => ({
+            id,
+            category: UNVERIFIED.has(id) ? null : (CATEGORIES[id] ?? "LENGUAJE"),
+            ...(select.isApproved ? { isApproved: !UNVERIFIED.has(id) } : {}),
+        }))
     );
     detectKeywords.mockResolvedValue([{ id: "react" }, { id: "node" }]);
     resolveTerms.mockResolvedValue([]);
@@ -62,6 +69,18 @@ describe("createApplicationForProfile", () => {
 
         // React de React y Node; "Comunicación" no suma al total
         expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(50);
+    });
+
+    it("los términos sin verificar que propone la IA no bajan el match", async () => {
+        // El CV tiene todo lo verificado de la oferta; la IA además propuso dos términos que el diccionario no conoce
+        detectKeywords.mockResolvedValue([{ id: "react" }]);
+        resolveTerms.mockResolvedValue(["trabajo-en-equipo", "ingles-avanzado"]);
+
+        await createApplicationForProfile("profile-1", { ...base, detectedWords: ["Trabajo en equipo", "Inglés avanzado"] });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(100);
+        // Se guardan igual como keywords de la oferta: lo único que cambia es que no cuentan para el match
+        expect(db.jobApplication.create.mock.calls[0][0].data.keywords.create).toHaveLength(3);
     });
 
     it("con el match ya calculado (la búsqueda lo trae) no vuelve a leer las keywords del CV", async () => {
