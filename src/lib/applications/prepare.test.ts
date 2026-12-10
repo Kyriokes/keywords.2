@@ -227,7 +227,8 @@ describe("findForeignContacts", () => {
     });
 
     it("no confunde años, cifras ni nombres de tecnologías con datos de contacto", () => {
-        const letter = "Entre 2019-2024 trabajé con Node.js, ASP.NET y Next.js para 1.200.000 usuarios, 24/7, en un equipo de +10 personas.";
+        const letter =
+            "Entre 2019-2024 trabajé con Node.js, ASP.NET y Next.js para 1.200.000 usuarios, 24/7, en un equipo de +10 personas. Procesábamos 100.000.000 de eventos y USD 1,250,000,000 por año.";
 
         expect(findForeignContacts(letter, own)).toEqual([]);
     });

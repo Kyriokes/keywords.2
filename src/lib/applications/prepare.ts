@@ -181,6 +181,8 @@ const EMAIL_PATTERN = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const PHONE_PATTERN = /\+?\d[\d\s().-]{5,}\d/g;
 // Para no tomar por teléfono un rango de años o una cifra: hacen falta más dígitos si no empieza con +
 const MIN_PHONE_DIGITS = { withPlus: 7, plain: 9 } as const;
+// Una cantidad con separador de miles ("100.000.000 de eventos") tampoco es un teléfono
+const GROUPED_NUMBER = /^\d{1,3}(?:[.,]\d{3})+$/;
 const MAX_FOREIGN_CONTACTS = 5;
 
 const digitsOf = (text: string) => text.replace(/\D/g, "");
@@ -207,7 +209,7 @@ export function findForeignContacts(letter: string, own: string): string[] {
     const phones = (rest.match(PHONE_PATTERN) ?? []).filter((phone) => {
         const digits = digitsOf(phone);
         const enough = digits.length >= (phone.startsWith("+") ? MIN_PHONE_DIGITS.withPlus : MIN_PHONE_DIGITS.plain);
-        return enough && !ownDigits.includes(digits);
+        return enough && !GROUPED_NUMBER.test(phone) && !ownDigits.includes(digits);
     });
 
     return Array.from(new Set([...links, ...mails, ...phones])).slice(0, MAX_FOREIGN_CONTACTS);
