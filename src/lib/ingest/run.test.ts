@@ -206,6 +206,69 @@ describe("runJobSearch", () => {
         );
     });
 
+    it("una oferta que ya está en la cuenta con el link escrito distinto queda como ya en la cuenta", async () => {
+        // El link coincide sin distinguir mayúsculas: la consulta previa no lo vio, pero al crear se detecta
+        create.mockImplementation(async (_profileId: string, input: { externalId: string }) =>
+            input.externalId === "remotive:1"
+                ? { ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." }
+                : { ok: true, data: { application: { id: `app-${input.externalId}` } } }
+        );
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "IN_ACCOUNT" });
+        expect(result).toMatchObject({ fresh: 3, matchedRole: 3, filtered: 2, created: 1, failed: 0, errors: [] });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 3, matchedRole: 3, passed: 1, rejected: 2, error: null });
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 nuevas en la cola.");
+    });
+
+    it("si una oferta pasa los filtros y no se puede guardar, queda anotada con el motivo y cuenta en el resumen", async () => {
+        create.mockImplementation(async (_profileId: string, input: { externalId: string }) =>
+            input.externalId === "remotive:1"
+                ? { ok: false, code: "INVALID_INPUT", message: "El link debe ser una dirección web válida (http o https)." }
+                : { ok: true, data: { application: { id: `app-${input.externalId}` } } }
+        );
+
+        const result = await runJobSearch("profile-1", settings);
+
+        const reason = "No se pudo guardar: El link debe ser una dirección web válida (http o https).";
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "REJECTED", reason, score: 100 });
+        expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason });
+        // No la descartaron los filtros: se cuenta aparte, y los números cierran (4 = 2 + 1 + 1)
+        expect(result).toMatchObject({ matchedRole: 4, filtered: 2, created: 1, failed: 1 });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 4, matchedRole: 4, passed: 1, rejected: 3, error: null });
+        expect(result.errors).toEqual(["No se pudo guardar la oferta remotive:1: El link debe ser una dirección web válida (http o https)."]);
+        expect(result.summary).toBe(
+            "4 ofertas revisadas, 4 de tus puestos, 2 descartadas por los filtros, 1 nuevas en la cola. 1 pasó los filtros pero no se pudo guardar."
+        );
+    });
+
+    it("si fallan muchas al guardarse, se cuentan todas pero se anotan solo las primeras", async () => {
+        fetchAggregator.mockResolvedValue(Array.from({ length: 8 }, (_, index) => job(String(index + 1), {})));
+        create.mockResolvedValue({ ok: false, code: "INVALID_INPUT", message: "El título no puede estar vacío." });
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.failed).toBe(8);
+        expect(result.errors).toHaveLength(5);
+        expect(result.summary).toBe(
+            "8 ofertas revisadas, 8 de tus puestos, 0 descartadas por los filtros, 0 nuevas en la cola. 8 pasaron los filtros pero no se pudieron guardar."
+        );
+    });
+
+    it("si el mismo link llega con otro id en la misma búsqueda, el segundo ya cuenta como en la cuenta", async () => {
+        fetchAggregator.mockResolvedValue([job("1", {}), job("2", { url: "https://remotive.com/1" })]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 1, matchedRole: 1, created: 1 });
+    });
+
     it("anota el error de la fuente que falló", async () => {
         fetchAggregator.mockRejectedValue(new Error("503 Service Unavailable"));
 

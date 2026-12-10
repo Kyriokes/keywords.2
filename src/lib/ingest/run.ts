@@ -89,6 +89,8 @@ export interface SearchRunResult {
     autoApproved: number;
     /** Pasan los filtros pero la cola ya estaba llena: entran en la próxima búsqueda. */
     deferred: number;
+    /** Pasaron los filtros pero no se pudieron guardar; el motivo queda en la oferta y en `errors`. */
+    failed: number;
     /** Ofertas de la cuenta que ya no están publicadas en su ATS y se descartaron. */
     closed: number;
     /** Ofertas de la cuenta a las que se les sumó el formulario directo porque llegaron de nuevo desde su ATS. */
@@ -104,6 +106,8 @@ export interface SearchRunResult {
 
 // Lo que se muestra en "Probar filtros"; más que esto no se llega a revisar a mano
 const MAX_DECISIONS = 200;
+/** Ofertas que no se pudieron guardar que se detallan en los errores de la corrida; las demás solo se cuentan. */
+const MAX_SAVE_ERRORS = 5;
 
 /** Categorías que forman el stack: si el título nombra alguna tecnología, al menos una tiene que estar en el CV. */
 const STACK_CATEGORIES = new Set<string>(["LENGUAJE", "FRAMEWORK", "DATOS", "CLOUD_DEVOPS"]);
@@ -199,6 +203,7 @@ export async function runJobSearch(
         created: 0,
         autoApproved: 0,
         deferred: 0,
+        failed: 0,
         closed: 0,
         enriched: 0,
         decisions: [],
@@ -352,14 +357,10 @@ export async function runJobSearch(
         if (offer.decision === "REJECTED") stats.rejected++;
         if (offer.decision === "QUEUED" || offer.decision === "PASSES") stats.passed++;
     };
-    const decide = (
-        job: IngestedJob,
-        role: Pick<IngestedOfferInput, "roleName" | "seniority">,
-        decision: Pick<SearchDecision, "status" | "reason" | "score" | "summary" | "autoApproved">
-    ) => {
+    type Decision = Pick<SearchDecision, "status" | "reason" | "score" | "summary" | "autoApproved">;
+    /** Anota la oferta y la suma a la lista de decisiones, sin contarla: cada camino lleva su propio contador. */
+    const note = (job: IngestedJob, role: Pick<IngestedOfferInput, "roleName" | "seniority">, decision: Decision) => {
         record(job, { ...role, decision: decision.status, reason: decision.reason, score: decision.score });
-        if (decision.status === "REJECTED") result.filtered++;
-        else passed++;
         if (result.decisions.length < MAX_DECISIONS) {
             result.decisions.push({
                 externalId: ingestKey(job),
@@ -371,6 +372,13 @@ export async function runJobSearch(
             });
         }
     };
+    const decide = (job: IngestedJob, role: Pick<IngestedOfferInput, "roleName" | "seniority">, decision: Decision) => {
+        note(job, role, decision);
+        if (decision.status === "REJECTED") result.filtered++;
+        else passed++;
+    };
+    // Las que no se pudieron guardar van aparte de los pedidos que fallaron: el resumen nombra las fuentes caídas
+    const saveErrors: string[] = [];
 
     for (const job of jobs) {
         // Si la corrida se soltó por tardar demasiado, no sigue escribiendo en la cuenta
@@ -537,11 +545,27 @@ export async function runJobSearch(
                 decide(job, role, passes);
                 continue;
             }
-            // No se pudo crear: como no quedó en la cuenta, se vuelve a intentar en la próxima búsqueda
-            record(job, { ...role, decision: "PASSES", reason: null, score });
+            if (created.code === "DUPLICATE_LINK") {
+                // Ya estaba en la cuenta con el mismo link (escrito con otras mayúsculas, por ejemplo): no es nueva
+                // ni de las que había que evaluar, así que sale de esas cuentas
+                result.fresh--;
+                result.matchedRole--;
+                statsOf(job).fresh--;
+                statsOf(job).matchedRole--;
+                seen.add(job.url);
+                record(job, { ...role, decision: "IN_ACCOUNT", reason: null, score: null });
+                continue;
+            }
+            // No se pudo guardar: queda dicho por qué, en la oferta y en los errores de la corrida. Antes figuraba
+            // como "pasa los filtros" para siempre, sin que ningún número lo contara.
+            result.failed++;
+            if (saveErrors.length < MAX_SAVE_ERRORS) saveErrors.push(`No se pudo guardar la oferta ${ingestKey(job)}: ${created.message}`);
+            note(job, role, { status: "REJECTED", reason: `No se pudo guardar: ${created.message}`, score, summary: eligibility.summary });
             continue;
         }
         result.created++;
+        // Si el mismo link llega con otro id (dos portales, la misma publicación), ya no se intenta crear de nuevo
+        seen.add(job.url);
         if (autoApprove) result.autoApproved++;
         if (companyKey) {
             companyCounts.set(companyKey, perCompany + 1);
@@ -561,15 +585,21 @@ export async function runJobSearch(
     opts.signal?.throwIfAborted();
     if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, unique);
 
+    // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
+    const failedRequests = result.errors.map((error) => error.split(":")[0]);
+    result.errors.push(...saveErrors);
+
     const outcome = opts.dryRun ? `${passed} entrarían a la cola` : `${result.created} nuevas en la cola`;
     const autoApproved = result.autoApproved
         ? ` (${result.autoApproved} ${result.autoApproved === 1 ? "aprobada sola" : "aprobadas solas"})`
         : "";
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
-            (result.errors.length ? ` Fallaron: ${result.errors.map((error) => error.split(":")[0]).join(", ")}.` : "") +
+            (failedRequests.length ? ` Fallaron: ${failedRequests.join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
+            (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +
+            (result.failed > 1 ? ` ${result.failed} pasaron los filtros pero no se pudieron guardar.` : "") +
             (result.closed === 1 ? " 1 oferta que seguías ya no está publicada y se descartó." : "") +
             (result.closed > 1 ? ` ${result.closed} ofertas que seguías ya no están publicadas y se descartaron.` : "")
     );
