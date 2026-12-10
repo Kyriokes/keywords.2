@@ -4,10 +4,10 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { approveReadyByScore } from "@/lib/applications/bulkApprove"
-import { generateCoverLetterForApplication } from "@/lib/applications/coverLetter"
+import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import type { SkipReason } from "@/lib/applications/skipReasons"
-import { LIMITS, skipReasonSchema, type ActionResult } from "@/lib/validation"
+import { skipReasonSchema, type ActionResult } from "@/lib/validation"
 
 /** Estados que se ven en la cola de postulaciones asistidas. */
 const QUEUE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const
@@ -83,7 +83,7 @@ export async function skipApplication(
   return { ok: true, data: { learned: result.learned } }
 }
 
-/** Genera (o regenera) con la IA el borrador de la carta de una oferta. */
+/** Genera (o regenera) con la IA el borrador de la carta de una oferta de la cola; la de una enviada no se toca. */
 export async function generateApplicationCoverLetter(id: string): Promise<ActionResult<{ text: string }>> {
   const profileId = await requireProfileId()
   const result = await generateCoverLetterForApplication(profileId, id, { overwrite: true })
@@ -91,25 +91,12 @@ export async function generateApplicationCoverLetter(id: string): Promise<Action
   return result
 }
 
-/** Guarda la carta editada por el usuario; es la que Claude va a usar al postular. */
+/** Guarda la carta editada por el usuario; es la que Claude va a usar al postular. La de una enviada no se toca. */
 export async function saveApplicationCoverLetter(id: string, text: string): Promise<ActionResult> {
   const profileId = await requireProfileId()
-  const trimmed = text.trim()
-  if (!trimmed) return { ok: false, code: "INVALID_INPUT", message: "La carta no puede estar vacía." }
-  if (trimmed.length > LIMITS.coverLetter) {
-    return { ok: false, code: "INVALID_INPUT", message: "La carta es demasiado larga." }
-  }
-
-  const application = await prisma.jobApplication.findFirst({ where: { id, profileId }, select: { id: true } })
-  if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." }
-
-  await prisma.coverLetter.upsert({
-    where: { applicationId: id },
-    create: { profileId, applicationId: id, text: trimmed },
-    update: { text: trimmed }
-  })
-  revalidatePath("/user/queue")
-  return { ok: true, data: undefined }
+  const result = await saveCoverLetterForApplication(profileId, id, text)
+  if (result.ok) revalidatePath("/user/queue")
+  return result
 }
 
 export async function getQueue(): Promise<QueueData> {

@@ -14,8 +14,11 @@ const detectKeywords = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/keywords/dictionary", () => ({ detectKeywords }));
 const rateLimit = vi.hoisted(() => ({ isRateLimitedShared: vi.fn() }));
 vi.mock("@/lib/rateLimit", () => rateLimit);
+// El candado por perfil corre la función con una transacción: acá, con la misma base simulada
+const withProfileLock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/profileLock", () => ({ withProfileLock }));
 
-import { generateCoverLetterForApplication } from "./coverLetter";
+import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "./coverLetter";
 
 // Diccionario de prueba: lo que detectKeywords reconoce en un texto
 const SKILLS = [
@@ -32,10 +35,12 @@ const WITH_TELLS = "Hola equipo de Acme,\n\n" + "I am thrilled to leverage my ex
 const ENGLISH = "Hi Acme team,\n\n" + "In KeyWords I built the keyword pipeline with Node and Prisma for the team. ".repeat(4) + "\n\nSergio";
 const CLAIMS_GO = "Hola equipo de Acme,\n\n" + "Tengo experiencia con Go y con Node en el equipo de KeyWords. ".repeat(4) + "\n\nSergio";
 
-const offer = (jobDescription: string) =>
+const offer = (jobDescription: string, extra: Record<string, unknown> = {}) =>
     db.jobApplication.findFirst.mockResolvedValue({
         jobTitle: "Full Stack Developer", company: "Acme", jobDescription, coverLetter: null, cvVariant: null,
+        status: "APPROVED", appliedAt: null,
         profile: { userId: "user-1", user: { name: "Sergio" } },
+        ...extra,
     });
 
 beforeEach(() => {
@@ -50,6 +55,7 @@ beforeEach(() => {
     db.coverLetter.upsert.mockResolvedValue({});
     detectKeywords.mockImplementation(fakeDetect);
     rateLimit.isRateLimitedShared.mockResolvedValue(false);
+    withProfileLock.mockImplementation(async (_profileId: string, fn: (tx: typeof db) => unknown) => fn(db));
 });
 
 const savedText = () => db.coverLetter.upsert.mock.calls[0][0].create.text;
@@ -222,5 +228,74 @@ describe("generateCoverLetterForApplication", () => {
 
         expect(result).toEqual({ ok: true, data: { text: CLEAN } });
         expect(postToMcp).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+        ["enviada", { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z") }],
+        ["en entrevista", { status: "INTERVIEW", appliedAt: null }],
+        ["trabada pero con fecha de envío", { status: "NEEDS_USER", appliedAt: new Date("2026-12-01T10:00:00.000Z") }],
+    ])("regenerar no pisa la carta de una postulación %s ni gasta un pedido a la IA", async (_label, state) => {
+        offer("React y Node", { ...state, coverLetter: { text: "La carta que recibió la empresa" } });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        expect(result).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("sin regenerar, la carta registrada de una enviada se sigue devolviendo tal cual", async () => {
+        offer("React y Node", { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z"), coverLetter: { text: CLEAN } });
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { text: CLEAN } });
+    });
+});
+
+describe("saveCoverLetterForApplication", () => {
+    const current = (state: { status: string; appliedAt: Date | null } | null) => db.jobApplication.findFirst.mockResolvedValue(state);
+
+    it("guarda la carta editada de una oferta que sigue en la cola, leyendo el estado con el candado del perfil", async () => {
+        current({ status: "APPROVED", appliedAt: null });
+
+        const result = await saveCoverLetterForApplication("profile-1", "app-1", "  Hola equipo de Acme  ");
+
+        expect(result).toEqual({ ok: true, data: undefined });
+        expect(withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
+        expect(db.jobApplication.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "app-1", profileId: "profile-1" } }));
+        expect(db.coverLetter.upsert).toHaveBeenCalledWith({
+            where: { applicationId: "app-1" },
+            create: { profileId: "profile-1", applicationId: "app-1", text: "Hola equipo de Acme" },
+            update: { text: "Hola equipo de Acme" },
+        });
+    });
+
+    it.each([
+        { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z") },
+        { status: "REJECTED", appliedAt: null },
+        { status: "NEEDS_USER", appliedAt: new Date("2026-12-01T10:00:00.000Z") },
+        { status: "SKIPPED", appliedAt: null },
+    ])("no pisa la carta de una postulación $status que ya no es un borrador", async (state) => {
+        current(state);
+
+        const result = await saveCoverLetterForApplication("profile-1", "app-1", "Otra carta");
+
+        expect(result).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("no guarda sobre una oferta que no es del perfil", async () => {
+        current(null);
+
+        expect(await saveCoverLetterForApplication("profile-1", "app-de-otro", "Hola")).toMatchObject({ ok: false, code: "NOT_FOUND" });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("rechaza una carta vacía, demasiado larga o que no es texto, sin consultar la base", async () => {
+        for (const text of ["   ", "x".repeat(20_001), 42, null]) {
+            expect(await saveCoverLetterForApplication("profile-1", "app-1", text)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(await saveCoverLetterForApplication("profile-1", { id: "app-1" }, "Hola")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
     });
 });

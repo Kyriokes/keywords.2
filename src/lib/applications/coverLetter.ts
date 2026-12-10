@@ -3,6 +3,7 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { postToMcp } from "@/lib/ia/client";
 import { detectKeywords } from "@/lib/keywords/dictionary";
+import { withProfileLock } from "@/lib/profileLock";
 import { isRateLimitedShared } from "@/lib/rateLimit";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { detectLanguage, type LetterLanguage } from "./language";
@@ -68,9 +69,26 @@ function isBetter(a: LetterReview, b: LetterReview): boolean {
     return differs >= 0 && x[differs] < y[differs];
 }
 
+/** Estados en los que la oferta sigue en la cola: su carta todavía es un borrador. */
+const DRAFT_STATUSES = ["READY", "APPROVED", "NEEDS_USER"];
+
+/**
+ * La carta se puede reemplazar mientras la oferta esté en la cola y sin enviar. Después es el registro de lo
+ * que recibió la empresa: cambiarla dejaría en el historial un texto que nunca se mandó.
+ */
+const isDraft = (application: { status: string; appliedAt: Date | null }) =>
+    DRAFT_STATUSES.includes(application.status) && !application.appliedAt;
+
+const notEditable = {
+    ok: false,
+    code: "NOT_EDITABLE",
+    message: "La carta solo se puede cambiar mientras la oferta está en la cola y sin enviar.",
+} as const;
+
 /**
  * Genera con la IA gratuita el borrador de la carta de una postulación y lo guarda.
  * Sin `overwrite` no toca una carta que ya existe (puede ser la que el usuario editó o la que se envió).
+ * Con `overwrite` solo regenera el borrador de una oferta que sigue en la cola.
  */
 export async function generateCoverLetterForApplication(
     profileId: string,
@@ -83,12 +101,16 @@ export async function generateCoverLetterForApplication(
             jobTitle: true,
             company: true,
             jobDescription: true,
+            status: true,
+            appliedAt: true,
             coverLetter: { select: { text: true } },
             cvVariant: { select: { text: true } },
             profile: { select: { userId: true, user: { select: { name: true } } } },
         },
     });
     if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." };
+    // Antes de los topes y de la IA: una postulación cerrada no gasta un pedido
+    if (opts.overwrite && !isDraft(application)) return notEditable;
     if (application.coverLetter && !opts.overwrite) {
         return { ok: true, data: { text: application.coverLetter.text } };
     }
@@ -120,6 +142,35 @@ export async function generateCoverLetterForApplication(
     // armar un tercero para que falle siempre
     if (!result.ok && NOT_ANSWERED_CODES.includes(result.code)) await releaseUsage();
     return result;
+}
+
+/**
+ * Guarda la carta que el usuario editó en la cola; es la que el agente va a usar al postular. El estado se lee
+ * con el candado del perfil, el mismo con el que el agente registra un envío: no se pisa una carta recién enviada.
+ */
+export async function saveCoverLetterForApplication(profileId: string, applicationId: unknown, text: unknown): Promise<ActionResult> {
+    if (typeof applicationId !== "string" || !applicationId || typeof text !== "string") {
+        return { ok: false, code: "INVALID_INPUT", message: "La carta no es válida." };
+    }
+    const trimmed = text.trim();
+    if (!trimmed) return { ok: false, code: "INVALID_INPUT", message: "La carta no puede estar vacía." };
+    if (trimmed.length > LIMITS.coverLetter) return { ok: false, code: "INVALID_INPUT", message: "La carta es demasiado larga." };
+
+    return withProfileLock(profileId, async (tx): Promise<ActionResult> => {
+        const application = await tx.jobApplication.findFirst({
+            where: { id: applicationId, profileId },
+            select: { status: true, appliedAt: true },
+        });
+        if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." };
+        if (!isDraft(application)) return notEditable;
+
+        await tx.coverLetter.upsert({
+            where: { applicationId },
+            create: { profileId, applicationId, text: trimmed },
+            update: { text: trimmed },
+        });
+        return { ok: true, data: undefined };
+    });
 }
 
 type LetterApplication = {
