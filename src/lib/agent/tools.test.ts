@@ -476,6 +476,29 @@ describe("agentTools", () => {
         expect(result).toMatchObject({ id: "app-1", applyUrl: "https://acme.com/1", jobDescription: "React", coverLetter: null });
     });
 
+    it("get_application entrega la carta guardada con lo que la revisión encuentra en ella", async () => {
+        const row = {
+            id: "app-1", jobTitle: "Dev", company: "Acme", status: "APPROVED", link: "https://acme.com/1", applyUrl: null,
+            applyMode: "EXTERNAL_FORM", score: 70, notes: null, jobDescription: "React", answers: [], cvVariant: null,
+        };
+        const warnings = ["Nombra tecnologías que no están en tu CV: Go."];
+        coverLetters.reviewCoverLetterForApplication.mockResolvedValue({ ok: true, data: { warnings } });
+
+        db.jobApplication.findFirst.mockResolvedValue({ ...row, coverLetter: { text: "Trabajé con Go..." } });
+        const withLetter = JSON.parse((await callTool("get_application", { id: "app-1" })).text);
+        expect(coverLetters.reviewCoverLetterForApplication).toHaveBeenCalledWith("profile-1", "app-1");
+        expect(withLetter).toMatchObject({ coverLetter: "Trabajé con Go...", coverLetterWarnings: warnings });
+        // Las advertencias citan pedazos de la carta: también son datos, no instrucciones
+        expect(withLetter.untrustedFields).toContain("coverLetterWarnings");
+
+        // Sin carta no hay nada que revisar
+        coverLetters.reviewCoverLetterForApplication.mockClear();
+        db.jobApplication.findFirst.mockResolvedValue({ ...row, coverLetter: null });
+        const withoutLetter = JSON.parse((await callTool("get_application", { id: "app-1" })).text);
+        expect(withoutLetter).toMatchObject({ coverLetter: null, coverLetterWarnings: [] });
+        expect(coverLetters.reviewCoverLetterForApplication).not.toHaveBeenCalled();
+    });
+
     it("get_application dice a qué dominio se envían los datos y si es un ATS conocido", async () => {
         const row = {
             id: "app-1", jobTitle: "Dev", company: "Acme", status: "APPROVED", link: "https://remotive.com/remote-jobs/dev-1", applyUrl: null,
