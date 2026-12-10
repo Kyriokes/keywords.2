@@ -60,6 +60,31 @@ export const TECH_HINTS: Record<string, string[]> = {
     "Blockchain Developer": ["solidity"],
 };
 
+/**
+ * Hints que también son palabras comunes, marcas o siglas: en un título solo valen con esta escritura,
+ * la misma regla `exact` que tienen en prisma/dictionary/tech.json (lo verifica el test del clasificador).
+ */
+export const EXACT_HINTS = ["Go", "Rust", "Swift", "Node", "Express", "Spring", "Rails", "Unity", "Oracle", "Spark", "AI", "IA", "ML"];
+
+/**
+ * Palabras sueltas que fuera de IT significan otra cosa ("Redes Sociales", "Security Guard",
+ * "Soporte administrativo", "Go To Market", "Express Delivery"). Como alias de rol o como hint
+ * solo cuentan si el título trae además una señal técnica: una palabra de TECH_SIGNALS, o un rol
+ * o una tecnología que no estén en esta lista.
+ * Va acá y no en roles.json porque sembrar no borra los alias que ya están guardados en la base.
+ */
+export const NEEDS_TECH_SIGNAL = [
+    "redes", "security", "soporte", "mobile", "móvil", "arquitecto", "arquitecta", "architect",
+    "go", "rust", "swift", "node", "express", "spring", "rails", "unity", "oracle", "spark",
+];
+
+/** Palabras que por sí solas no nombran un rol, pero confirman que el título es técnico. */
+export const TECH_SIGNALS = [
+    "engineer", "engineering", "ingeniero", "ingeniera", "ingeniería", "software", "it", "ti",
+    "sistemas", "systems", "informática", "informático", "técnico", "técnica", "technical",
+    "tecnología", "technology",
+];
+
 /** Palabras del título que no describen el puesto; se quitan para agrupar títulos parecidos. */
 export const TITLE_NOISE = [
     "remoto", "remota", "remote", "híbrido", "hibrido", "híbrida", "hybrid", "presencial", "onsite", "on-site",

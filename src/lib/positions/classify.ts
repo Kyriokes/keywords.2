@@ -1,13 +1,24 @@
 // Clasificador de títulos de oferta: función pura, sin imports de servidor, para usarla
 // igual desde la app, los tests y los scripts de `prisma/dictionary`.
-import { MAX_ALIAS_WORDS, aliasKey, tokenizeText, type AliasIndex, type Mention, type TextToken } from "../keywords/core";
+import {
+    MAX_ALIAS_WORDS,
+    aliasKey,
+    matchesExactAlias,
+    tokenizeText,
+    type AliasIndex,
+    type Mention,
+    type TextToken,
+} from "../keywords/core";
 import {
     BACKEND_ROLE,
+    EXACT_HINTS,
     FRONTEND_ROLE,
     FULL_STACK_ROLE,
     GENERIC_ROLE,
+    NEEDS_TECH_SIGNAL,
     SENIORITY_TERMS,
     TECH_HINTS,
+    TECH_SIGNALS,
     TITLE_NOISE,
     WEB_ROLE,
     type Seniority,
@@ -51,12 +62,14 @@ export function buildRoleDictionary(roles: RoleSource[]): RoleDictionary {
         }
     }
 
+    const exactHints = new Map(EXACT_HINTS.map((hint) => [aliasKey(hint), hint]));
     const hints: AliasIndex = new Map();
     for (const [roleName, technologies] of Object.entries(TECH_HINTS)) {
         const roleId = idByName.get(roleName);
         if (!roleId) continue;
         for (const technology of technologies) {
-            hints.set(aliasKey(technology), { keywordId: roleId });
+            const key = aliasKey(technology);
+            hints.set(key, { keywordId: roleId, exactText: exactHints.get(key) ?? null });
         }
     }
 
@@ -78,6 +91,8 @@ const seniorityIndex: AliasIndex = new Map(
 );
 
 const noiseKeys = new Set(TITLE_NOISE.map(aliasKey));
+const needsSignalKeys = new Set(NEEDS_TECH_SIGNAL.map(aliasKey));
+const techSignalKeys = new Set(TECH_SIGNALS.map(aliasKey));
 
 /**
  * Todas las coincidencias posibles, también las que se solapan. Un título es corto y lo que
@@ -91,7 +106,10 @@ function allMentions(tokens: TextToken[], index: AliasIndex): Mention[] {
         for (let size = 1; size <= MAX_ALIAS_WORDS && start + size <= tokens.length; size++) {
             key += tokens[start + size - 1].key;
             const entry = index.get(key);
-            if (entry) mentions.push({ keywordId: entry.keywordId, start, size });
+            if (!entry) continue;
+            // Igual que en texto libre: un alias exacto es una sola palabra escrita tal cual
+            if (entry.exactText && (size > 1 || !matchesExactAlias(tokens[start], entry.exactText))) continue;
+            mentions.push({ keywordId: entry.keywordId, start, size });
         }
     }
     return mentions;
@@ -123,11 +141,23 @@ function pickRole(mentions: Mention[], dictionary: RoleDictionary): Mention | nu
  * Orden: una frase de rol específica; si no hay, el rol amplio de desarrollo web;
  * si no hay, una tecnología que delate el rol;
  * si no hay, el rol genérico de desarrollo; si tampoco, queda sin clasificar.
+ * Las palabras que también se usan fuera de IT necesitan otra señal técnica (ver NEEDS_TECH_SIGNAL).
  */
 export function classifyTitle(title: string, dictionary: RoleDictionary): TitleClassification {
     const tokens = tokenizeText(title);
 
-    const roleMentions = allMentions(tokens, dictionary.index);
+    // Una palabra que fuera de IT significa otra cosa ("Redes Sociales", "Go To Market") no alcanza
+    // sola: hace falta una palabra técnica, o un rol o una tecnología que no estén en duda. Sin esa
+    // señal todas las coincidencias del título están en duda y no se usa ninguna.
+    const inDoubt = (mention: Mention) => mention.size === 1 && needsSignalKeys.has(tokens[mention.start].key);
+    const candidateRoles = allMentions(tokens, dictionary.index);
+    const candidateHints = allMentions(tokens, dictionary.hints);
+    const hasTechSignal =
+        tokens.some((token) => techSignalKeys.has(token.key)) ||
+        [...candidateRoles, ...candidateHints].some((mention) => !inDoubt(mention));
+
+    const roleMentions = hasTechSignal ? candidateRoles : [];
+    const hintMentions = hasTechSignal ? candidateHints : [];
     const generic = roleMentions.filter((mention) => mention.keywordId === dictionary.genericRoleId);
     // "Desarrollador Web Full Stack" es full stack y "Desarrollador Web Backend" es backend:
     // el rol web solo decide cuando el título no nombra ninguno más preciso
@@ -139,7 +169,7 @@ export function classifyTitle(title: string, dictionary: RoleDictionary): TitleC
     const role =
         pickRole(specific, dictionary) ??
         mostSpecific(web) ??
-        pickRole(allMentions(tokens, dictionary.hints), dictionary) ??
+        pickRole(hintMentions, dictionary) ??
         mostSpecific(generic);
 
     // El seniority se busca fuera de la frase de rol: en "Tech Lead", "Lead" es parte del puesto

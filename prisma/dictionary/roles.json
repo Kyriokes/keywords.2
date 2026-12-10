@@ -34,8 +34,8 @@
     { "name": "Cloud Engineer", "aliases": ["cloud", "cloud architect", "arquitecto cloud", "arquitecta cloud", "nube"] },
     { "name": "SysAdmin", "aliases": ["sysadmin", "system administrator", "systems administrator", "administrador de sistemas", "administradora de sistemas", "administrador de servidores", "administrador linux", "linux administrator", "infraestructura", "infrastructure", "it administrator", "administrador it"] },
     { "name": "Network Engineer", "aliases": ["network engineer", "network administrator", "ingeniero de redes", "administrador de redes", "networking", "redes", "noc", "telecomunicaciones"] },
-    { "name": "Security Engineer", "aliases": ["security", "ciberseguridad", "cybersecurity", "cyber security", "seguridad informática", "seguridad de la información", "infosec", "pentester", "pentesting", "ethical hacker", "soc", "appsec", "devsecops"] },
-    { "name": "IT Support", "aliases": ["help desk", "helpdesk", "soporte", "it support", "technical support", "mesa de ayuda", "service desk", "desktop support", "field service"] },
+    { "name": "Security Engineer", "aliases": ["security", "ciberseguridad", "cybersecurity", "cyber security", "seguridad informática", "seguridad de la información", "infosec", "pentester", "pentesting", "ethical hacker", "soc", "appsec", "devsecops", "security analyst", "security architect", "information security"] },
+    { "name": "IT Support", "aliases": ["help desk", "helpdesk", "soporte", "it support", "technical support", "mesa de ayuda", "service desk", "desktop support", "field service", "soporte a usuarios", "soporte de aplicaciones"] },
 
     { "name": "UX/UI Designer", "aliases": ["ux", "ui", "ux/ui", "ui/ux", "product designer", "diseñador de producto", "diseñadora de producto", "interaction designer", "ux researcher", "diseño de producto"] },
     { "name": "Product Manager", "aliases": ["product manager", "gerente de producto", "product management", "product lead", "head of product"] },

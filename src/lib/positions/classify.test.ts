@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { findRoleProblems, loadRoles, seedRoleSources } from "../../../prisma/dictionary/roles-data";
+import { loadSeed } from "../../../prisma/dictionary/seed-data";
 import { buildRoleDictionary, classifyTitle } from "./classify";
+import { EXACT_HINTS } from "./rules";
 
 // Diccionario armado con la semilla real; el nombre del rol hace de id
 const dictionary = buildRoleDictionary(seedRoleSources());
@@ -98,6 +100,84 @@ describe("classifyTitle", () => {
 
     it.each(cases)("%s", (title, role, seniority) => {
         expect(classify(title)).toEqual([role, seniority]);
+    });
+
+    // Palabras que también se usan fuera de IT: solas no alcanzan para asignar un rol
+    const notTech = [
+        "Community Manager - Redes Sociales",
+        "Analista de Redes Sociales",
+        "Go To Market Manager",
+        "GO TO MARKET MANAGER",
+        "Express Delivery Driver",
+        "Cajero Express",
+        "Spark Driver",
+        "Security Guard",
+        "Mobile Security Officer",
+        "Soporte administrativo",
+        "Arquitecto (obras civiles)",
+        "Landscape Architect",
+        "Vendedor Mobile Accessories",
+        "Vendedor de telefonía móvil",
+    ];
+
+    it.each(notTech)("no asigna un rol IT a %s", (title) => {
+        expect(classify(title)[0]).toBeNull();
+    });
+
+    // Las mismas palabras, con otra señal técnica en el título, siguen clasificando
+    const stillTech: Array<[string, string]> = [
+        ["Network Engineer", "Network Engineer"],
+        ["Senior Network Engineer (Cisco)", "Network Engineer"],
+        ["Ingeniero de Redes", "Network Engineer"],
+        ["Administrador de Redes", "Network Engineer"],
+        ["Técnico en Redes", "Network Engineer"],
+        ["Especialista en Networking", "Network Engineer"],
+        ["Security Engineer", "Security Engineer"],
+        ["IT Security Specialist", "Security Engineer"],
+        ["Security Analyst", "Security Engineer"],
+        ["Security Architect", "Security Engineer"],
+        ["Information Security Officer", "Security Engineer"],
+        ["Analista de Seguridad Informática", "Security Engineer"],
+        ["Soporte IT", "IT Support"],
+        ["Soporte de Sistemas", "IT Support"],
+        ["Analista de Soporte a Usuarios", "IT Support"],
+        ["Mobile Developer", "Mobile Developer"],
+        ["Mobile Engineer", "Mobile Developer"],
+        ["Programador de aplicaciones móviles", "Mobile Developer"],
+        ["Arquitecto Java", "Software Architect"],
+        ["Arquitecto de Sistemas", "Software Architect"],
+        ["Solutions Architect", "Software Architect"],
+        ["Go Developer", "Backend Developer"],
+        ["Senior Go Engineer", "Backend Developer"],
+        ["Golang Engineer", "Backend Developer"],
+        ["Desarrollador Express", "Backend Developer"],
+        ["Spring Boot Developer", "Backend Developer"],
+        ["Rust Engineer", "Backend Developer"],
+        ["Swift Developer", "Mobile Developer"],
+        ["Unity Developer", "Game Developer"],
+        ["Oracle Developer", "Database Administrator"],
+        ["Spark Engineer", "Data Engineer"],
+        ["AI Specialist", "AI/ML Engineer"],
+        ["Especialista en IA", "AI/ML Engineer"],
+    ];
+
+    it.each(stillTech)("%s sigue siendo %s", (title, role) => {
+        expect(classify(title)[0]).toBe(role);
+    });
+
+    it("una tecnología de nombre ambiguo solo cuenta con su escritura exacta", () => {
+        // "express" en minúscula es la palabra común: decide el rol genérico, no Backend
+        expect(classify("Developer para app de delivery express")[0]).toBe("Software Developer");
+        expect(classify("Express Developer")[0]).toBe("Backend Developer");
+    });
+
+    it("los hints de escritura exacta son los mismos que el diccionario de tecnologías marca como exactos", () => {
+        const exactInSeed = new Set(
+            loadSeed().flatMap((entry) => entry.aliases.flatMap((alias) => (alias.exactText ? [alias.exactText] : [])))
+        );
+        for (const hint of EXACT_HINTS) {
+            expect(exactInSeed, hint).toContain(hint);
+        }
     });
 
     it("deja sin clasificar lo que no es un rol del diccionario", () => {
