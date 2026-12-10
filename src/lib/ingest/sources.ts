@@ -570,24 +570,59 @@ async function readBody(response: Response, maxBytes: number, url: string): Prom
     return text + decoder.decode();
 }
 
+/** Saltos que se siguen como mucho: un portal que muda la dirección de su API usa uno o dos. */
+const MAX_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const withoutWww = (hostname: string) => hostname.replace(/^www\./, "");
+
+/** A dónde manda una redirección, solo si sigue en el mismo sitio (con o sin "www.") y por https. */
+function redirectTarget(from: string, location: string | null): string {
+    if (!location) throw new Error(`Redirección sin destino (${from})`);
+    let target: URL;
+    try {
+        target = new URL(location, from);
+    } catch {
+        throw new Error(`Redirección con un destino que no se entiende (${from})`);
+    }
+    if (target.protocol !== "https:" || withoutWww(target.hostname) !== withoutWww(new URL(from).hostname)) {
+        throw new Error(`Redirección a otro sitio (${from})`);
+    }
+    return target.href;
+}
+
+/**
+ * Un GET que no sigue redirecciones a ciegas. El pedido sale del servidor y lo comparten todos los perfiles: si un
+ * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
+ * la dirección que el portal indique. Un salto dentro del mismo sitio sí se sigue, hasta MAX_REDIRECTS.
+ */
+async function fetchSameSite(url: string, headers: Record<string, string>): Promise<Response> {
+    // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo
+    const signal = AbortSignal.timeout(TIMEOUT_MS);
+    let current = url;
+    for (let hops = 0; ; hops++) {
+        const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
+        if (!REDIRECT_STATUSES.has(response.status)) {
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+            return response;
+        }
+        await response.body?.cancel().catch(() => undefined);
+        if (hops >= MAX_REDIRECTS) throw new Error(`Demasiadas redirecciones (${url})`);
+        current = redirectTarget(current, response.headers.get("location"));
+    }
+}
+
 async function getJson(url: string): Promise<unknown> {
-    const response = await fetch(url, {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        cache: "no-store",
-    });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+    const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" });
     return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
 export async function getText(url: string): Promise<string> {
-    const response = await fetch(url, {
-        headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "text/html,application/xhtml+xml", "Accept-Language": "es-AR,es;q=0.9" },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        cache: "no-store",
+    const response = await fetchSameSite(url, {
+        "User-Agent": BROWSER_USER_AGENT,
+        Accept: "text/html,application/xhtml+xml",
+        "Accept-Language": "es-AR,es;q=0.9",
     });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
     return readBody(response, MAX_TEXT_BYTES, url);
 }
 

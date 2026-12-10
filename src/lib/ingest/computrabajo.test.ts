@@ -28,6 +28,40 @@ describe("computrabajoAgeDays", () => {
     });
 });
 
+describe("link de las tarjetas", () => {
+    const card = (id: string, href: string) =>
+        `<article class="box_offer" data-id="${id}"><a class="js-o-link fc_base" href="${href}">Programador</a><p class="fs13 fc_aux mt15">Hoy</p></article>`;
+    const urls = (...hrefs: string[]) => parseComputrabajoList(hrefs.map((href, index) => card(`ID${index}`, href)).join("\n"), NOW).map((item) => item.url);
+
+    it("arma el link con la ruta de la tarjeta, sin el ancla", () => {
+        expect(urls("/ofertas-de-trabajo/oferta-de-trabajo-de-programador-ABC#lc=ListOffers-Score-0")).toEqual([
+            "https://ar.computrabajo.com/ofertas-de-trabajo/oferta-de-trabajo-de-programador-ABC",
+        ]);
+    });
+
+    it("acepta un link completo si es del sitio y por https", () => {
+        expect(urls("https://ar.computrabajo.com/ofertas-de-trabajo/oferta-ABC")).toEqual(["https://ar.computrabajo.com/ofertas-de-trabajo/oferta-ABC"]);
+    });
+
+    it("ningún link de tarjeta sale del sitio de Computrabajo", () => {
+        const found = urls(
+            "@otro.example/oferta",
+            ".otro.example/oferta",
+            "//otro.example/oferta",
+            "https://otro.example/oferta",
+            "https://ar.computrabajo.com.otro.example/oferta",
+            "http://ar.computrabajo.com/oferta",
+            "https://ar.computrabajo.com:8443/oferta",
+            "https://alguien@ar.computrabajo.com/oferta",
+            "javascript:alert(1)"
+        );
+
+        for (const url of found) expect(url.startsWith("https://ar.computrabajo.com/")).toBe(true);
+        // Las que apuntan a otro lado, a otro puerto o no usan https se descartan enteras
+        expect(found).toHaveLength(2);
+    });
+});
+
 describe("parseComputrabajoList", () => {
     const cards = parseComputrabajoList(LIST, NOW);
 

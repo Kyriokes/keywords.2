@@ -510,6 +510,80 @@ describe("tamaño de las respuestas", () => {
     });
 });
 
+describe("redirecciones de los portales", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location } });
+    const BOARD_URL = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true";
+    const board = { jobs: [{ id: 7, title: "Full Stack Developer", absolute_url: "https://boards.greenhouse.io/acme/jobs/7", content: "<p>React</p>" }] };
+    /** Responde cada pedido con la respuesta que sigue en la lista y anota a qué dirección fue. */
+    const stubFetch = (...responses: Response[]) => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+            async () => responses.shift() ?? new Response("sin respuesta", { status: 500 })
+        );
+        vi.stubGlobal("fetch", fetchMock);
+        return fetchMock;
+    };
+
+    it("no deja que fetch siga las redirecciones por su cuenta", async () => {
+        const fetchMock = stubFetch(Response.json(board));
+
+        await fetchAtsBoard("greenhouse", "acme");
+
+        expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+    });
+
+    it("sigue una redirección que queda en el mismo sitio y por https", async () => {
+        const fetchMock = stubFetch(redirect("/v2/boards/acme/jobs?content=true", 301), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ jobs: [expect.objectContaining({ externalId: "acme:7" })] });
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([BOARD_URL, "https://boards-api.greenhouse.io/v2/boards/acme/jobs?content=true"]);
+    });
+
+    it("acepta que el sitio pase a la dirección con www (o la deje)", async () => {
+        stubFetch(redirect("https://www.remoteok.example/api"), new Response("<p>ok</p>"));
+
+        await expect(getText("https://remoteok.example/api")).resolves.toBe("<p>ok</p>");
+    });
+
+    it("no sigue una redirección a otro sitio", async () => {
+        const fetchMock = stubFetch(redirect("https://169.254.169.254/latest/meta-data"), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("no sigue una redirección que parece del mismo sitio pero lleva a otro host", async () => {
+        const fetchMock = stubFetch(redirect("https://boards-api.greenhouse.io@otro.example/v1"), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("no sigue una redirección que deja https", async () => {
+        const fetchMock = stubFetch(redirect("http://ar.computrabajo.com/trabajo-de-programador"), new Response("<p>ok</p>"));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("una redirección sin destino es un error del pedido", async () => {
+        stubFetch(new Response(null, { status: 302 }));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/Redirección/);
+    });
+
+    it("corta una cadena de redirecciones en vez de seguirla sin fin", async () => {
+        const fetchMock = vi.fn(async () => redirect("/otra-vez"));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/redirecciones/);
+        // El pedido original y tres saltos
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+});
+
 describe("pedidos a la vez", () => {
     afterEach(() => vi.unstubAllGlobals());
 
