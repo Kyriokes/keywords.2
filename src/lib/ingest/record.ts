@@ -7,6 +7,10 @@ import { REMEMBERED_DECISIONS, type IngestedOfferInput, type RunTrigger } from "
 
 /** Las ofertas que no se vuelven a ver en este tiempo se borran: alcanza para comparar 90 días. */
 export const OFFER_RETENTION_DAYS = 90;
+/** Las corridas se guardan el mismo tiempo que las ofertas: las estadísticas no miran más atrás. */
+export const RUN_RETENTION_DAYS = OFFER_RETENTION_DAYS;
+/** Y nunca más que estas por perfil: buscando a mano cada hora se juntan miles en esos 90 días. */
+export const MAX_RUNS_PER_PROFILE = 500;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -80,8 +84,27 @@ export async function upsertIngestedOffers(
 }
 
 /**
- * Guarda la corrida (startedAt lo pone la base), registra sus ofertas y borra las que no se vieron en OFFER_RETENTION_DAYS.
- * `now` solo se usa para las fechas de las ofertas y el corte del borrado.
+ * Borra las corridas viejas del perfil: las de más de RUN_RETENTION_DAYS y las que pasan de MAX_RUNS_PER_PROFILE.
+ * Sin esto la tabla solo se limpiaba al borrar la cuenta.
+ */
+async function pruneSearchRuns(profileId: string, now: Date): Promise<void> {
+    await prisma.searchRun.deleteMany({
+        where: { profileId, startedAt: { lt: new Date(now.getTime() - RUN_RETENTION_DAYS * DAY_MS) } },
+    });
+    // La primera que sobra, de más nueva a más vieja: se borra esa con todas las anteriores
+    const [overflow] = await prisma.searchRun.findMany({
+        where: { profileId },
+        orderBy: { startedAt: "desc" },
+        skip: MAX_RUNS_PER_PROFILE,
+        take: 1,
+        select: { startedAt: true },
+    });
+    if (overflow) await prisma.searchRun.deleteMany({ where: { profileId, startedAt: { lte: overflow.startedAt } } });
+}
+
+/**
+ * Guarda la corrida (startedAt lo pone la base), registra sus ofertas, borra las que no se vieron en OFFER_RETENTION_DAYS
+ * y las corridas viejas. `now` solo se usa para las fechas de las ofertas y el corte de los borrados.
  */
 export async function saveSearchRun(
     profileId: string,
@@ -109,4 +132,5 @@ export async function saveSearchRun(
     await prisma.ingestedOffer.deleteMany({
         where: { profileId, lastSeenAt: { lt: new Date(now.getTime() - OFFER_RETENTION_DAYS * DAY_MS) } },
     });
+    await pruneSearchRuns(profileId, now);
 }

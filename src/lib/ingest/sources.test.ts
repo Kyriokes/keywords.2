@@ -68,6 +68,31 @@ describe("links de postulación", () => {
     });
 });
 
+describe("campos que escribe quien publica", () => {
+    const remotive = (fields: Record<string, unknown>) =>
+        parseRemotive({ jobs: [{ id: 1, url: "https://remotive.com/1", title: "React Dev", company_name: "Acme", description: "<p>React</p>", ...fields }] });
+
+    it("recorta el título, la empresa y la ubicación a lo que guarda una postulación", () => {
+        const [job] = remotive({ title: "T".repeat(5_000), company_name: "C".repeat(5_000), candidate_required_location: "L".repeat(5_000) });
+
+        expect(job.title).toBe("T".repeat(200));
+        expect(job.company).toBe("C".repeat(200));
+        expect(job.location).toBe("L".repeat(200));
+    });
+
+    it("una oferta con un link más largo que el que se puede guardar no entra", () => {
+        expect(remotive({ url: `https://remotive.com/${"a".repeat(2_100)}` })).toEqual([]);
+    });
+
+    it("un formulario con un link demasiado largo no se guarda y la oferta queda con su publicación", () => {
+        const [job] = parseRemoteOk([
+            { id: "9", position: "Backend", company: "Beta", url: "https://remoteok.com/9", apply_url: `https://remoteok.com/${"a".repeat(2_100)}`, description: "<b>Go</b>" },
+        ]);
+
+        expect(job).toMatchObject({ url: "https://remoteok.com/9", applyUrl: null });
+    });
+});
+
 describe("parsers", () => {
     it("Remotive", () => {
         const jobs = parseRemotive({

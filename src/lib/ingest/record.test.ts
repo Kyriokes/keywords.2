@@ -3,11 +3,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
     ingestedOffer: { findMany: vi.fn(), createMany: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
-    searchRun: { create: vi.fn() },
+    searchRun: { create: vi.fn(), deleteMany: vi.fn(), findMany: vi.fn() },
 }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
-import { saveSearchRun, upsertIngestedOffers } from "./record";
+import { MAX_RUNS_PER_PROFILE, saveSearchRun, upsertIngestedOffers } from "./record";
 import type { IngestedOfferInput } from "./stats";
 import type { SearchRunResult } from "./run";
 
@@ -21,6 +21,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     db.ingestedOffer.createMany.mockResolvedValue({ count: 1 });
     db.ingestedOffer.updateMany.mockResolvedValue({ count: 1 });
+    db.searchRun.findMany.mockResolvedValue([]);
 });
 
 describe("upsertIngestedOffers", () => {
@@ -83,6 +84,37 @@ describe("upsertIngestedOffers", () => {
 });
 
 describe("saveSearchRun", () => {
+    const emptyResult = {
+        fetched: 0, fresh: 0, matchedRole: 0, filtered: 0, created: 0, autoApproved: 0, deferred: 0, failed: 0, closed: 0, enriched: 0, decisions: [], errors: [], summary: "",
+        offers: [], bySource: {},
+    } satisfies SearchRunResult;
+
+    it("borra las corridas del perfil de más de 90 días", async () => {
+        await saveSearchRun("profile-1", "MANUAL", emptyResult, 10, NOW);
+
+        expect(db.searchRun.deleteMany).toHaveBeenCalledTimes(1);
+        expect(db.searchRun.deleteMany).toHaveBeenCalledWith({
+            where: { profileId: "profile-1", startedAt: { lt: new Date("2026-07-23T12:00:00.000Z") } },
+        });
+    });
+
+    it("no conserva más que las últimas corridas de un perfil, aunque sean recientes", async () => {
+        const oldest = new Date("2026-10-01T09:00:00.000Z");
+        db.searchRun.findMany.mockResolvedValue([{ startedAt: oldest }]);
+
+        await saveSearchRun("profile-1", "AGENT", emptyResult, 10, NOW);
+
+        // Se busca la primera que sobra, de más nueva a más vieja, y se borra esa con todas las anteriores
+        expect(db.searchRun.findMany).toHaveBeenCalledWith({
+            where: { profileId: "profile-1" },
+            orderBy: { startedAt: "desc" },
+            skip: MAX_RUNS_PER_PROFILE,
+            take: 1,
+            select: { startedAt: true },
+        });
+        expect(db.searchRun.deleteMany).toHaveBeenLastCalledWith({ where: { profileId: "profile-1", startedAt: { lte: oldest } } });
+    });
+
     it("guarda la corrida con el desglose, registra las ofertas y borra las viejas", async () => {
         db.ingestedOffer.findMany.mockResolvedValue([]);
         const result = {

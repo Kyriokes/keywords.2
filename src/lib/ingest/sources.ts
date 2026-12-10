@@ -6,6 +6,7 @@
  */
 
 import type { Seniority } from "@/lib/positions/rules";
+import { LIMITS } from "@/lib/validation";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
 
@@ -65,10 +66,20 @@ const str = (value: unknown): string | null => {
     return clean || null;
 };
 const isObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
-/** Un link absoluto http(s) y sin espacios: lo único que se puede abrir y guardar como link. */
-const isWebUrl = (value: string | null): value is string => !!value && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(value);
+/**
+ * Un link absoluto http(s), sin espacios y que entra en lo que guarda una postulación: lo único que se puede abrir
+ * y guardar como link. Uno más largo no se recorta (sería otro link): se descarta.
+ */
+const isWebUrl = (value: string | null): value is string =>
+    !!value && value.length <= LIMITS.link && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(value);
+/** La ubicación no tiene tope propio en las postulaciones: se usa uno del tamaño del de la empresa. */
+const MAX_LOCATION = 200;
 
-/** Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. */
+/**
+ * Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. El título, la empresa y la
+ * ubicación los escribe quien publica: se recortan acá, que es por donde pasan todas las fuentes, porque se copian
+ * tal cual a las estadísticas de cada perfil que use la fuente.
+ */
 function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "description"> & {
     externalId: unknown;
     title: unknown;
@@ -76,12 +87,21 @@ function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "descrip
     description: string | null;
 }): IngestedJob | null {
     const externalId = fields.externalId === undefined || fields.externalId === null ? null : String(fields.externalId);
-    const title = str(fields.title);
+    const title = str(fields.title)?.slice(0, LIMITS.title);
     const url = str(fields.url);
     if (!externalId || !title || !isWebUrl(url) || !fields.description) return null;
     // Un formulario que no es un link web (relativo, "javascript:") no se guarda: se postula desde la publicación
     const applyUrl = isWebUrl(fields.applyUrl) ? fields.applyUrl : null;
-    return { ...fields, externalId, title, url, applyUrl, description: fields.description };
+    return {
+        ...fields,
+        externalId,
+        title,
+        company: fields.company?.slice(0, LIMITS.company) ?? null,
+        url,
+        applyUrl,
+        description: fields.description,
+        location: fields.location?.slice(0, MAX_LOCATION) ?? null,
+    };
 }
 
 const compact = (jobs: (IngestedJob | null)[]) => jobs.filter((item): item is IngestedJob => item !== null);
@@ -633,8 +653,9 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[])
             return results.flatMap(parseJobicy);
         }
         case "computrabajo":
-            // Sin API: se leen las páginas de resultados por puesto y el detalle de las recientes
-            return fetchComputrabajo(terms, getText);
+            // Sin API: se leen las páginas de resultados por puesto y el detalle de las recientes. Pasan por job()
+            // como las demás: mismos recortes y la misma comprobación del link
+            return compact((await fetchComputrabajo(terms, getText)).map(job));
     }
 }
 
