@@ -236,6 +236,11 @@ describe("excepción de mudanza", () => {
         expect(checkEligibility(madrid, relocation).blockers).toEqual(["Pide mudanza sin sueldo publicado"]);
     });
 
+    it("con solo el máximo publicado no alcanza para aceptar la mudanza", () => {
+        // "Hasta 7.500" no dice cuánto se cobra: el máximo no se compara contra el mínimo para mudarse
+        expect(checkEligibility({ ...madrid, salaryMaxUsdMonthly: 7500 }, relocation).blockers).toEqual(["Pide mudanza sin sueldo publicado"]);
+    });
+
     it("sin mínimo configurado, la mudanza siempre descarta", () => {
         expect(checkEligibility({ ...madrid, salaryUsdMonthly: 9000 }, rules).blockers).toContain("Pide mudanza");
     });
@@ -410,6 +415,16 @@ describe("región, sueldo y preferencias", () => {
         ]);
         expect(checkEligibility(offer({ source: "getonbrd", salaryUsdMonthly: 2000, salaryMaxUsdMonthly: 3000 }), withMinimum).blockers).toEqual([]);
         expect(checkEligibility(offer({ source: "getonbrd" }), withMinimum).blockers).toEqual([]);
+    });
+
+    it("con solo el máximo publicado, lo compara con tu mínimo y lo muestra como tope", () => {
+        const withMinimum: EligibilityRules = { ...rules, minSalaryUsdMonthly: 2500 };
+        expect(checkEligibility(offer({ source: "remoteok", salaryMaxUsdMonthly: 2000 }), withMinimum).blockers).toEqual([
+            "Sueldo publicado por debajo de tu mínimo (2.000 USD/mes)",
+        ]);
+        const result = checkEligibility(offer({ source: "remoteok", location: "LATAM", salaryMaxUsdMonthly: 7500 }), withMinimum);
+        expect(result.blockers).toEqual([]);
+        expect(result.summary).toBe("Remoto · hasta 7.500 USD/mes");
     });
 
     it("descarta las que dicen una frase que el usuario pidió evitar", () => {

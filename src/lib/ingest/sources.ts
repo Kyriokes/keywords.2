@@ -86,14 +86,38 @@ function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "descrip
 
 const compact = (jobs: (IngestedJob | null)[]) => jobs.filter((item): item is IngestedJob => item !== null);
 
-// Cuánto vale un período en meses de sueldo: 160 horas, 21 días o 52/12 semanas por mes
-const PERIOD_FACTORS: [RegExp, number][] = [
-    [/hour/, 160],
-    [/day|daily/, 21],
-    [/week/, 52 / 12],
-    [/month/, 1],
-    [/year|annual/, 1 / 12],
-];
+// Cuánto vale un período en meses de sueldo: 160 horas, 21 días o 52/12 semanas por mes. Es una lista cerrada de
+// palabras enteras: buscando pedazos, "biweekly" contaba como semanal y "holidays" como sueldo por día.
+const HOUR = 160;
+const DAY = 21;
+const WEEK = 52 / 12;
+const YEAR = 1 / 12;
+const PERIOD_FACTORS: Record<string, number> = {
+    hour: HOUR, hourly: HOUR, hr: HOUR,
+    day: DAY, daily: DAY,
+    week: WEEK, weekly: WEEK,
+    // Cada dos semanas: 26 pagos por año
+    biweek: WEEK / 2, biweekly: WEEK / 2, fortnight: WEEK / 2, fortnightly: WEEK / 2,
+    // Dos veces por mes
+    semimonth: 2, semimonthly: 2,
+    // Cada dos meses. "bimonthly" queda afuera: según quién lo escriba es esto o dos veces por mes
+    bimonth: 1 / 2,
+    month: 1, monthly: 1,
+    quarter: 1 / 3, quarterly: 1 / 3,
+    year: YEAR, yearly: YEAR, annual: YEAR, annually: YEAR, annum: YEAR,
+};
+/** Palabras que cambian cada cuánto se paga ("every two weeks", "twice a month"): con ellas no se adivina. */
+const PERIOD_MULTIPLIER = /\b(two|twice|other|half|second|\d+)\b/;
+
+/** Meses de sueldo que representa un período ("per-year-salary", "biweekly"); sin valor si no está en la lista. */
+function periodFactor(period: unknown): number | undefined {
+    const text = str(period)?.toLowerCase() ?? "";
+    if (PERIOD_MULTIPLIER.test(text)) return undefined;
+    // "bi-week" y "semi monthly" se leen pegados, para no confundirlos con "week" y "monthly"
+    const words = text.replace(/\b(bi|semi)[-\s]+/g, "$1").split(/[^a-z]+/);
+    const known = words.find((word) => Object.hasOwn(PERIOD_FACTORS, word));
+    return known === undefined ? undefined : PERIOD_FACTORS[known];
+}
 
 /**
  * Sueldo en USD por mes a partir del mínimo del rango (o el máximo si es lo único publicado).
@@ -102,22 +126,26 @@ const PERIOD_FACTORS: [RegExp, number][] = [
 export function monthlyUsd(min: unknown, max: unknown, currency: unknown, period: unknown): number | undefined {
     const amount = [min, max].map(Number).find((value) => Number.isFinite(value) && value > 0);
     if (amount === undefined || str(currency)?.toUpperCase() !== "USD") return undefined;
-    const factor = PERIOD_FACTORS.find(([pattern]) => pattern.test(str(period)?.toLowerCase() ?? ""))?.[1];
+    const factor = periodFactor(period);
     return factor === undefined ? undefined : Math.round(amount * factor);
 }
 
-/** El rango completo en USD por mes: `salaryUsdMonthly` es el mínimo y `salaryMaxUsdMonthly` el máximo publicado. */
+/**
+ * El rango completo en USD por mes: `salaryUsdMonthly` es el mínimo y `salaryMaxUsdMonthly` el máximo publicado.
+ * Si el portal solo manda el máximo ("hasta 90.000", mínimo 0), el mínimo queda sin valor: tomar el tope como
+ * piso habilitaba la mudanza con un sueldo que nadie prometió.
+ */
 export function monthlyUsdRange(
     min: unknown,
     max: unknown,
     currency: unknown,
     period: unknown
 ): Pick<IngestedJob, "salaryUsdMonthly" | "salaryMaxUsdMonthly"> {
-    const floor = monthlyUsd(min, max, currency, period);
+    const floor = monthlyUsd(min, undefined, currency, period);
     const ceiling = monthlyUsd(max, min, currency, period);
     return {
         salaryUsdMonthly: floor,
-        salaryMaxUsdMonthly: ceiling !== undefined && floor !== undefined && ceiling >= floor ? ceiling : undefined,
+        salaryMaxUsdMonthly: ceiling !== undefined && (floor === undefined || ceiling >= floor) ? ceiling : undefined,
     };
 }
 

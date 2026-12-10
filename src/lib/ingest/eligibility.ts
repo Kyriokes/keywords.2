@@ -420,6 +420,8 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
         yearsRequired !== null && `pide ${yearsRequired} ${yearsRequired === 1 ? "año" : "años"}`,
         relocationAccepted && "pide mudanza",
         salary !== null && formatUsd(salary),
+        // Con solo el tope publicado se muestra como tope, no como lo que se cobra
+        salary === null && salaryMax !== null && `hasta ${formatUsd(salaryMax)}`,
     ]
         .filter(Boolean)
         .join(" · ");

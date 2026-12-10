@@ -8,6 +8,7 @@ import {
     htmlToText,
     mapLimit,
     monthlyUsd,
+    monthlyUsdRange,
     parseAshby,
     parseAtsBoard,
     parseGetOnBoard,
@@ -282,6 +283,45 @@ describe("sueldo publicado", () => {
         expect(monthlyUsd(5000, null, null, "monthly")).toBeUndefined();
         expect(monthlyUsd(0, null, "USD", "monthly")).toBeUndefined();
         expect(monthlyUsd(5000, null, "USD", "por proyecto")).toBeUndefined();
+    });
+
+    it("lee el período como palabra entera y convierte los quincenales", () => {
+        expect(monthlyUsd(3000, 4000, "USD", "biweekly")).toBe(6500);
+        expect(monthlyUsd(3000, null, "USD", "bi-week-salary")).toBe(6500);
+        expect(monthlyUsd(3000, null, "USD", "semi-monthly")).toBe(6000);
+        expect(monthlyUsd(3000, null, "USD", "semi-month-salary")).toBe(6000);
+        expect(monthlyUsd(6000, null, "USD", "bi-month-salary")).toBe(3000);
+        expect(monthlyUsd(9000, null, "USD", "quarterly")).toBe(3000);
+        // "holidays" no es un sueldo por día
+        expect(monthlyUsd(100000, null, "USD", "per-year-salary (holidays incl.)")).toBe(8333);
+        expect(monthlyUsd(4000, null, "USD", "per-month-salary")).toBe(4000);
+        expect(monthlyUsd(25, null, "USD", "per-hour-wage")).toBe(4000);
+        expect(monthlyUsd(200, null, "USD", "per-day-wage")).toBe(4200);
+        expect(monthlyUsd(1000, null, "USD", "Weekly")).toBe(4333);
+    });
+
+    it("un período que no conoce o que se presta a dos lecturas no se convierte", () => {
+        // "bimonthly" es dos veces por mes o cada dos meses, según quién lo escriba
+        expect(monthlyUsd(3000, null, "USD", "bimonthly")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "bi-monthly")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "every two weeks")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "twice a month")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "one-time")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "holidays")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", null)).toBeUndefined();
+    });
+
+    it("si solo se publica el máximo, no se lo toma como mínimo", () => {
+        expect(monthlyUsdRange(0, 90000, "USD", "year")).toEqual({ salaryUsdMonthly: undefined, salaryMaxUsdMonthly: 7500 });
+        expect(monthlyUsdRange(60000, 90000, "USD", "year")).toEqual({ salaryUsdMonthly: 5000, salaryMaxUsdMonthly: 7500 });
+        expect(monthlyUsdRange(60000, null, "USD", "year")).toEqual({ salaryUsdMonthly: 5000, salaryMaxUsdMonthly: 5000 });
+        // Remote OK manda salary_min 0 cuando el aviso solo dice "hasta"
+        const [remoteOk] = parseRemoteOk([
+            { legal: "x" },
+            { id: 1, position: "Dev", url: "https://remoteok.com/1", description: "<p>React</p>", salary_min: 0, salary_max: 90000 },
+        ]);
+        expect(remoteOk.salaryUsdMonthly).toBeUndefined();
+        expect(remoteOk.salaryMaxUsdMonthly).toBe(7500);
     });
 
     it("cada portal informa el sueldo con sus propios campos", () => {
