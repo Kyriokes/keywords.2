@@ -611,7 +611,8 @@ const reviewOffers = defineTool({
             select: { id: true, status: true },
         });
         const statusById = new Map(found.map((app) => [app.id, app.status]));
-        const toApprove = input.approve.filter((id) => statusById.has(id));
+        // Sin repetidos: un id mandado dos veces es una sola oferta
+        const toApprove = Array.from(new Set(input.approve)).filter((id) => statusById.has(id));
         const toSkip = skips.filter((item) => statusById.has(item.id));
 
         const approved = toApprove.length ? await approveForAgent(ctx.profileId, toApprove, statusById) : [];

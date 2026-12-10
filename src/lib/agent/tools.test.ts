@@ -689,6 +689,17 @@ describe("agentTools", () => {
         expect(JSON.parse(result.text)).toMatchObject({ approved: 1, notFound: ["app-2"] });
     });
 
+    it("review_offers cuenta una sola vez un id que viene repetido", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", status: "READY" }]);
+
+        const result = await callTool("review_offers", { approve: ["app-1", "app-1"] });
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].where.id).toEqual({ in: ["app-1"] });
+        // Con la escritura completa no hace falta volver a leer
+        expect(db.jobApplication.findMany).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(result.text)).toMatchObject({ approved: 1, notFound: [] });
+    });
+
     it("review_offers no consulta el tope si no aprobó nada", async () => {
         db.jobApplication.findMany.mockResolvedValue([{ id: "app-2", status: "READY" }]);
 
