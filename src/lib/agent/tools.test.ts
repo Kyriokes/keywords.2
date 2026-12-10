@@ -94,23 +94,26 @@ describe("agentTools", () => {
         );
     });
 
-    it("add_offer deja como manual una oferta cuyo formulario está en Indeed, aunque el agente diga otra cosa", async () => {
+    it("add_offer no decide quién envía el formulario: no reenvía el modo que mande el agente y devuelve el que resolvió el servidor", async () => {
         create.createApplicationForProfile.mockResolvedValue({
             ok: true,
             data: { application: { id: "app-9", status: "READY", applyMode: "UNSUPPORTED", jobTitle: "Dev" } },
         });
 
-        await callTool("add_offer", {
+        const result = await callTool("add_offer", {
             jobTitle: "Dev",
             jobDescription: "...",
-            link: "https://ar.indeed.com/viewjob?jk=1",
-            applyUrl: "https://ar.indeed.com/applystart?jk=1",
+            link: "www.indeed.com/viewjob?jk=1",
             applyMode: "EXTERNAL_FORM",
         });
-        expect(create.createApplicationForProfile.mock.calls[0][1]).toMatchObject({ applyMode: "UNSUPPORTED", source: "agent" });
+        await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1", applyMode: "EASY_APPLY_MANUAL" });
 
-        await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1" });
+        // El link va como vino: lo normaliza y lo clasifica por dominio quien crea la oferta (createApplicationForProfile)
+        expect(create.createApplicationForProfile.mock.calls[0][1]).toMatchObject({
+            link: "www.indeed.com/viewjob?jk=1", applyMode: "EXTERNAL_FORM", source: "agent",
+        });
         expect(create.createApplicationForProfile.mock.calls[1][1]).toMatchObject({ applyMode: "EXTERNAL_FORM" });
+        expect(JSON.parse(result.text)).toMatchObject({ id: "app-9", applyMode: "UNSUPPORTED" });
     });
 
     it("add_offer avisa cuando la empresa ya pasa el tope de postulaciones, sin dejar de cargar la oferta", async () => {

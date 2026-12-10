@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDestination, applyModeForUrl, isKnownFormDestination } from "./applyMode";
+import { applyDestination, applyModeForUrl, isKnownFormDestination, isManualOffer } from "./applyMode";
 
 describe("applyModeForUrl", () => {
     it("deja que el agente complete los ATS que no piden cuenta", () => {
@@ -37,8 +37,24 @@ describe("applyModeForUrl", () => {
         expect(applyModeForUrl("https://notlinkedin.com.example.org/jobs/1")).toBe("EXTERNAL_FORM");
     });
 
-    it("tolera links inválidos", () => {
-        expect(applyModeForUrl("no es un link")).toBe("EXTERNAL_FORM");
+    it("un link que no se puede leer queda manual: no es un formulario que el agente pueda completar", () => {
+        expect(applyModeForUrl("no es un link")).toBe("UNSUPPORTED");
+        // Sin esquema no se sabe el dominio: quien lo guarda lo normaliza antes de clasificar
+        expect(applyModeForUrl("www.linkedin.com/jobs/view/1")).toBe("UNSUPPORTED");
+        expect(applyModeForUrl("mailto:rrhh@acme.example")).toBe("UNSUPPORTED");
+    });
+});
+
+describe("isManualOffer", () => {
+    it("alcanza con que la publicación o el formulario estén en un portal manual", () => {
+        expect(isManualOffer("https://www.linkedin.com/jobs/view/1/", "https://acme.com/careers/1")).toBe(true);
+        expect(isManualOffer("https://acme.com/careers/1", "https://ar.indeed.com/applystart?jk=1")).toBe(true);
+        expect(isManualOffer("https://remotive.com/job/1", "https://jobs.lever.co/acme/1")).toBe(false);
+    });
+
+    it("una oferta sin links no se marca como manual", () => {
+        expect(isManualOffer(null, undefined)).toBe(false);
+        expect(isManualOffer("https://jobs.lever.co/acme/1", null)).toBe(false);
     });
 });
 

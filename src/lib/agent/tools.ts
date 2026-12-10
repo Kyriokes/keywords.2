@@ -311,7 +311,7 @@ const saveAnswerTemplate = defineTool({
 const addOffer = defineTool({
     name: "add_offer",
     description:
-        "Carga una oferta en KeyWords. Por defecto queda en la cola (READY) para que el usuario la apruebe. link es la publicación; applyUrl el formulario externo si es otro. Si el formulario está en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED aunque mandes otro applyMode. Llamala solo cuando el usuario pide cargar esa oferta; status APPROVED requiere que el usuario confirme en el chat que quiere postularse, si no dejala en READY. Si devuelve warning, con esa oferta se pasa el tope de postulaciones a la empresa que fijó el usuario: avisale antes de seguir.",
+        "Carga una oferta en KeyWords. Por defecto queda en la cola (READY) para que el usuario la apruebe. link es la publicación; applyUrl el formulario externo si es otro. Quién la envía lo decide KeyWords por el dominio (el applyMode viene en la respuesta): si la publicación o el formulario están en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED y la envía el usuario. Llamala solo cuando el usuario pide cargar esa oferta; status APPROVED requiere que el usuario confirme en el chat que quiere postularse, si no dejala en READY. Si devuelve warning, con esa oferta se pasa el tope de postulaciones a la empresa que fijó el usuario: avisale antes de seguir.",
     input: z.object({
         jobTitle: z.string().trim().min(1).max(LIMITS.title),
         jobDescription: z.string().max(LIMITS.jobDescription),
@@ -319,18 +319,15 @@ const addOffer = defineTool({
         applyUrl: z.string().max(LIMITS.link).optional(),
         company: z.string().max(LIMITS.company).optional(),
         source: z.string().max(LIMITS.source).optional(),
-        applyMode: z.enum(APPLY_MODES).optional(),
         status: z.enum(["READY", "APPROVED", "SAVED"]).default("READY"),
         notes: z.string().max(LIMITS.notes).optional(),
     }),
     run: async (ctx: AgentContext, input) => {
-        // El dominio del formulario manda: así Indeed o Computrabajo no entran como formularios de Claude
-        const formUrl = input.applyUrl?.trim() || input.link?.trim();
-        const hostMode = formUrl ? applyModeForUrl(formUrl) : null;
-        const applyMode = hostMode === "UNSUPPORTED" ? "UNSUPPORTED" : input.applyMode ?? "EXTERNAL_FORM";
         const result = await createApplicationForProfile(ctx.profileId, {
             ...input,
-            applyMode,
+            // Quién envía el formulario no sale de lo que diga el agente: entra como formulario externo y
+            // createApplicationForProfile la deja manual si el dominio de la publicación o del formulario lo pide
+            applyMode: "EXTERNAL_FORM",
             source: input.source ?? "agent",
             detectedWords: [],
         });

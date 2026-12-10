@@ -61,15 +61,23 @@ function hostOf(url: string | null | undefined): string | null {
     }
 }
 
-/** Quién envía la postulación según el dominio del formulario. */
+/**
+ * Quién envía la postulación según el dominio del formulario. Un link que no se puede leer como dirección
+ * web (sin esquema, mal escrito, un mailto) no es un formulario que el agente pueda completar: queda manual.
+ * Quien guarda un link lo normaliza antes (normalizeLink) para que "www.sitio.com/oferta" tenga dominio.
+ */
 export function applyModeForUrl(url: string): ApplyMode {
-    let host: string;
-    try {
-        host = new URL(url).hostname.toLowerCase();
-    } catch {
-        return "EXTERNAL_FORM";
-    }
+    const host = hostOf(url);
+    if (!host) return "UNSUPPORTED";
     return isUnder(host, MANUAL_DOMAINS) ? "UNSUPPORTED" : "EXTERNAL_FORM";
+}
+
+/**
+ * Si una oferta la tiene que enviar el usuario mirando sus dos links, ya normalizados: alcanza con que la
+ * publicación o el formulario estén en un portal manual. Una oferta sin links no dice nada.
+ */
+export function isManualOffer(link: string | null | undefined, applyUrl: string | null | undefined): boolean {
+    return [link, applyUrl].some((url) => !!url && applyModeForUrl(url) === "UNSUPPORTED");
 }
 
 /** A dónde van los datos de una postulación: el dominio del formulario y si es un ATS conocido. */

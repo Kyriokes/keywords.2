@@ -93,6 +93,25 @@ describe("createApplicationForProfile", () => {
         expect(db.jobApplication.create.mock.calls.map(([call]) => call.data.applyMode)).toEqual(["UNSUPPORTED", "UNSUPPORTED", "EXTERNAL_FORM"]);
     });
 
+    it("clasifica con los links ya normalizados: uno sin esquema de un portal manual no pasa como formulario del agente", async () => {
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EXTERNAL_FORM", link: "www.linkedin.com/jobs/view/123" });
+        await createApplicationForProfile("profile-1", {
+            ...base, applyMode: "EXTERNAL_FORM", link: "https://acme.com/1", applyUrl: "ar.indeed.com/viewjob?jk=1",
+        });
+
+        const [first, second] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(first).toMatchObject({ link: "https://www.linkedin.com/jobs/view/123", applyMode: "UNSUPPORTED" });
+        expect(second).toMatchObject({ applyUrl: "https://ar.indeed.com/viewjob?jk=1", applyMode: "UNSUPPORTED" });
+    });
+
+    it("alcanza con que la publicación o el formulario estén en un portal manual para que la envíe el usuario", async () => {
+        await createApplicationForProfile("profile-1", {
+            ...base, applyMode: "EXTERNAL_FORM", link: "https://www.linkedin.com/jobs/view/1/", applyUrl: "https://acme.com/careers/1",
+        });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.applyMode).toBe("UNSUPPORTED");
+    });
+
     it("una postulación del historial, sin modo, no se clasifica por el dominio", async () => {
         await createApplicationForProfile("profile-1", { ...base, status: "APPLIED", link: "https://www.linkedin.com/jobs/view/1/" });
 

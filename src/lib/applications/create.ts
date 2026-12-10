@@ -6,7 +6,7 @@ import { isProviderId, type ProviderId } from "@/lib/ia/providers/ids";
 import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
-import { applyModeForUrl } from "./applyMode";
+import { isManualOffer } from "./applyMode";
 import { computeMatchScore } from "./prepare";
 import type { ApprovalOrigin } from "./status";
 import { LIMITS, createApplicationSchema, firstIssueMessage, parseApplicationStatus, type ActionResult } from "@/lib/validation";
@@ -36,6 +36,9 @@ const storageFull: Rejection = { ok: false, code: "STORAGE_FULL", message: STORA
  * Crea una postulación en el perfil indicado. La comparten la carga desde la app y el agente:
  * valida, respeta el máximo por perfil, evita links repetidos y clasifica título y keywords.
  * Si entra aprobada, `opts.approvedBy` deja anotado quién la aprobó.
+ *
+ * `data.applyMode` es lo que pide quien llama desde el servidor (la búsqueda lo calcula; la app y el agente
+ * mandan uno fijo): nunca se copia de lo que escribió el navegador o el agente. Sobre ese pedido manda el dominio.
  */
 export async function createApplicationForProfile(
     profileId: string,
@@ -49,10 +52,10 @@ export async function createApplicationForProfile(
     }
     const input = parsed.data;
     const provider = isProviderId(input.provider) ? input.provider : undefined;
-    // El dominio del formulario manda en todos los ingresos (la app, el agente, la búsqueda): una oferta de
-    // un portal manual nunca queda como formulario que completa el agente, diga lo que diga el pedido
-    const formUrl = input.applyUrl ?? input.link;
-    const applyMode = input.applyMode && formUrl && applyModeForUrl(formUrl) === "UNSUPPORTED" ? "UNSUPPORTED" : input.applyMode;
+    // El dominio manda en todos los ingresos (la app, el agente, la búsqueda): una oferta cuya publicación o
+    // cuyo formulario está en un portal manual nunca queda como formulario que completa el agente, diga lo que
+    // diga el pedido. Se mira acá, con los links que el schema ya normalizó ("www.linkedin.com/..." ya trae https).
+    const applyMode = input.applyMode && isManualOffer(input.link, input.applyUrl) ? "UNSUPPORTED" : input.applyMode;
 
     // Los controles y lo que hace falta para crearla no dependen entre sí: van en paralelo.
     // La búsqueda automática crea decenas por corrida y cada viaje a la base suma.
