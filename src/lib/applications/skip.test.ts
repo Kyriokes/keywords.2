@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const db = vi.hoisted(() => ({ jobApplication: { findMany: vi.fn(), update: vi.fn() } }));
+const db = vi.hoisted(() => ({ jobApplication: { findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn() } }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
 const dictionary = vi.hoisted(() => ({ detectKeywords: vi.fn() }));
@@ -11,12 +11,13 @@ vi.mock("@/lib/keywords/dictionary", () => dictionary);
 const preferences = vi.hoisted(() => ({ savePreference: vi.fn() }));
 vi.mock("@/lib/preferences/preferences", () => preferences);
 
-import { skipApplications } from "./skip";
+import { learnFromSkip, skipApplications, skipData } from "./skip";
 
 const QUEUE = ["READY", "APPROVED", "NEEDS_USER"];
 
 beforeEach(() => {
     vi.clearAllMocks();
+    db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
     dictionary.detectKeywords.mockResolvedValue([]);
     preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "PHP", created: true } });
 });
@@ -31,10 +32,18 @@ describe("skipApplications", () => {
         expect(db.jobApplication.findMany).toHaveBeenCalledWith(
             expect.objectContaining({ where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: QUEUE } } })
         );
-        expect(db.jobApplication.update).toHaveBeenCalledWith({
-            where: { id: "app-1" },
-            data: { status: "SKIPPED", skipReason: "TECH", skipDetail: "php", notes: "Remoto · match 63%\nDescartada: Tecnología que no tenés (php)" },
+        // La escritura repite el perfil y los estados permitidos: no alcanza con haberlos leído antes
+        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
+            where: { id: "app-1", profileId: "profile-1", status: { in: QUEUE } },
+            data: {
+                status: "SKIPPED",
+                approvedBy: null,
+                skipReason: "TECH",
+                skipDetail: "php",
+                notes: "Remoto · match 63%\nDescartada: Tecnología que no tenés (php)",
+            },
         });
+        expect(db.jobApplication.update).not.toHaveBeenCalled();
         expect(preferences.savePreference).toHaveBeenCalledWith("profile-1", {
             kind: "AVOID_TECH",
             value: "PHP",
@@ -68,7 +77,7 @@ describe("skipApplications", () => {
 
         const result = await skipApplications("profile-1", [{ id: "app-3" }], QUEUE);
 
-        expect(db.jobApplication.update.mock.calls[0][0].data).toMatchObject({ status: "SKIPPED", skipReason: null, skipDetail: null, notes: "Remoto\nDescartada" });
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toMatchObject({ status: "SKIPPED", skipReason: null, skipDetail: null, notes: "Remoto\nDescartada" });
         expect(preferences.savePreference).not.toHaveBeenCalled();
         expect(result).toEqual({ skipped: ["app-3"], learned: [] });
     });
@@ -76,7 +85,56 @@ describe("skipApplications", () => {
     it("ignora las ofertas que no son del perfil o no están en un estado permitido", async () => {
         db.jobApplication.findMany.mockResolvedValue([]);
         const result = await skipApplications("profile-1", [{ id: "app-de-otro", reason: "TECH", detail: "Go" }], QUEUE);
-        expect(db.jobApplication.update).not.toHaveBeenCalled();
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
         expect(result).toEqual({ skipped: [], learned: [] });
+    });
+
+    it("si la oferta cambió de estado entre la lectura y la escritura, no la pisa ni aprende de ella", async () => {
+        // La lectura la vio aprobada; cuando llega la escritura el agente ya la registró como enviada
+        db.jobApplication.findMany.mockResolvedValue([
+            { id: "app-enviada", company: "Acme", jobTitle: "Dev", notes: null },
+            { id: "app-2", company: "Fueled", jobTitle: "Dev", notes: null },
+        ]);
+        db.jobApplication.updateMany.mockImplementation(async ({ where }: { where: { id: string } }) => ({
+            count: where.id === "app-enviada" ? 0 : 1,
+        }));
+        preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p2", value: "Fueled", created: true } });
+
+        const result = await skipApplications(
+            "profile-1",
+            [
+                { id: "app-enviada", reason: "COMPANY" },
+                { id: "app-2", reason: "COMPANY" },
+            ],
+            QUEUE
+        );
+
+        expect(result).toEqual({ skipped: ["app-2"], learned: [{ kind: "AVOID_COMPANY", value: "Fueled" }] });
+        expect(preferences.savePreference).toHaveBeenCalledTimes(1);
+        expect(preferences.savePreference).not.toHaveBeenCalledWith("profile-1", expect.objectContaining({ value: "Acme" }));
+    });
+});
+
+describe("skipData y learnFromSkip (para quien escribe el descarte dentro de su propia transacción)", () => {
+    it("skipData arma lo que se escribe: estado, motivo, detalle recortado, línea en las notas y sin aprobación", () => {
+        expect(skipData("Remoto", { reason: "LANGUAGE", detail: "  alemán " })).toEqual({
+            status: "SKIPPED",
+            approvedBy: null,
+            skipReason: "LANGUAGE",
+            skipDetail: "alemán",
+            notes: "Remoto\nDescartada: Pide otro idioma (alemán)",
+        });
+    });
+
+    it("learnFromSkip guarda la preferencia de un descarte por tecnología o empresa y devuelve lo nuevo", async () => {
+        preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "Acme", created: true } });
+
+        expect(await learnFromSkip("profile-1", { reason: "COMPANY" }, { company: "Acme", jobTitle: "Dev" })).toEqual({
+            kind: "AVOID_COMPANY",
+            value: "Acme",
+        });
+        expect(await learnFromSkip("profile-1", { reason: "SALARY" }, { company: "Acme", jobTitle: "Dev" })).toBeNull();
+        expect(await learnFromSkip("profile-1", {}, { company: "Acme", jobTitle: "Dev" })).toBeNull();
+        expect(preferences.savePreference).toHaveBeenCalledTimes(1);
     });
 });
