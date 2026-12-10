@@ -336,7 +336,7 @@ model JobSearchSettings {
   workModes              String[]  @default(["REMOTE", "REMOTE_US_HOURS", "HYBRID"]) // Modalidades aceptadas; valores en src/lib/ingest/eligibility.ts
   seniorityPolicy        String    @default("FLEXIBLE") // Hasta qué nivel postular; valores en src/lib/ingest/eligibility.ts
   minRelocationSalaryUsd Int? // Sueldo publicado (USD por mes) que tiene que superar una oferta para aceptar mudarse; null = nunca
-  autoApproveMinScore    Int? // Match desde el que una oferta sin advertencias y con formulario externo entra aprobada; null = nunca
+  autoApproveMinScore    Int? // Match desde el que una oferta sin advertencias y con el formulario en un ATS conocido entra aprobada; null = nunca
   minSalaryUsdMonthly    Int? // Sueldo mínimo en USD por mes: una oferta que publica menos se descarta
   minSalaryArsMonthly    Int? // Sueldo mínimo en ARS por mes para ofertas locales (lo usa el agente, no el filtro)
   maxPerCompanyPerMonth  Int       @default(2) // Postulaciones a la misma empresa en 30 días

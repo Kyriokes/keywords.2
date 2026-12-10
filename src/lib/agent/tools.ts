@@ -765,7 +765,7 @@ const deletePreferenceTool = defineTool({
 const setSearchRules = defineTool({
     name: "set_search_rules",
     description:
-        "Cambia reglas de la búsqueda: autoApproveMinScore (match desde el que una oferta sin advertencias y con formulario externo entra aprobada sin pasar por la cola; null = nunca; desde acá solo se puede apagar o subir, activarla o bajarla es desde la app), minSalaryUsdMonthly (una oferta que publica menos se descarta; null = no mirar el sueldo), minSalaryArsMonthly (referencia para ofertas locales) y maxPerCompanyPerMonth (postulaciones a la misma empresa en 30 días). Solo se guarda lo que viene. Confirmá los valores con el usuario antes.",
+        "Cambia reglas de la búsqueda: autoApproveMinScore (match desde el que una oferta sin advertencias y con el formulario en un ATS conocido entra aprobada sin pasar por la cola; null = nunca; desde acá solo se puede apagar o subir, activarla o bajarla es desde la app), minSalaryUsdMonthly (una oferta que publica menos se descarta; null = no mirar el sueldo), minSalaryArsMonthly (referencia para ofertas locales) y maxPerCompanyPerMonth (postulaciones a la misma empresa en 30 días). Solo se guarda lo que viene. Confirmá los valores con el usuario antes.",
     input: searchRulesSchema,
     run: async (ctx: AgentContext, input) => {
         if (Object.values(input).every((value) => value === undefined)) throw new ToolError("Indicá al menos una regla para cambiar.");
