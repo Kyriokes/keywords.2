@@ -3,6 +3,7 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { withProfileLock } from "@/lib/profileLock"
 import {
   AGENT_TOKEN_TTL_MS,
   agentTokenExpiry,
@@ -59,37 +60,42 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
   const parsedName = tokenNameSchema.safeParse(name)
   if (!parsedName.success) return { ok: false, code: "INVALID_INPUT", message: "El nombre del token no es válido." }
   const label = parsedName.data
-  // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
   const now = new Date()
-  const active = await prisma.agentToken.count({
-    where: {
-      userId,
-      revokedAt: null,
-      OR: [
-        { expiresAt: { gt: now } },
-        { expiresAt: null, createdAt: { gt: new Date(now.getTime() - AGENT_TOKEN_TTL_MS) } }
-      ]
-    }
+  const token = generateAgentToken()
+  // Contar y crear con un candado por usuario (el mismo mecanismo que el del perfil, con otra clave):
+  // sin él, varios pedidos simultáneos leen el mismo conteo y pasan todos el máximo
+  const created = await withProfileLock(`agent-tokens:${userId}`, async (tx) => {
+    // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
+    const active = await tx.agentToken.count({
+      where: {
+        userId,
+        revokedAt: null,
+        OR: [
+          { expiresAt: { gt: now } },
+          { expiresAt: null, createdAt: { gt: new Date(now.getTime() - AGENT_TOKEN_TTL_MS) } }
+        ]
+      }
+    })
+    if (active >= LIMITS.agentTokens) return null
+
+    return tx.agentToken.create({
+      data: {
+        userId,
+        name: label,
+        tokenHash: hashAgentToken(token),
+        prefix: tokenDisplayPrefix(token),
+        expiresAt: new Date(now.getTime() + AGENT_TOKEN_TTL_MS)
+      },
+      select: { id: true, name: true, prefix: true, createdAt: true, expiresAt: true }
+    })
   })
-  if (active >= LIMITS.agentTokens) {
+  if (!created) {
     return {
       ok: false,
       code: "LIMIT_REACHED",
       message: `Podés tener hasta ${LIMITS.agentTokens} tokens activos. Revocá uno que no uses.`
     }
   }
-
-  const token = generateAgentToken()
-  const created = await prisma.agentToken.create({
-    data: {
-      userId,
-      name: label,
-      tokenHash: hashAgentToken(token),
-      prefix: tokenDisplayPrefix(token),
-      expiresAt: new Date(now.getTime() + AGENT_TOKEN_TTL_MS)
-    },
-    select: { id: true, name: true, prefix: true, createdAt: true, expiresAt: true }
-  })
 
   revalidatePath("/user/connect")
   return {

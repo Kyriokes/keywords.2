@@ -122,33 +122,24 @@ export async function deleteCV(cvId: string) {
 
   if (!profile) throw new Error("Profile not found")
 
-  // Verify ownership
-  const cv = await prisma.cV.findUnique({
-    where: { id: cvId }
-  })
+  const profileId = profile.id
+  // Con el candado del perfil: borrar y elegir el nuevo activo no se cruza con otra subida, borrado o elección
+  await withProfileLock(profileId, async (tx) => {
+    const cv = await tx.cV.findFirst({ where: { id: cvId, profileId }, select: { isPrimary: true } })
+    if (!cv) throw new Error("CV not found or unauthorized")
 
-  if (!cv || cv.profileId !== profile.id) {
-    throw new Error("CV not found or unauthorized")
-  }
+    await tx.cV.deleteMany({ where: { id: cvId, profileId } })
 
-  await prisma.cV.delete({
-    where: { id: cvId }
-  })
-
-  // If deleted CV was primary, try to assign a new one
-  if (cv.isPrimary) {
-    const nextCv = await prisma.cV.findFirst({
-        where: { profileId: profile.id },
-        orderBy: { uploadDate: 'desc' }
-    })
-
-    if (nextCv) {
-        await prisma.cV.update({
-            where: { id: nextCv.id },
-            data: { isPrimary: true }
-        })
+    // If deleted CV was primary, try to assign a new one
+    if (cv.isPrimary) {
+      const nextCv = await tx.cV.findFirst({
+        where: { profileId },
+        orderBy: { uploadDate: 'desc' },
+        select: { id: true }
+      })
+      if (nextCv) await tx.cV.updateMany({ where: { id: nextCv.id, profileId }, data: { isPrimary: true } })
     }
-  }
+  })
 
   revalidatePath('/user/profile')
   return { success: true }
@@ -165,18 +156,15 @@ export async function setPrimaryCV(cvId: string) {
 
   if (!profile) throw new Error("Profile not found")
 
-  await prisma.$transaction([
-    // Unset current primary
-    prisma.cV.updateMany({
-      where: { profileId: profile.id, isPrimary: true },
-      data: { isPrimary: false }
-    }),
-    // Set new primary
-    prisma.cV.update({
-      where: { id: cvId, profileId: profile.id },
-      data: { isPrimary: true }
-    })
-  ])
+  const profileId = profile.id
+  // Con el candado del perfil: dos elecciones simultáneas no dejan dos CV activos
+  await withProfileLock(profileId, async (tx) => {
+    // Primero el elegido, filtrado por perfil: un id ajeno o ya borrado no cambia nada
+    const { count } = await tx.cV.updateMany({ where: { id: cvId, profileId }, data: { isPrimary: true } })
+    if (count === 0) throw new Error("CV not found or unauthorized")
+    // Todos los demás, no solo el que figuraba como activo: si habían quedado dos, acá se corrige
+    await tx.cV.updateMany({ where: { profileId, id: { not: cvId } }, data: { isPrimary: false } })
+  })
 
   revalidatePath('/user/profile')
   return { success: true }

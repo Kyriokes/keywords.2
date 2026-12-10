@@ -50,3 +50,55 @@ describe("ids que manda el navegador", () => {
         expect(db.cV.deleteMany).not.toHaveBeenCalled();
     });
 });
+
+describe("setPrimaryCV", () => {
+    it("con el candado del perfil marca el elegido y desmarca todos los demás, no solo el que figuraba como activo", async () => {
+        expect(await setPrimaryCV("cv-2")).toEqual({ success: true });
+
+        expect(db.cV.updateMany.mock.calls.map((call) => call[0])).toEqual([
+            { where: { id: "cv-2", profileId: "profile-1" }, data: { isPrimary: true } },
+            { where: { profileId: "profile-1", id: { not: "cv-2" } }, data: { isPrimary: false } },
+        ]);
+        // Dos elecciones simultáneas esperan una a la otra: la segunda ve lo que dejó la primera
+        expect(db.$transaction).toHaveBeenCalledTimes(1);
+        expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.cV.updateMany.mock.invocationCallOrder[0]);
+    });
+
+    it("un CV que no es del perfil no cambia cuál es el activo", async () => {
+        db.cV.updateMany.mockResolvedValue({ count: 0 });
+
+        await expect(setPrimaryCV("cv-de-otro")).rejects.toThrow("CV not found or unauthorized");
+        expect(db.cV.updateMany).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("deleteCV", () => {
+    it("borra con el candado del perfil y, si era el activo, pasa a serlo el más reciente", async () => {
+        db.cV.findFirst.mockResolvedValueOnce({ isPrimary: true }).mockResolvedValueOnce({ id: "cv-3" });
+
+        expect(await deleteCV("cv-1")).toEqual({ success: true });
+
+        expect(db.cV.findFirst.mock.calls[0][0].where).toEqual({ id: "cv-1", profileId: "profile-1" });
+        expect(db.cV.deleteMany).toHaveBeenCalledWith({ where: { id: "cv-1", profileId: "profile-1" } });
+        expect(db.cV.findFirst.mock.calls[1][0]).toMatchObject({ where: { profileId: "profile-1" }, orderBy: { uploadDate: "desc" } });
+        expect(db.cV.updateMany).toHaveBeenCalledWith({ where: { id: "cv-3", profileId: "profile-1" }, data: { isPrimary: true } });
+        expect(db.$transaction).toHaveBeenCalledTimes(1);
+        expect(db.$executeRaw.mock.invocationCallOrder[0]).toBeLessThan(db.cV.findFirst.mock.invocationCallOrder[0]);
+    });
+
+    it("si el borrado no era el activo, no toca cuál lo es", async () => {
+        db.cV.findFirst.mockResolvedValueOnce({ isPrimary: false });
+
+        await deleteCV("cv-1");
+
+        expect(db.cV.deleteMany).toHaveBeenCalledTimes(1);
+        expect(db.cV.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("no borra un CV que no es del perfil", async () => {
+        db.cV.findFirst.mockResolvedValue(null);
+
+        await expect(deleteCV("cv-de-otro")).rejects.toThrow("CV not found or unauthorized");
+        expect(db.cV.deleteMany).not.toHaveBeenCalled();
+    });
+});
