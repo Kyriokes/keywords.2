@@ -201,6 +201,7 @@ model JobApplication {
   notes      String?   @db.Text
   skipReason String? // Por qué se descartó; valores en src/lib/applications/skipReasons.ts (SKIP_REASONS)
   skipDetail String? // Qué lo motivó: la tecnología, la empresa o la frase ("Go", "alemán")
+  approvedBy String? // Quién la aprobó: USER, AGENT o AUTO; valores en src/lib/applications/status.ts (APPROVAL_ORIGINS)
 
   // Versión del CV adaptada para esta oferta, si se usó una
   cvVariantId String?

@@ -28,6 +28,14 @@ export const STATUS_COLOR_CLASS: Record<ApplicationStatusValue, string> = {
     SKIPPED: "text-muted-foreground",
 };
 
+/**
+ * Quién aprobó una postulación (columna `approvedBy`): el usuario en la web, el agente por MCP o la
+ * aprobación automática de la búsqueda. Lo que aprueba el agente es un consentimiento que solo él declara.
+ */
+export const APPROVAL_ORIGINS = ["USER", "AGENT", "AUTO"] as const;
+
+export type ApprovalOrigin = (typeof APPROVAL_ORIGINS)[number];
+
 export function isApplicationStatus(value: unknown): value is ApplicationStatusValue {
     return typeof value === "string" && Object.hasOwn(STATUS_LABELS, value);
 }
