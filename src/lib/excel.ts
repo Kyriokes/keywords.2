@@ -81,7 +81,7 @@ const continuation = (header: string, part: number) => (part === 0 ? header : `$
  * Arma una hoja con las columnas en el orden de `headers`. Un texto más largo que una celda sigue en
  * columnas de continuación al lado de la suya, así ninguna fila impide generar el archivo ni se recorta.
  */
-function sheetFromRows(headers: string[], rows: Array<Record<string, CellValue>>): XLSX.WorkSheet {
+function sheetFromRows(headers: string[], rows: Array<Record<string, CellValue>>, widths: Record<string, number> = {}): XLSX.WorkSheet {
     const cellsPerColumn = new Map(headers.map((header) => [header, 1]));
     const spread = rows.map((row) => {
         const cells: Record<string, CellValue> = {};
@@ -99,8 +99,11 @@ function sheetFromRows(headers: string[], rows: Array<Record<string, CellValue>>
         }
         return cells;
     });
-    const header = headers.flatMap((name) => Array.from({ length: cellsPerColumn.get(name) ?? 1 }, (_, index) => continuation(name, index)));
-    return XLSX.utils.json_to_sheet(spread, { header });
+    // Cada columna, repetida tantas veces como celdas necesita
+    const columns = headers.flatMap((name) => Array.from({ length: cellsPerColumn.get(name) ?? 1 }, (_, index) => ({ name, index })));
+    const sheet = XLSX.utils.json_to_sheet(spread, { header: columns.map(({ name, index }) => continuation(name, index)) });
+    if (Object.keys(widths).length > 0) sheet["!cols"] = columns.map(({ name }) => ({ wch: widths[name] ?? 30 }));
+    return sheet;
 }
 
 /** Texto de una columna junto con el de sus columnas de continuación. */
@@ -218,9 +221,7 @@ export function buildBackupWorkbook(applications: JobApplication[], cvs: BackupC
         Keywords: cv.keywords.join(KEYWORD_SEPARATOR),
         Text: cv.text,
     }));
-    const wsCvs = sheetFromRows(CV_HEADERS, cvRows);
-    wsCvs["!cols"] = CV_HEADERS.map((header) => ({ wch: header === "Text" ? 100 : 30 }));
-    XLSX.utils.book_append_sheet(wb, wsCvs, "CVs");
+    XLSX.utils.book_append_sheet(wb, sheetFromRows(CV_HEADERS, cvRows, { Text: 100 }), "CVs");
 
     return wb;
 }

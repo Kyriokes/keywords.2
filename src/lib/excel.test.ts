@@ -148,6 +148,10 @@ describe("respaldo en Excel", () => {
             "File Path": "C:\\cv\\cv.pdf",
         });
         expect((await importFromExcel(toFile(workbook))).cvs[0].keywords).toEqual(keywords);
+        // El ancho de cada columna sigue a su título aunque las keywords ocupen varias celdas
+        const titles = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets["CVs"], { header: 1 })[0];
+        expect(titles.slice(5)).toEqual(["Keywords", "Keywords (2)", "Keywords (3)", "Keywords (4)", "Keywords (5)", "Text"]);
+        expect(workbook.Sheets["CVs"]["!cols"]?.map((column) => column.wch)).toEqual([30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 100]);
     });
 
     it("una oferta de la cola vuelve a la cola solo si el archivo dice que la completa el agente y trae un link", async () => {
