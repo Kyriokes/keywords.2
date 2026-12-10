@@ -1,5 +1,5 @@
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 
 export class DeepSeekProvider implements AiProvider {
@@ -19,7 +19,7 @@ export class DeepSeekProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const completion = await this.client.chat.completions.create({
                 messages: [
@@ -27,11 +27,12 @@ export class DeepSeekProvider implements AiProvider {
                 ],
                 model: this.model,
                 temperature: 0,
-                max_tokens: 1024,
+                max_tokens: MAX_OUTPUT_TOKENS,
                 stream: false
             }, { signal: opts.signal });
 
-            return completion.choices[0]?.message?.content || "";
+            const choice = completion.choices[0];
+            return { text: choice?.message?.content || "", truncated: choice?.finish_reason === "length" };
         } catch (error) {
             console.error("DeepSeek Provider Error:", error);
             throw error;

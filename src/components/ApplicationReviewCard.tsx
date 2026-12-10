@@ -137,6 +137,10 @@ function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
                         ? `Límite diario alcanzado (${result.usedToday}/${result.limit}). No se puede reintentar hoy.`
                         : result.code === "RATE_LIMITED"
                         ? "Hiciste muchos análisis seguidos. Esperá un minuto y volvé a intentar."
+                        : result.code === "AI_TRUNCATED"
+                        ? "La respuesta de la otra IA quedó cortada: la oferta nombra demasiadas tecnologías. Este intento no se descontó."
+                        : result.code === "AI_INVALID"
+                        ? "La otra IA devolvió una respuesta que no se pudo leer. Probá de nuevo."
                         : "Error al reintentar. Quizás no hay más IAs disponibles.",
                 });
                 return;

@@ -1,5 +1,5 @@
 import { CohereClient } from "cohere-ai";
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
 import { PROVIDER_TIMEOUT_MS } from "./limits";
 
 // El SDK reintenta dos veces por su cuenta y espera hasta cinco minutos: acá no
@@ -19,7 +19,7 @@ export class CohereProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const chatResponse = await this.client.chat({
                 model: this.model,
@@ -27,7 +27,7 @@ export class CohereProvider implements AiProvider {
                 temperature: 0,
             }, { ...REQUEST_OPTIONS, abortSignal: opts.signal });
 
-            return chatResponse.text;
+            return { text: chatResponse.text, truncated: chatResponse.finishReason === "MAX_TOKENS" };
         } catch (error) {
             console.error("Cohere Provider Error:", error);
             throw error;

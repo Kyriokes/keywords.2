@@ -1,6 +1,6 @@
 import { Mistral } from '@mistralai/mistralai';
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class MistralProvider implements AiProvider {
     id = "mistral";
@@ -17,7 +17,7 @@ export class MistralProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const chatResponse = await this.client.chat.complete({
                 model: this.model,
@@ -25,17 +25,17 @@ export class MistralProvider implements AiProvider {
                     { role: "user", content: prompt }
                 ],
                 temperature: 0,
-                maxTokens: 1024,
+                maxTokens: MAX_OUTPUT_TOKENS,
             }, { signal: opts.signal });
 
             // Acceso al contenido de la respuesta
-            const content = chatResponse.choices?.[0]?.message?.content;
-            
+            const choice = chatResponse.choices?.[0];
+            const content = choice?.message?.content;
+            // "model_length" es el mismo corte, cuando el tope lo pone el modelo y no el pedido
+            const truncated = choice?.finishReason === "length" || choice?.finishReason === "model_length";
+
             // Mistral puede devolver contenido como string o array de fragmentos
-            if (typeof content === 'string') {
-                return content;
-            }
-            return "";
+            return { text: typeof content === 'string' ? content : "", truncated };
         } catch (error) {
             console.error("Mistral Provider Error:", error);
             throw error;

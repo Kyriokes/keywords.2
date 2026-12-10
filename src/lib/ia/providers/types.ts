@@ -8,9 +8,15 @@ export interface GenerateOptions {
     signal?: AbortSignal;
 }
 
+export interface GenerateResult {
+    text: string;
+    /** El modelo llegó al máximo de tokens de salida: el texto quedó cortado. */
+    truncated: boolean;
+}
+
 export interface AiProvider {
     id: string;
     name: string;
-    generate(prompt: string, opts?: GenerateOptions): Promise<string>;
+    generate(prompt: string, opts?: GenerateOptions): Promise<GenerateResult>;
     checkHealth(): Promise<HealthCheckResult>;
 }

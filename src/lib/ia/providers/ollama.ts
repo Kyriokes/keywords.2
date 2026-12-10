@@ -1,5 +1,5 @@
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class OllamaProvider implements AiProvider {
     id = "ollama";
@@ -13,12 +13,12 @@ export class OllamaProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         const body = {
             model: this.model,
             prompt,
             temperature: 0,
-            max_tokens: 800,
+            max_tokens: MAX_OUTPUT_TOKENS,
             stream: false
         };
 
@@ -42,7 +42,7 @@ export class OllamaProvider implements AiProvider {
             }
 
             const json = await res.json();
-            return json.response || "";
+            return { text: json.response || "", truncated: json.done_reason === "length" };
         } finally {
             clearTimeout(id);
         }

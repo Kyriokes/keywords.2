@@ -1,4 +1,4 @@
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
 import { PROVIDER_TIMEOUT_MS } from "./limits";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 
@@ -14,12 +14,12 @@ export class GeminiProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const model = this.client.getGenerativeModel({ model: this.model });
             const result = await model.generateContent(prompt, { signal: opts.signal, timeout: PROVIDER_TIMEOUT_MS });
             const response = await result.response;
-            return response.text();
+            return { text: response.text(), truncated: response.candidates?.[0]?.finishReason === "MAX_TOKENS" };
         } catch (error) {
             console.error("Gemini Provider Error:", error);
             throw error;

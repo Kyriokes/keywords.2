@@ -1,5 +1,5 @@
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import Groq from "groq-sdk";
 
 export class GroqProvider implements AiProvider {
@@ -18,7 +18,7 @@ export class GroqProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const chatCompletion = await this.client.chat.completions.create({
                 messages: [
@@ -26,11 +26,12 @@ export class GroqProvider implements AiProvider {
                 ],
                 model: this.model,
                 temperature: 0,
-                max_tokens: 1024,
+                max_tokens: MAX_OUTPUT_TOKENS,
                 stream: false
             }, { signal: opts.signal });
 
-            return chatCompletion.choices[0]?.message?.content || "";
+            const choice = chatCompletion.choices[0];
+            return { text: choice?.message?.content || "", truncated: choice?.finish_reason === "length" };
         } catch (error) {
             console.error("Groq Provider Error:", error);
             throw error;

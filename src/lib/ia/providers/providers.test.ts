@@ -60,24 +60,28 @@ import { DeepSeekProvider } from "./deepseek";
 import { GeminiProvider } from "./gemini";
 import { GroqProvider } from "./groq";
 import { HuggingFaceProvider } from "./huggingface";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import { MistralProvider } from "./mistral";
 import { OllamaProvider } from "./ollama";
 import { OpenRouterProvider } from "./openrouter";
 import type { AiProvider } from "./types";
+import { LIMITS } from "@/lib/validation";
 
 type Call = ReturnType<typeof vi.fn>;
 const fetchMock = vi.fn();
 
-const chatReply = (content: string) => ({ choices: [{ message: { content }, finish_reason: "stop" }] });
+const chatReply = (content: string, truncated = false) => ({ choices: [{ message: { content }, finish_reason: truncated ? "length" : "stop" }] });
+const first = (args: unknown[]) => args[0] as Record<string, unknown>;
 
 interface Spec {
     name: string;
     make: () => AiProvider;
     /** El método del SDK (o fetch) por el que sale el pedido. */
     call: Call;
-    /** Una respuesta normal de ese SDK con el texto dado. */
-    reply: (text: string) => unknown;
+    /** Una respuesta de ese SDK con el texto dado; con `truncated`, cortada por llegar al máximo de tokens. */
+    reply: (text: string, truncated?: boolean) => unknown;
+    /** El máximo de tokens de salida que se le pidió; undefined en los que no fijan tope. */
+    maxTokensOf?: (args: unknown[]) => unknown;
     /** La señal de corte que recibió el SDK en su última llamada. */
     signalOf: (args: unknown[]) => AbortSignal | undefined;
 }
@@ -85,44 +89,80 @@ interface Spec {
 const second = (args: unknown[]) => args[1] as Record<string, unknown> | undefined;
 
 const SPECS: Spec[] = [
-    { name: "groq", make: () => new GroqProvider("key"), call: sdk.groq.create, reply: chatReply, signalOf: (args) => second(args)?.signal as AbortSignal },
-    { name: "cerebras", make: () => new CerebrasProvider("key"), call: sdk.openai.create, reply: chatReply, signalOf: (args) => second(args)?.signal as AbortSignal },
-    { name: "deepseek", make: () => new DeepSeekProvider("key"), call: sdk.openai.create, reply: chatReply, signalOf: (args) => second(args)?.signal as AbortSignal },
-    { name: "openrouter", make: () => new OpenRouterProvider("key"), call: sdk.openai.create, reply: chatReply, signalOf: (args) => second(args)?.signal as AbortSignal },
+    {
+        name: "groq",
+        make: () => new GroqProvider("key"),
+        call: sdk.groq.create,
+        reply: chatReply,
+        signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).max_tokens,
+    },
+    {
+        name: "cerebras",
+        make: () => new CerebrasProvider("key"),
+        call: sdk.openai.create,
+        reply: chatReply,
+        signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).max_tokens,
+    },
+    {
+        name: "deepseek",
+        make: () => new DeepSeekProvider("key"),
+        call: sdk.openai.create,
+        reply: chatReply,
+        signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).max_tokens,
+    },
+    {
+        name: "openrouter",
+        make: () => new OpenRouterProvider("key"),
+        call: sdk.openai.create,
+        reply: chatReply,
+        signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).max_tokens,
+    },
     {
         name: "huggingface",
         make: () => new HuggingFaceProvider("key"),
         call: sdk.huggingface.chatCompletion,
         reply: chatReply,
         signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).max_tokens,
     },
     {
         name: "mistral",
         make: () => new MistralProvider("key"),
         call: sdk.mistral.complete,
-        reply: (content) => ({ choices: [{ message: { content }, finishReason: "stop" }] }),
+        reply: (content, truncated) => ({ choices: [{ message: { content }, finishReason: truncated ? "length" : "stop" }] }),
         signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => first(args).maxTokens,
     },
     {
         name: "cohere",
         make: () => new CohereProvider("key"),
         call: sdk.cohere.chat,
-        reply: (text) => ({ text, finishReason: "COMPLETE" }),
+        reply: (text, truncated) => ({ text, finishReason: truncated ? "MAX_TOKENS" : "COMPLETE" }),
         signalOf: (args) => second(args)?.abortSignal as AbortSignal,
     },
     {
         name: "gemini",
         make: () => new GeminiProvider("key"),
         call: sdk.gemini.generateContent,
-        reply: (text) => ({ response: { text: () => text, candidates: [{ finishReason: "STOP" }] } }),
+        reply: (text, truncated) => ({ response: { text: () => text, candidates: [{ finishReason: truncated ? "MAX_TOKENS" : "STOP" }] } }),
         signalOf: (args) => second(args)?.signal as AbortSignal,
     },
     {
         name: "ollama",
         make: () => new OllamaProvider(),
         call: fetchMock,
-        reply: (response) => ({ ok: true, status: 200, json: async () => ({ response, done_reason: "stop" }), text: async () => "" }),
+        reply: (response, truncated) => ({
+            ok: true,
+            status: 200,
+            json: async () => ({ response, done_reason: truncated ? "length" : "stop" }),
+            text: async () => "",
+        }),
         signalOf: (args) => second(args)?.signal as AbortSignal,
+        maxTokensOf: (args) => JSON.parse(String(second(args)?.body)).max_tokens,
     },
 ];
 
@@ -144,8 +184,15 @@ describe.each(SPECS)("proveedor $name", ({ make, call, reply, signalOf }) => {
     it("devuelve el texto que generó el modelo", async () => {
         call.mockResolvedValue(reply("listo"));
 
-        expect(await make().generate("hola")).toBe("listo");
+        expect(await make().generate("hola")).toEqual({ text: "listo", truncated: false });
     });
+
+    it("avisa cuando la respuesta quedó cortada por llegar al máximo de tokens", async () => {
+        call.mockResolvedValue(reply('{ "palabrasClave": [ { "nombre": "Rea', true));
+
+        expect(await make().generate("hola")).toEqual({ text: '{ "palabrasClave": [ { "nombre": "Rea', truncated: true });
+    });
+
 
     it("le pasa al SDK la señal de corte: al abortarla el pedido deja de correr", async () => {
         call.mockResolvedValue(reply("listo"));
@@ -158,6 +205,17 @@ describe.each(SPECS)("proveedor $name", ({ make, call, reply, signalOf }) => {
         expect(signal?.aborted).toBe(false);
         controller.abort();
         expect(signal?.aborted).toBe(true);
+    });
+});
+
+// Cohere y Gemini no fijan un máximo de salida: usan el del modelo
+describe.each(SPECS.filter((spec) => spec.maxTokensOf))("proveedor $name", ({ make, call, reply, maxTokensOf }) => {
+    it("pide lugar para una respuesta con el máximo de keywords", async () => {
+        call.mockResolvedValue(reply("listo"));
+
+        await make().generate("hola");
+
+        expect(maxTokensOf?.(call.mock.calls[0])).toBe(MAX_OUTPUT_TOKENS);
     });
 });
 
@@ -215,5 +273,18 @@ describe("reintentos y esperas propias de los SDK", () => {
         for (const [, options] of sdk.gemini.generateContent.mock.calls) {
             expect(options).toEqual(expect.objectContaining({ timeout: PROVIDER_TIMEOUT_MS }));
         }
+    });
+});
+
+describe("MAX_OUTPUT_TOKENS", () => {
+    it("alcanza para el análisis más largo que se acepta: el máximo de keywords con nombres largos", () => {
+        const response = {
+            puesto: "Desarrollador Full Stack Semi Senior con orientación a producto",
+            palabrasClave: Array.from({ length: LIMITS.applicationKeywords }, (_, i) => ({ nombre: `Control de Calidad ${i}`, cantidad: 12 })),
+        };
+        // Estimación conservadora: un token cada tres caracteres del JSON con sangría
+        const tokens = Math.ceil(JSON.stringify(response, null, 2).length / 3);
+
+        expect(MAX_OUTPUT_TOKENS).toBeGreaterThanOrEqual(tokens);
     });
 });

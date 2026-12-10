@@ -1,5 +1,5 @@
-import { AiProvider, GenerateOptions, HealthCheckResult } from "./types";
-import { PROVIDER_TIMEOUT_MS } from "./limits";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
 
@@ -25,7 +25,7 @@ export class OpenRouterProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string, opts: GenerateOptions = {}): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             // Nemotron razona por defecto y gasta los max_tokens pensando: la respuesta llega vacía.
             // `reasoning` es un parámetro propio de OpenRouter, por eso no está en los tipos del SDK.
@@ -35,13 +35,14 @@ export class OpenRouterProvider implements AiProvider {
                 ],
                 model: this.model,
                 temperature: 0,
-                max_tokens: 1024,
+                max_tokens: MAX_OUTPUT_TOKENS,
                 stream: false,
                 reasoning: { enabled: false }
             };
             const completion = await this.client.chat.completions.create(params, { signal: opts.signal });
 
-            return completion.choices[0]?.message?.content || "";
+            const choice = completion.choices[0];
+            return { text: choice?.message?.content || "", truncated: choice?.finish_reason === "length" };
         } catch (error) {
             console.error("OpenRouter Provider Error:", error);
             throw error;

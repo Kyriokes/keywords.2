@@ -124,6 +124,12 @@ export default function AddJobPage() {
                     toast.error("El servidor de IA no responde. Esperá un momento y volvé a intentar.");
                 } else if (result.code === "RATE_LIMITED") {
                     toast.error("Hiciste muchos análisis seguidos. Esperá un minuto y volvé a intentar.");
+                } else if (result.code === "AI_TRUNCATED") {
+                    toast.error("La oferta nombra demasiadas tecnologías y la respuesta de la IA quedó cortada. Probá con un texto más corto; este análisis no se descontó.", { duration: 8000 });
+                } else if (result.code === "AI_INVALID") {
+                    toast.error("La IA devolvió una respuesta que no se pudo leer. Volvé a intentar.");
+                    // La IA respondió: el análisis se descontó aunque no haya servido
+                    setQuota(prev => prev && !prev.isAdmin ? { ...prev, used: prev.used + 1 } : prev);
                 } else if (result.code === "UNAUTHENTICATED") {
                     toast.error("Tu sesión expiró. Volvé a iniciar sesión.");
                 } else {

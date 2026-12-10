@@ -9,6 +9,17 @@ export class ProviderTimeoutError extends Error {
 }
 
 /**
+ * El proveedor respondió, pero el texto quedó cortado por llegar al máximo de tokens de salida y quien lo
+ * pidió necesita el texto entero (un JSON a medias no se puede leer).
+ */
+export class ProviderTruncatedError extends Error {
+    constructor(providerId: string) {
+        super(`${providerId} devolvió la respuesta cortada`);
+        this.name = "ProviderTruncatedError";
+    }
+}
+
+/**
  * - "outage": el proveedor está caído o mal configurado (5xx, red, credenciales). Se lo pausa.
  * - "rate_limit": la key llegó a su límite de pedidos (429). El proveedor anda: alcanza con esperar un momento.
  * - "timeout": no contestó a tiempo. Puede ser el proveedor o un prompt muy largo: uno solo no alcanza para pausarlo.
