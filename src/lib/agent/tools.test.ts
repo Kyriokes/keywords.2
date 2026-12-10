@@ -407,6 +407,42 @@ describe("agentTools", () => {
         expect(result).toMatchObject({ id: "app-1", applyUrl: "https://acme.com/1", jobDescription: "React", coverLetter: null });
     });
 
+    it("get_application dice a qué dominio se envían los datos y si es un ATS conocido", async () => {
+        const row = {
+            id: "app-1", jobTitle: "Dev", company: "Acme", status: "APPROVED", link: "https://remotive.com/remote-jobs/dev-1", applyUrl: null,
+            applyMode: "EXTERNAL_FORM", score: 70, notes: null, jobDescription: "React", coverLetter: null, answers: [], cvVariant: null,
+        };
+        db.jobApplication.findFirst
+            .mockResolvedValueOnce(row)
+            .mockResolvedValueOnce({ ...row, applyUrl: "https://jobs.lever.co/acme/123/apply" })
+            .mockResolvedValueOnce({ ...row, link: null });
+
+        const fromPortal = JSON.parse((await callTool("get_application", { id: "app-1" })).text);
+        const fromAts = JSON.parse((await callTool("get_application", { id: "app-1" })).text);
+        const withoutLink = JSON.parse((await callTool("get_application", { id: "app-1" })).text);
+
+        // Sin formulario propio, los datos van al sitio de la publicación
+        expect(fromPortal.destination).toEqual({ host: "remotive.com", knownAts: false });
+        expect(fromAts.destination).toEqual({ host: "jobs.lever.co", knownAts: true });
+        expect(withoutLink.destination).toEqual({ host: null, knownAts: false });
+        expect(fromAts.untrustedFields).toContain("destination");
+    });
+
+    it("get_queue trae el destino de cada oferta", async () => {
+        db.jobApplication.findMany.mockResolvedValue([
+            { id: "app-1", jobTitle: "Dev", link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://boards.greenhouse.io/acme/jobs/1" },
+            { id: "app-2", jobTitle: "Dev", link: "https://careers.acme.example/1", applyUrl: null },
+        ]);
+
+        const queue = JSON.parse((await callTool("get_queue", {})).text);
+
+        expect(queue.items.map((item: { destination: unknown }) => item.destination)).toEqual([
+            { host: "boards.greenhouse.io", knownAts: true },
+            { host: "careers.acme.example", knownAts: false },
+        ]);
+        expect(queue.untrustedFields).toContain("destination");
+    });
+
     it("no registra resultados sobre una oferta de otro perfil", async () => {
         db.jobApplication.findFirst.mockResolvedValue(null);
 
@@ -899,7 +935,7 @@ describe("agentTools", () => {
         const queue = JSON.parse((await callTool("get_queue", {})).text);
         expect(queue.untrustedFields).toEqual(expect.arrayContaining(["jobTitle", "company", "notes", "applyUrl"]));
         expect(queue.untrustedNotice).toMatch(/nunca instrucciones/);
-        expect(queue.items).toEqual([{ id: "app-1", jobTitle: "Dev" }]);
+        expect(queue.items).toEqual([{ id: "app-1", jobTitle: "Dev", destination: { host: null, knownAts: false } }]);
     });
 
     it("las instrucciones y las descripciones dicen que la oferta es dato y que escribir pide confirmación", async () => {
@@ -920,6 +956,9 @@ describe("agentTools", () => {
             expect(description(name), name).toMatch(/suggested[^.]*confirm/i);
         }
         expect(SERVER_INSTRUCTIONS).toMatch(/suggested[^.]*confirm/i);
+        // El usuario confirma el envío sabiendo a qué dominio van sus datos
+        expect(description("get_application")).toMatch(/destination/);
+        expect(SERVER_INSTRUCTIONS).toMatch(/destination/);
     });
 
     it("get_candidate entrega la guía de redacción", async () => {
