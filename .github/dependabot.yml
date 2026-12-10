@@ -1,0 +1,15 @@
+# Avisa de dependencias con vulnerabilidades o desactualizadas y propone el cambio en un pull request.
+version: 2
+updates:
+  # Paquetes de la app (pnpm usa el ecosistema "npm")
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+
+  # Acciones que usa la integración continua (.github/workflows)
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
