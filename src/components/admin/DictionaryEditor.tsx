@@ -8,12 +8,18 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  blockKeyword,
+  deleteKeywordAlias,
+  getKeywordAliases,
   searchDictionaryEntries,
+  unapproveKeyword,
   unblockKeyword,
   updateKeyword,
   type DictionaryEntry,
+  type KeywordAliasInfo,
 } from "@/actions/dictionary-actions";
 import { CATEGORY_LABELS, KEYWORD_CATEGORIES, type KeywordCategory } from "@/lib/keywords/categories";
+import { exactSpelling } from "@/lib/keywords/core";
 
 export function DictionaryEditor() {
   const [query, setQuery] = useState("");
@@ -40,7 +46,8 @@ export function DictionaryEditor() {
       <CardHeader>
         <CardTitle>Entradas del diccionario</CardTitle>
         <CardDescription>
-          Buscá una entrada para cambiarle el nombre o la categoría, o para desbloquear un término.
+          Buscá una entrada para cambiarle el nombre, la categoría o los alias, para sacarla del diccionario o
+          bloquearla, o para desbloquear un término.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -70,9 +77,23 @@ export function DictionaryEditor() {
 export function EntryRow({ entry, onChanged }: { entry: DictionaryEntry; onChanged: () => void }) {
   const [name, setName] = useState(entry.name);
   const [category, setCategory] = useState<KeywordCategory>(entry.category);
+  const [exact, setExact] = useState(entry.exact);
+  // null mientras la lista de alias está cerrada
+  const [aliases, setAliases] = useState<KeywordAliasInfo[] | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const hasChanges = name.trim() !== entry.name || category !== entry.category;
+  // La escritura exacta solo se puede pedir para un nombre de una sola palabra
+  const exactName = exactSpelling(name);
+  const useExact = exact && exactName !== null;
+  const hasChanges = name.trim() !== entry.name || category !== entry.category || useExact !== entry.exact;
+
+  const loadAliases = async () => {
+    try {
+      setAliases(await getKeywordAliases(entry.id));
+    } catch {
+      toast.error("No se pudieron cargar los alias.");
+    }
+  };
 
   const run = async (action: ReturnType<typeof updateKeyword>, done: string) => {
     setBusy(true);
@@ -84,8 +105,28 @@ export function EntryRow({ entry, onChanged }: { entry: DictionaryEntry; onChang
       }
       toast.success(done);
       onChanged();
+      // Renombrar suma un alias y cambiar la escritura lo modifica: la lista abierta se vuelve a leer
+      if (aliases) await loadAliases();
     } catch {
       toast.error("No se pudo guardar el cambio.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const removeAlias = async (alias: KeywordAliasInfo) => {
+    setBusy(true);
+    try {
+      const result = await deleteKeywordAlias({ keywordId: entry.id, aliasId: alias.id });
+      if (!result.ok) {
+        toast.error(result.message);
+        return;
+      }
+      toast.success(`"${alias.text}" ya no cuenta como ${entry.name}`);
+      setAliases((previous) => previous && previous.filter((item) => item.id !== alias.id));
+      onChanged();
+    } catch {
+      toast.error("No se pudo borrar el alias.");
     } finally {
       setBusy(false);
     }
@@ -119,37 +160,111 @@ export function EntryRow({ entry, onChanged }: { entry: DictionaryEntry; onChang
   }
 
   return (
-    <li className="flex flex-wrap items-center justify-between gap-3 py-3">
-      <div className="flex flex-wrap items-center gap-2">
-        <Input
-          value={name}
-          onChange={(event) => setName(event.target.value)}
-          aria-label={`Nombre visible de ${entry.name}`}
-          className="h-8 w-56"
-          disabled={busy}
-        />
-        <Select value={category} onValueChange={(value) => setCategory(value as KeywordCategory)} disabled={busy}>
-          <SelectTrigger className="h-8 w-52" aria-label={`Categoría de ${entry.name}`}>
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {KEYWORD_CATEGORIES.map((item) => (
-              <SelectItem key={item} value={item}>
-                {CATEGORY_LABELS[item]}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-        <span className="text-xs text-muted-foreground">{usage}</span>
+    <li className="space-y-2 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Input
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            aria-label={`Nombre visible de ${entry.name}`}
+            className="h-8 w-56"
+            disabled={busy}
+          />
+          <Select value={category} onValueChange={(value) => setCategory(value as KeywordCategory)} disabled={busy}>
+            <SelectTrigger className="h-8 w-52" aria-label={`Categoría de ${entry.name}`}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {KEYWORD_CATEGORIES.map((item) => (
+                <SelectItem key={item} value={item}>
+                  {CATEGORY_LABELS[item]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <span className="text-xs text-muted-foreground">{usage}</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            disabled={busy || !hasChanges || !name.trim()}
+            onClick={() => run(
+              // Sin una sola palabra no hay escritura que exigir: la del alias queda como estaba
+              updateKeyword({ id: entry.id, displayName: name, category, ...(exactName ? { exact: useExact } : {}) }),
+              `${name.trim()} se actualizó`
+            )}
+          >
+            Guardar
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            aria-expanded={aliases !== null}
+            onClick={() => (aliases ? setAliases(null) : loadAliases())}
+          >
+            {aliases ? "Ocultar alias" : "Ver alias"}
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            disabled={busy}
+            onClick={() => run(unapproveKeyword(entry.id), `${entry.name} salió del diccionario y vuelve a revisión`)}
+          >
+            Desaprobar
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            disabled={busy}
+            onClick={() => run(blockKeyword(entry.id), `${entry.name} dejó de contar en las métricas`)}
+          >
+            Bloquear
+          </Button>
+        </div>
       </div>
-      <Button
-        type="button"
-        size="sm"
-        disabled={busy || !hasChanges || !name.trim()}
-        onClick={() => run(updateKeyword({ id: entry.id, displayName: name, category }), `${name.trim()} se actualizó`)}
-      >
-        Guardar
-      </Button>
+
+      <label className={`flex items-center gap-2 text-xs text-muted-foreground ${exactName ? "cursor-pointer" : "opacity-60"}`}>
+        <input
+          type="checkbox"
+          className="size-4 accent-primary"
+          checked={useExact}
+          disabled={busy || !exactName}
+          onChange={(event) => setExact(event.target.checked)}
+        />
+        Solo cuenta escrita exactamente así (para nombres de una palabra que también son palabras comunes)
+      </label>
+
+      {aliases && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="text-muted-foreground">Alias:</span>
+          {aliases.map((alias) => (
+            <Badge key={alias.id} variant="outline" className="gap-1.5 font-normal">
+              {alias.text}
+              {alias.exact && <span className="text-muted-foreground">exacta</span>}
+              {alias.isName ? (
+                <span className="text-muted-foreground">nombre</span>
+              ) : (
+                <button
+                  type="button"
+                  className="text-muted-foreground hover:text-foreground disabled:opacity-50"
+                  disabled={busy}
+                  aria-label={`Quitar el alias ${alias.text} de ${entry.name}`}
+                  onClick={() => removeAlias(alias)}
+                >
+                  Quitar
+                </button>
+              )}
+            </Badge>
+          ))}
+        </div>
+      )}
     </li>
   );
 }

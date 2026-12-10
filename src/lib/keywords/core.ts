@@ -166,6 +166,16 @@ export function plainTerm(term: string): string {
         .trim();
 }
 
+/**
+ * La escritura que se puede exigir como exacta para un nombre: el nombre mismo si en un texto
+ * queda como una sola palabra escrita así; null si no (varias palabras, o ".NET", que se lee aparte).
+ */
+export function exactSpelling(name: string): string | null {
+    const trimmed = name.trim();
+    const tokens = tokenizeText(trimmed);
+    return tokens.length === 1 && tokens[0].raw === trimmed ? trimmed : null;
+}
+
 export interface AliasEntry {
     keywordId: string;
     /**

@@ -3,6 +3,7 @@ import {
     aliasKey,
     buildTextIndex,
     cleanToken,
+    exactSpelling,
     matchText,
     plainTerm,
     textMentions,
@@ -228,5 +229,21 @@ describe("plainTerm", () => {
         for (const term of ["Svelte 💩💩", "B U N 🖕🖕🖕", "React (Hooks)", "AT&T", "s.v.e.l.t.e", "Dénó", "C# / .NET", "«Kotlin»"]) {
             expect(aliasKey(plainTerm(term)), term).toBe(aliasKey(term));
         }
+    });
+});
+
+describe("exactSpelling", () => {
+    it("devuelve el nombre si es una sola palabra que en un texto se lee igual", () => {
+        expect(exactSpelling("Go")).toBe("Go");
+        expect(exactSpelling(" Make ")).toBe("Make");
+        expect(exactSpelling("Node.js")).toBe("Node.js");
+        expect(exactSpelling("C#")).toBe("C#");
+    });
+
+    it("devuelve null si no se puede exigir esa escritura", () => {
+        expect(exactSpelling("REST API")).toBeNull();
+        expect(exactSpelling(".NET")).toBeNull();
+        expect(exactSpelling("(Make)")).toBeNull();
+        expect(exactSpelling("  ")).toBeNull();
     });
 });

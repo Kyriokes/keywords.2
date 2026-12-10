@@ -4,7 +4,7 @@ import fuzzysort from "fuzzysort"
 import { z } from "zod"
 import prisma from "@/lib/prisma"
 import { isAdminSession } from "@/lib/auth-guards"
-import { aliasKey } from "@/lib/keywords/core"
+import { aliasKey, exactSpelling } from "@/lib/keywords/core"
 import { KEYWORD_CATEGORIES, toKeywordCategory, type KeywordCategory } from "@/lib/keywords/categories"
 import { getDictionary, invalidateDictionary, keywordName } from "@/lib/keywords/dictionary"
 import { mergeKeywordInto } from "@/lib/keywords/merge"
@@ -119,10 +119,17 @@ export async function searchDictionary(query: string): Promise<DictionaryTarget[
 const approveSchema = z.object({
   id: z.string().min(1),
   displayName: z.string().trim().min(1, "El nombre no puede estar vacío.").max(LIMITS.keywordLength),
-  category: z.enum(KEYWORD_CATEGORIES)
+  category: z.enum(KEYWORD_CATEGORIES),
+  // Para nombres que también son palabras comunes ("Make", "Rest"): en texto libre solo con esta escritura
+  exact: z.boolean().optional()
 })
 
-/** Pasa un término sin verificar al diccionario, con su nombre visible y su categoría. */
+const EXACT_NEEDS_ONE_WORD = "La escritura exacta solo vale para un nombre de una sola palabra."
+
+/**
+ * Pasa un término sin verificar al diccionario, con su nombre visible y su categoría.
+ * Con `exact`, el alias del nombre solo coincide en CVs y ofertas escrito exactamente así.
+ */
 export async function approveKeyword(input: z.input<typeof approveSchema>): Promise<ActionResult> {
   await requireAdmin()
 
@@ -130,7 +137,12 @@ export async function approveKeyword(input: z.input<typeof approveSchema>): Prom
   if (!parsed.success) {
     return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
   }
-  const { id, displayName, category } = parsed.data
+  const { id, displayName, category, exact } = parsed.data
+
+  const exactText = exact ? exactSpelling(displayName) : null
+  if (exact && !exactText) {
+    return { ok: false, code: "INVALID_INPUT", message: EXACT_NEEDS_ONE_WORD }
+  }
 
   const keyword = await prisma.keyword.findUnique({
     where: { id },
@@ -161,7 +173,10 @@ export async function approveKeyword(input: z.input<typeof approveSchema>): Prom
     prisma.keywordAlias.createMany({
       data: keys.map((aliasText) => ({ aliasText, keywordId: id })),
       skipDuplicates: true
-    })
+    }),
+    ...(exactText
+      ? [prisma.keywordAlias.updateMany({ where: { keywordId: id, aliasText: aliasKey(displayName) }, data: { exactText } })]
+      : [])
   ])
 
   invalidateDictionary()
@@ -170,10 +185,15 @@ export async function approveKeyword(input: z.input<typeof approveSchema>): Prom
 
 const mergeSchema = z.object({
   sourceId: z.string().min(1),
-  targetId: z.string().min(1)
+  targetId: z.string().min(1),
+  // Si viene, el término fusionado queda como alias de escritura exacta, escrito así
+  exactText: z.string().max(LIMITS.keywordLength).optional()
 })
 
-/** Declara que un término sin verificar es una variante de una entrada del diccionario. */
+/**
+ * Declara que un término sin verificar es una variante de una entrada del diccionario.
+ * Con `exactText`, el alias que deja el término solo coincide en texto libre con esa escritura.
+ */
 export async function mergeKeyword(input: z.input<typeof mergeSchema>): Promise<ActionResult> {
   await requireAdmin()
 
@@ -184,7 +204,7 @@ export async function mergeKeyword(input: z.input<typeof mergeSchema>): Promise<
   const { sourceId, targetId } = parsed.data
 
   const [source, target] = await Promise.all([
-    prisma.keyword.findUnique({ where: { id: sourceId }, select: { isApproved: true } }),
+    prisma.keyword.findUnique({ where: { id: sourceId }, select: { isApproved: true, displayName: true, canonicalText: true } }),
     prisma.keyword.findUnique({ where: { id: targetId }, select: { isApproved: true, isBlocked: true } })
   ])
   if (!source || !target) {
@@ -195,13 +215,35 @@ export async function mergeKeyword(input: z.input<typeof mergeSchema>): Promise<
     return { ok: false, code: "INVALID_INPUT", message: "Solo se puede fusionar un término sin verificar con una entrada del diccionario." }
   }
 
-  await prisma.$transaction((tx) => mergeKeywordInto(tx, sourceId, targetId))
+  let exactText: string | null = null
+  if (parsed.data.exactText !== undefined) {
+    exactText = exactSpelling(parsed.data.exactText)
+    const sourceKey = aliasKey(keywordName(source))
+    if (!exactText || aliasKey(exactText) !== sourceKey) {
+      return { ok: false, code: "INVALID_INPUT", message: "La escritura exacta tiene que ser el mismo término, en una sola palabra." }
+    }
+    // Si el destino ya tenía ese alias, su escritura es una decisión anterior: se cambia desde el editor
+    const owner = await prisma.keywordAlias.findUnique({ where: { aliasText: sourceKey }, select: { keywordId: true } })
+    if (owner && owner.keywordId !== sourceId) {
+      return { ok: false, code: "INVALID_INPUT", message: "Ese término ya es alias de una entrada: su escritura se cambia desde el editor." }
+    }
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await mergeKeywordInto(tx, sourceId, targetId)
+    if (exactText) {
+      await tx.keywordAlias.updateMany({ where: { keywordId: targetId, aliasText: aliasKey(exactText) }, data: { exactText } })
+    }
+  })
 
   invalidateDictionary()
   return { ok: true, data: undefined }
 }
 
-/** Marca un término como ruido: deja de mostrarse y de contar en las métricas. */
+/**
+ * Marca un término como ruido: deja de mostrarse y de contar en las métricas. Vale también para una
+ * entrada ya aprobada (sale del diccionario sin perder nombre ni alias) y se deshace con unblockKeyword.
+ */
 export async function blockKeyword(id: string): Promise<ActionResult> {
   await requireAdmin()
 
@@ -210,11 +252,34 @@ export async function blockKeyword(id: string): Promise<ActionResult> {
   }
 
   const { count } = await prisma.keyword.updateMany({
-    where: { id, isApproved: false },
+    where: { id, isBlocked: false },
     data: { isBlocked: true }
   })
   if (count === 0) {
-    return { ok: false, code: "NOT_FOUND", message: "Ese término ya no está pendiente." }
+    return { ok: false, code: "NOT_FOUND", message: "Ese término ya no existe o ya está bloqueado." }
+  }
+
+  invalidateDictionary()
+  return { ok: true, data: undefined }
+}
+
+/**
+ * Deshace una aprobación: la entrada sale del diccionario verificado y vuelve a ser un término
+ * pendiente (aparece en la cola si alguna postulación la pide). Conserva nombre, categoría y alias.
+ */
+export async function unapproveKeyword(id: string): Promise<ActionResult> {
+  await requireAdmin()
+
+  if (typeof id !== "string" || !id) {
+    return { ok: false, code: "INVALID_INPUT", message: "Entrada inválida." }
+  }
+
+  const { count } = await prisma.keyword.updateMany({
+    where: { id, isApproved: true },
+    data: { isApproved: false }
+  })
+  if (count === 0) {
+    return { ok: false, code: "NOT_FOUND", message: "Esa entrada ya no está en el diccionario." }
   }
 
   invalidateDictionary()
@@ -266,6 +331,8 @@ export interface DictionaryEntry {
   name: string
   category: KeywordCategory
   blocked: boolean
+  /** El alias de su nombre exige la escritura exacta en texto libre. */
+  exact: boolean
   /** Postulaciones que la piden, sumando las de todos los usuarios. */
   applications: number
   aliases: number
@@ -298,23 +365,105 @@ export async function searchDictionaryEntries(query: string): Promise<Dictionary
       canonicalText: true,
       category: true,
       isBlocked: true,
-      _count: { select: { jobApplications: true, aliases: true } }
+      aliases: { select: { aliasText: true, exactText: true } },
+      _count: { select: { jobApplications: true } }
     },
     orderBy: { jobApplications: { _count: 'desc' } },
     take: 20
   })
 
-  return entries.map((entry) => ({
-    id: entry.id,
-    name: keywordName(entry),
-    category: toKeywordCategory(entry.category),
-    blocked: entry.isBlocked,
-    applications: entry._count.jobApplications,
-    aliases: entry._count.aliases
+  return entries.map((entry) => {
+    const name = keywordName(entry)
+    const nameKey = aliasKey(name)
+    return {
+      id: entry.id,
+      name,
+      category: toKeywordCategory(entry.category),
+      blocked: entry.isBlocked,
+      exact: entry.aliases.some((alias) => alias.aliasText === nameKey && alias.exactText !== null),
+      applications: entry._count.jobApplications,
+      aliases: entry.aliases.length
+    }
+  })
+}
+
+export interface KeywordAliasInfo {
+  id: string
+  /** La escritura exacta si la exige; si no, la clave con la que se compara ("nodejs"). */
+  text: string
+  exact: boolean
+  /** Es el alias del nombre de la entrada: no se borra, se cambia renombrándola. */
+  isName: boolean
+}
+
+// Una entrada tiene pocos alias; el tope es solo para que la respuesta nunca sea enorme
+const ALIASES_PER_ENTRY = 200
+
+/** Alias de una entrada, para revisarlos y borrar los que sobran desde el editor. */
+export async function getKeywordAliases(id: string): Promise<KeywordAliasInfo[]> {
+  await requireAdmin()
+
+  if (typeof id !== "string" || !id) return []
+
+  const keyword = await prisma.keyword.findUnique({
+    where: { id },
+    select: { displayName: true, canonicalText: true }
+  })
+  if (!keyword) return []
+
+  const nameKey = aliasKey(keywordName(keyword))
+  const aliases = await prisma.keywordAlias.findMany({
+    where: { keywordId: id },
+    select: { id: true, aliasText: true, exactText: true },
+    orderBy: { aliasText: 'asc' },
+    take: ALIASES_PER_ENTRY
+  })
+
+  return aliases.map((alias) => ({
+    id: alias.id,
+    text: alias.exactText ?? alias.aliasText,
+    exact: alias.exactText !== null,
+    isName: alias.aliasText === nameKey
   }))
 }
 
-/** Cambia el nombre visible o la categoría de una entrada ya aprobada. */
+const deleteAliasSchema = z.object({
+  keywordId: z.string().min(1),
+  aliasId: z.string().min(1)
+})
+
+/** Borra un alias de una entrada: ese texto deja de contar como la keyword en CVs y ofertas. */
+export async function deleteKeywordAlias(input: z.input<typeof deleteAliasSchema>): Promise<ActionResult> {
+  await requireAdmin()
+
+  const parsed = deleteAliasSchema.safeParse(input)
+  if (!parsed.success) {
+    return { ok: false, code: "INVALID_INPUT", message: "Alias inválido." }
+  }
+  const { keywordId, aliasId } = parsed.data
+
+  const alias = await prisma.keywordAlias.findFirst({
+    where: { id: aliasId, keywordId },
+    select: { aliasText: true, keyword: { select: { displayName: true, canonicalText: true } } }
+  })
+  if (!alias) {
+    return { ok: false, code: "NOT_FOUND", message: "Ese alias ya no existe." }
+  }
+  // Sin el alias de su nombre la entrada no se reconocería ni por cómo se llama
+  if (alias.aliasText === aliasKey(keywordName(alias.keyword))) {
+    return { ok: false, code: "INVALID_INPUT", message: "Ese alias es el nombre de la entrada: cambiale el nombre o bloqueala." }
+  }
+
+  await prisma.keywordAlias.deleteMany({ where: { id: aliasId, keywordId } })
+
+  invalidateDictionary()
+  return { ok: true, data: undefined }
+}
+
+/**
+ * Cambia el nombre visible o la categoría de una entrada ya aprobada. Con `exact` además pone (true)
+ * o saca (false) la escritura exacta del alias de su nombre; sin `exact` queda como estaba.
+ */
 export async function updateKeyword(input: z.input<typeof approveSchema>): Promise<ActionResult> {
   await requireAdmin()
 
@@ -322,7 +471,12 @@ export async function updateKeyword(input: z.input<typeof approveSchema>): Promi
   if (!parsed.success) {
     return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
   }
-  const { id, displayName, category } = parsed.data
+  const { id, displayName, category, exact } = parsed.data
+
+  const exactText = exact ? exactSpelling(displayName) : null
+  if (exact && !exactText) {
+    return { ok: false, code: "INVALID_INPUT", message: EXACT_NEEDS_ONE_WORD }
+  }
 
   const keyword = await prisma.keyword.findUnique({ where: { id }, select: { isApproved: true } })
   if (!keyword?.isApproved) {
@@ -345,14 +499,20 @@ export async function updateKeyword(input: z.input<typeof approveSchema>): Promi
 
   await prisma.$transaction([
     prisma.keyword.update({ where: { id }, data: { displayName, category } }),
-    prisma.keywordAlias.createMany({ data: [{ aliasText, keywordId: id }], skipDuplicates: true })
+    prisma.keywordAlias.createMany({ data: [{ aliasText, keywordId: id }], skipDuplicates: true }),
+    ...(exact === undefined
+      ? []
+      : [prisma.keywordAlias.updateMany({ where: { keywordId: id, aliasText }, data: { exactText } })])
   ])
 
   invalidateDictionary()
   return { ok: true, data: undefined }
 }
 
-/** Saca el bloqueo de un término: vuelve a contar en las métricas y a la cola de revisión. */
+/**
+ * Saca el bloqueo de un término: vuelve a contar en las métricas y a la cola de revisión, o al
+ * diccionario si era una entrada aprobada.
+ */
 export async function unblockKeyword(id: string): Promise<ActionResult> {
   await requireAdmin()
 
