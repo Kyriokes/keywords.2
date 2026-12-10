@@ -33,6 +33,8 @@ const preferences = vi.hoisted(() => ({ listPreferences: vi.fn(), savePreference
 vi.mock("@/lib/preferences/preferences", () => preferences);
 const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn(), updateSearchRules: vi.fn() }));
 vi.mock("@/lib/ingest/settings", () => settings);
+const companyCap = vi.hoisted(() => ({ companyCapWarnings: vi.fn() }));
+vi.mock("@/lib/ingest/companyCap", () => companyCap);
 const storage = vi.hoisted(() => ({ hasStorageFor: vi.fn() }));
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor: storage.hasStorageFor }));
 
@@ -59,6 +61,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     db.$transaction.mockImplementation(async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
     storage.hasStorageFor.mockResolvedValue(true);
+    companyCap.companyCapWarnings.mockResolvedValue([]);
     db.applicationAnswer.groupBy.mockResolvedValue([]);
     db.applicationAnswer.findMany.mockResolvedValue([]);
     db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
@@ -108,6 +111,32 @@ describe("agentTools", () => {
 
         await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1" });
         expect(create.createApplicationForProfile.mock.calls[1][1]).toMatchObject({ applyMode: "EXTERNAL_FORM" });
+    });
+
+    it("add_offer avisa cuando la empresa ya pasa el tope de postulaciones, sin dejar de cargar la oferta", async () => {
+        const warning = "Ya son 3 postulaciones a Acme entre la cola y lo enviado en 30 días; tu tope es 2 por empresa.";
+        create.createApplicationForProfile.mockResolvedValue({
+            ok: true,
+            data: { application: { id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+        });
+        companyCap.companyCapWarnings.mockResolvedValue([warning]);
+
+        const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", company: "Acme", link: "https://jobs.lever.co/acme/1" });
+
+        expect(companyCap.companyCapWarnings).toHaveBeenCalledWith("profile-1", ["app-9"]);
+        expect(JSON.parse(result.text)).toEqual({ id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev", warning });
+    });
+
+    it("add_offer no mira el tope por empresa para una oferta que solo se guarda", async () => {
+        create.createApplicationForProfile.mockResolvedValue({
+            ok: true,
+            data: { application: { id: "app-9", status: "SAVED", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+        });
+
+        const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", company: "Acme", status: "SAVED" });
+
+        expect(companyCap.companyCapWarnings).not.toHaveBeenCalled();
+        expect(JSON.parse(result.text)).toEqual({ id: "app-9", status: "SAVED", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" });
     });
 
     it("record_result suma sus notas a las del ingreso en vez de pisarlas", async () => {
@@ -513,6 +542,30 @@ describe("agentTools", () => {
         // La carta se genera cuando el formulario la pide (prepare_cover_letter), no al aprobar
         expect(coverLetters.generateCoverLetterForApplication).not.toHaveBeenCalled();
         expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], notFound: ["app-otro-perfil"] });
+    });
+
+    it("review_offers avisa si al aprobar se pasa el tope de postulaciones de una empresa", async () => {
+        const warning = "Ya son 3 postulaciones a Acme entre la cola y lo enviado en 30 días; tu tope es 2 por empresa.";
+        db.jobApplication.findMany.mockResolvedValue([
+            { id: "app-1", status: "READY" },
+            { id: "app-2", status: "READY" },
+        ]);
+        companyCap.companyCapWarnings.mockResolvedValue([warning]);
+
+        const result = await callTool("review_offers", { approve: ["app-1", "app-otro-perfil"], skip: ["app-2"] });
+
+        // Solo se pregunta por las que de verdad se aprobaron
+        expect(companyCap.companyCapWarnings).toHaveBeenCalledWith("profile-1", ["app-1"]);
+        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["app-1"] }, profileId: "profile-1" }, data: { status: "APPROVED" } });
+        expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], notFound: ["app-otro-perfil"], warnings: [warning] });
+    });
+
+    it("review_offers no consulta el tope si no aprobó nada", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-2", status: "READY" }]);
+
+        await callTool("review_offers", { skip: ["app-2"] });
+
+        expect(companyCap.companyCapWarnings).not.toHaveBeenCalled();
     });
 
     it("los descartes con motivo aprenden y lo cuentan", async () => {

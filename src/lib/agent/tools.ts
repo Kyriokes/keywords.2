@@ -12,6 +12,7 @@ import { learnFromSkip, skipApplications, skipData } from "@/lib/applications/sk
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
 import { allowedSources, canTransition, transitionPatch } from "@/lib/applications/transitions";
 import { WRITING_GUIDE } from "@/lib/applications/voice";
+import { companyCapWarnings } from "@/lib/ingest/companyCap";
 import { runSavedSearch } from "@/lib/ingest/run";
 import { loadSearchSettings, updateSearchRules } from "@/lib/ingest/settings";
 import { deletePreference, listPreferences, savePreference } from "@/lib/preferences/preferences";
@@ -310,7 +311,7 @@ const saveAnswerTemplate = defineTool({
 const addOffer = defineTool({
     name: "add_offer",
     description:
-        "Carga una oferta en KeyWords. Por defecto queda en la cola (READY) para que el usuario la apruebe. link es la publicación; applyUrl el formulario externo si es otro. Si el formulario está en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED aunque mandes otro applyMode. Llamala solo cuando el usuario pide cargar esa oferta; status APPROVED requiere que el usuario confirme en el chat que quiere postularse, si no dejala en READY.",
+        "Carga una oferta en KeyWords. Por defecto queda en la cola (READY) para que el usuario la apruebe. link es la publicación; applyUrl el formulario externo si es otro. Si el formulario está en un portal que pide cuenta o no se puede automatizar (Workday, Computrabajo, Bumeran, LinkedIn, Indeed, EmpleosIT, JobLeads), queda UNSUPPORTED aunque mandes otro applyMode. Llamala solo cuando el usuario pide cargar esa oferta; status APPROVED requiere que el usuario confirme en el chat que quiere postularse, si no dejala en READY. Si devuelve warning, con esa oferta se pasa el tope de postulaciones a la empresa que fijó el usuario: avisale antes de seguir.",
     input: z.object({
         jobTitle: z.string().trim().min(1).max(LIMITS.title),
         jobDescription: z.string().max(LIMITS.jobDescription),
@@ -335,7 +336,15 @@ const addOffer = defineTool({
         });
         if (!result.ok) throw new ToolError(result.message);
         const { application } = result.data;
-        return { id: application.id, status: application.status, applyMode: application.applyMode, jobTitle: application.jobTitle };
+        // El tope por empresa lo aplica la búsqueda. Acá la oferta la pidió el usuario: se carga igual y se avisa
+        const [warning] = application.status === "SAVED" ? [] : await companyCapWarnings(ctx.profileId, [application.id]);
+        return {
+            id: application.id,
+            status: application.status,
+            applyMode: application.applyMode,
+            jobTitle: application.jobTitle,
+            ...(warning ? { warning } : {}),
+        };
     },
 });
 
@@ -536,7 +545,7 @@ const skipItemSchema = z.union([
 const reviewOffers = defineTool({
     name: "review_offers",
     description:
-        "Aprueba o descarta ofertas de la cola según lo que el usuario decidió en el chat (por ejemplo \"aprobá 1, 3 y 5-9\"). Solo cambia ofertas READY, APPROVED o NEEDS_USER. En skip podés mandar el id solo o { id, reason, detail } cuando el usuario dijo por qué (TECH + 'PHP', LANGUAGE + 'alemán', COMPANY, LOCATION, NOT_A_JOB, SENIORITY, SALARY, DUPLICATE, CLOSED, OTHER). Los descartes por tecnología y por empresa quedan como preferencia (learned) y la búsqueda deja de traer esas ofertas: contáselo al usuario.",
+        "Aprueba o descarta ofertas de la cola según lo que el usuario decidió en el chat (por ejemplo \"aprobá 1, 3 y 5-9\"). Solo cambia ofertas READY, APPROVED o NEEDS_USER. En skip podés mandar el id solo o { id, reason, detail } cuando el usuario dijo por qué (TECH + 'PHP', LANGUAGE + 'alemán', COMPANY, LOCATION, NOT_A_JOB, SENIORITY, SALARY, DUPLICATE, CLOSED, OTHER). Los descartes por tecnología y por empresa quedan como preferencia (learned) y la búsqueda deja de traer esas ofertas: contáselo al usuario. Si devuelve warnings, con lo aprobado se pasa el tope de postulaciones por empresa que fijó el usuario: contáselo también.",
     input: z.object({
         approve: z.array(z.string().min(1)).max(50).default([]),
         skip: z.array(skipItemSchema).max(50).default([]),
@@ -562,12 +571,15 @@ const reviewOffers = defineTool({
         const { skipped, learned } = toSkip.length
             ? await skipApplications(ctx.profileId, toSkip, REVIEWABLE_STATUSES)
             : { skipped: [], learned: [] };
+        // Aprobar no pasa por el tope por empresa de la búsqueda: se aprueba igual y se avisa si lo supera
+        const warnings = toApprove.length ? await companyCapWarnings(ctx.profileId, toApprove) : [];
 
         return {
             approved: toApprove.length,
             skipped: skipped.length,
             learned,
             notFound: requested.filter((id) => !statusById.has(id)),
+            ...(warnings.length ? { warnings } : {}),
         };
     },
 });
