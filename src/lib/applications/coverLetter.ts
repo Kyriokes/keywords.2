@@ -141,7 +141,7 @@ export async function generateCoverLetterForApplication(
         };
     }
 
-    const result = await writeLetter(profileId, applicationId, application);
+    const result = await writeLetter(profileId, applicationId, application, { onlyDraft: !!opts.overwrite });
     // Si la IA respondió y la carta no sirvió (AI_INVALID) el pedido cuenta igual: la oferta la puede
     // armar un tercero para que falle siempre
     if (!result.ok && NOT_ANSWERED_CODES.includes(result.code)) await releaseUsage();
@@ -185,11 +185,12 @@ type LetterApplication = {
     profile: { user: { name: string | null } };
 };
 
-/** Arma la carta con la IA, la revisa y la guarda. */
+/** Arma la carta con la IA, la revisa y la guarda. Con `onlyDraft` no la guarda si la oferta ya salió de la cola. */
 async function writeLetter(
     profileId: string,
     applicationId: string,
-    application: LetterApplication
+    application: LetterApplication,
+    opts: { onlyDraft: boolean }
 ): Promise<ActionResult<{ text: string }>> {
     const [activeCv, templates] = await Promise.all([
         application.cvVariant
@@ -252,10 +253,30 @@ async function writeLetter(
         }
     }
 
-    await prisma.coverLetter.upsert({
-        where: { applicationId },
-        create: { profileId, applicationId, text },
-        update: { text },
+    if (!opts.onlyDraft) {
+        await prisma.coverLetter.upsert({
+            where: { applicationId },
+            create: { profileId, applicationId, text },
+            update: { text },
+        });
+        return { ok: true, data: { text } };
+    }
+
+    // La IA tarda varios segundos: el estado se vuelve a leer con el candado del perfil, porque el agente pudo
+    // registrar el envío mientras tanto y esa carta es la que tiene que quedar
+    const letter = text;
+    const saved = await withProfileLock(profileId, async (tx) => {
+        const current = await tx.jobApplication.findFirst({
+            where: { id: applicationId, profileId },
+            select: { status: true, appliedAt: true },
+        });
+        if (!current || !isDraft(current)) return false;
+        await tx.coverLetter.upsert({
+            where: { applicationId },
+            create: { profileId, applicationId, text: letter },
+            update: { text: letter },
+        });
+        return true;
     });
-    return { ok: true, data: { text } };
+    return saved ? { ok: true, data: { text } } : notEditable;
 }

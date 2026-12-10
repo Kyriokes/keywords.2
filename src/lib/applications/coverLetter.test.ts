@@ -245,6 +245,22 @@ describe("generateCoverLetterForApplication", () => {
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
     });
 
+    it("si la postulación se envió mientras la IA escribía, la carta regenerada no pisa la que quedó registrada", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        // Al pedirla seguía aprobada; cuando la IA termina, el agente ya registró el envío con su carta
+        db.jobApplication.findFirst.mockResolvedValueOnce({
+            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React y Node", coverLetter: { text: "Borrador" }, cvVariant: null,
+            status: "APPROVED", appliedAt: null, profile: { userId: "user-1", user: { name: "Sergio" } },
+        });
+        db.jobApplication.findFirst.mockResolvedValueOnce({ status: "APPLIED", appliedAt: new Date("2026-12-10T15:00:00.000Z") });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        expect(result).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
+        expect(withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
     it("rechaza un id que no es un texto sin consultar la base (la acción web recibe lo que mande el navegador)", async () => {
         const result = await generateCoverLetterForApplication("profile-1", { not: "" } as unknown as string, { overwrite: true });
 
