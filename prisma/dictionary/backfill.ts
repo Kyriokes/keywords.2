@@ -3,9 +3,12 @@
 //   pnpm dictionary:backfill           simulación: informa qué haría, no escribe
 //   pnpm dictionary:backfill --apply   aplica los cambios
 //
+// En una base que no es local, --apply exige además --target=<host>/<base>, tal como lo muestra
+// la línea "Base:" (ver target.ts).
+//
 // Pasos:
 //   1. CVs con texto: sus keywords se recalculan con el diccionario (dejan de ser una bolsa de palabras).
-//   2. Keywords sin verificar que quedaron sin ningún vínculo: se borran.
+//   2. Keywords sin verificar que quedaron sin ningún vínculo: se borran (las bloqueadas no).
 //   3. Keywords de postulaciones sin alias: se fusionan con la entrada que tiene su clave,
 //      o se les crea el alias para que las próximas variantes caigan en la misma.
 //   4. Postulaciones sin rol: se clasifica su título con el diccionario de roles.
@@ -13,16 +16,23 @@ import { PrismaClient } from "@prisma/client";
 import { matchText, type AliasIndex } from "../../src/lib/keywords/core";
 import { mergeKeywordInto } from "../../src/lib/keywords/merge";
 import { buildRoleDictionary, classifyTitle } from "../../src/lib/positions/classify";
-import { planKeywordBackfill } from "./backfill-plan";
-import { describeTarget } from "./target";
+import { orphanKeywordWhere, planKeywordBackfill } from "./backfill-plan";
+import { describeTarget, resolveRun } from "./target";
 
-const apply = process.argv.includes("--apply");
+const run = resolveRun(process.argv.slice(2));
+const apply = run.apply;
 const prisma = new PrismaClient();
 
 const nameOf = (keyword: { displayName: string | null; canonicalText: string }) =>
     keyword.displayName || keyword.canonicalText;
 
 async function main() {
+    // Se pidió escribir en una base que no es local sin nombrarla: se corta antes de conectarse
+    if (run.error) {
+        console.error(`Base: ${describeTarget()}\n${run.error}`);
+        process.exitCode = 1;
+        return;
+    }
     console.log(`Base: ${describeTarget()} | ${apply ? "APLICANDO CAMBIOS" : "SIMULACIÓN (no escribe; usar --apply para aplicar)"}`);
 
     // ── 1. Keywords de los CVs ──────────────────────────────────────────────
@@ -65,19 +75,15 @@ async function main() {
         `Sus vínculos con keywords pasan de ${linksBefore} a ${linksAfter}.`);
 
     // ── 2. Keywords huérfanas ───────────────────────────────────────────────
+    // Las bloqueadas y las recién creadas no entran (ver orphanKeywordWhere)
+    const orphans = orphanKeywordWhere(new Date());
     if (apply) {
-        const { count } = await prisma.keyword.deleteMany({
-            where: { isApproved: false, jobApplications: { none: {} }, cvs: { none: {} } },
-        });
+        const { count } = await prisma.keyword.deleteMany({ where: orphans });
         console.log(`2. Huérfanas: se borraron ${count} keywords sin verificar que ya no usaba nadie.`);
     } else {
         // En simulación los CVs no se recalcularon: cuentan las que hoy solo usan CVs con texto
         const estimate = await prisma.keyword.count({
-            where: {
-                isApproved: false,
-                jobApplications: { none: {} },
-                cvs: { every: { cvId: { in: withText.map((cv) => cv.id) } } },
-            },
+            where: { ...orphans, cvs: { every: { cvId: { in: withText.map((cv) => cv.id) } } } },
         });
         console.log(`2. Huérfanas: se borrarían ${estimate} keywords sin verificar que no pide ninguna postulación.`);
     }
@@ -91,6 +97,7 @@ async function main() {
             displayName: true,
             canonicalText: true,
             isApproved: true,
+            isBlocked: true,
             aliases: { select: { aliasText: true } },
         },
     });
@@ -100,6 +107,7 @@ async function main() {
         id: keyword.id,
         name: nameOf(keyword),
         isApproved: keyword.isApproved,
+        isBlocked: keyword.isBlocked,
         aliasKeys: keyword.aliases.map((alias) => alias.aliasText),
     })));
     const aliasSteps = steps.flatMap((step) => (step.type === "alias" ? [step] : []));
@@ -177,7 +185,8 @@ async function main() {
             for (const { roleId, seniority, ids } of idsByTarget.values()) {
                 await prisma.jobApplication.updateMany({
                     where: { id: { in: ids }, canonicalPositionId: null },
-                    data: { canonicalPositionId: roleId, seniority },
+                    // Si el título no dice el nivel se deja el que ya estaba guardado
+                    data: seniority ? { canonicalPositionId: roleId, seniority } : { canonicalPositionId: roleId },
                 });
             }
         }

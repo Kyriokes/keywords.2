@@ -2,16 +2,21 @@
 // indicada por DATABASE_URL.
 // Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin.
 //
-//   pnpm dictionary:seed             aplica los cambios
-//   pnpm dictionary:seed --dry-run   solo informa qué haría
+//   pnpm dictionary:seed             simulación: informa qué haría, no escribe
+//   pnpm dictionary:seed --apply     aplica los cambios
+//
+// En una base que no es local, --apply exige además --target=<host>/<base>, tal como lo muestra
+// la línea "Base:" (ver target.ts): así un .env que quedó apuntando a producción no alcanza para escribir.
 import { PrismaClient } from "@prisma/client";
 import { mergeKeywordInto } from "../../src/lib/keywords/merge";
-import { describeTarget } from "./target";
+import { describeTarget, resolveRun } from "./target";
 import { findRoleProblems, loadRoles } from "./roles-data";
 import { findSeedProblems, loadSeed } from "./seed-data";
+import { planSeedAlias } from "./seed-plan";
 import { seedRoles } from "./seed-roles";
 
-const dryRun = process.argv.includes("--dry-run");
+const run = resolveRun(process.argv.slice(2));
+const dryRun = !run.apply;
 const prisma = new PrismaClient();
 
 async function main() {
@@ -22,7 +27,13 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`Base: ${describeTarget()} | ${dryRun ? "SIMULACIÓN (no escribe)" : "APLICANDO CAMBIOS"}`);
+    // Se pidió escribir en una base que no es local sin nombrarla: se corta antes de conectarse
+    if (run.error) {
+        console.error(`Base: ${describeTarget()}\n${run.error}`);
+        process.exitCode = 1;
+        return;
+    }
+    console.log(`Base: ${describeTarget()} | ${dryRun ? "SIMULACIÓN (no escribe; usar --apply para aplicar)" : "APLICANDO CAMBIOS"}`);
     console.log(`Semilla: ${seed.length} entradas, ${seed.reduce((n, entry) => n + entry.aliases.length, 0)} alias`);
 
     // ── 1. Keywords ─────────────────────────────────────────────────────────
@@ -78,7 +89,7 @@ async function main() {
             aliasText: true,
             exactText: true,
             keywordId: true,
-            keyword: { select: { isApproved: true, displayName: true, canonicalText: true } },
+            keyword: { select: { isApproved: true, isBlocked: true, displayName: true, canonicalText: true } },
         },
     });
     const ownerByAlias = new Map(owners.map((owner) => [owner.aliasText, owner]));
@@ -96,10 +107,11 @@ async function main() {
 
         for (const alias of entry.aliases) {
             const owner = ownerByAlias.get(alias.aliasText);
+            const step = planSeedAlias(owner && { keywordId: owner.keywordId, ...owner.keyword }, keywordId);
 
-            if (!owner) {
+            if (!owner || step === "create") {
                 newAliases.push({ ...alias, keywordId });
-            } else if (owner.keywordId === keywordId) {
+            } else if (step === "keep") {
                 if (owner.exactText !== alias.exactText) {
                     exactUpdated++;
                     if (!dryRun) {
@@ -109,9 +121,13 @@ async function main() {
                         });
                     }
                 }
-            } else if (owner.keyword.isApproved) {
+            } else if (step === "conflict") {
                 // Otra entrada verificada ya usa ese alias: no se pisa, se informa
                 conflicts.push(`"${alias.aliasText}" (de ${entry.name}) ya pertenece a ` +
+                    `${owner.keyword.displayName || owner.keyword.canonicalText}`);
+            } else if (step === "blocked") {
+                // Fusionarlo lo sacaría del bloqueo que decidió un admin: se deja y se informa
+                conflicts.push(`"${alias.aliasText}" (de ${entry.name}) es de un término bloqueado por un admin: ` +
                     `${owner.keyword.displayName || owner.keyword.canonicalText}`);
             } else {
                 // El alias era de un término sin verificar: es una variante de esta entrada

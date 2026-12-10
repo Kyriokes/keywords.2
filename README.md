@@ -96,16 +96,20 @@ Los títulos de las ofertas pasan por un diccionario de roles: "React Engineer S
 
 Las semillas están en `prisma/dictionary`: `tech.json` (tecnologías, herramientas y metodologías de IT, con alias en español e inglés) y `roles.json` (roles de IT). Para cargarlas:
 ```bash
-pnpm dictionary:seed
+pnpm dictionary:seed           # simulación: informa, no escribe
+pnpm dictionary:seed --apply   # aplica los cambios
 ```
-Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin. Con `--dry-run` solo informa qué haría.
+Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin (tampoco lo que bloqueó).
 
 Si la base tiene datos anteriores al diccionario, este script los estandariza: fusiona variantes de keywords, recalcula las keywords de cada CV desde su texto, borra las que quedan sin uso y le asigna un rol a cada postulación. En simulación informa qué porcentaje de los títulos queda clasificado:
 ```bash
 pnpm dictionary:backfill           # simulación: informa, no escribe
 pnpm dictionary:backfill --apply   # aplica los cambios
 ```
-Ambos scripts muestran a qué base apuntan antes de hacer nada. Para probarlos en otra base (por ejemplo, una branch de Neon), definí `DATABASE_URL` en la terminal antes de correrlos.
+Ambos scripts muestran a qué base apuntan (host y nombre, sin credenciales) antes de hacer nada, y sin `--apply` solo simulan. Para probarlos en otra base (por ejemplo, una branch de Neon), definí `DATABASE_URL` en la terminal antes de correrlos. Si la base no es local, `--apply` no alcanza: hay que nombrarla con `--target=<host>/<base>`, tal como aparece en la línea "Base:", para que escribir ahí sea a propósito:
+```bash
+pnpm dictionary:seed --apply --target=<host>/<base>
+```
 
 ### 6. Tests
 ```bash
