@@ -5,6 +5,9 @@ export const SITE_URL = process.env.VERCEL_PROJECT_PRODUCTION_URL
     ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
     : "https://kwtools.vercel.app";
 
+/** true si el dominio sale de la configuración del despliegue y no del valor por defecto de arriba. */
+export const SITE_URL_CONFIGURED = Boolean(process.env.VERCEL_PROJECT_PRODUCTION_URL);
+
 export const SITE_NAME = "KeyWords";
 
 /** Color de fondo del modo oscuro y del ícono: el que usa el navegador para la barra en el celular. */

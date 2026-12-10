@@ -2,16 +2,17 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { listAgentTokens } from "@/actions/agent-token-actions";
 import { AgentConnect } from "@/components/AgentConnect";
+import { mcpServerUrl } from "@/lib/agent/connect";
+import { SITE_URL, SITE_URL_CONFIGURED } from "@/lib/site";
 
 export const metadata: Metadata = { title: "Conectar Claude Code" };
 
 export default async function ConnectPage() {
     const [tokens, requestHeaders] = await Promise.all([listAgentTokens(), headers()]);
 
-    // La URL sale del propio request: sirve igual en producción, en previews y en local
-    const host = requestHeaders.get("x-forwarded-host") ?? requestHeaders.get("host") ?? "kwtools.vercel.app";
-    const protocol = requestHeaders.get("x-forwarded-proto") ?? (host.startsWith("localhost") ? "http" : "https");
-    const mcpUrl = `${protocol}://${host}/api/mcp`;
+    // A esta URL va a viajar el token: sale del dominio configurado del sitio; el host del pedido solo se usa
+    // cuando no hay ninguno (desarrollo local)
+    const mcpUrl = mcpServerUrl(requestHeaders, { url: SITE_URL, configured: SITE_URL_CONFIGURED });
 
     return (
         <div className="container mx-auto max-w-3xl space-y-8 px-4 py-8">
