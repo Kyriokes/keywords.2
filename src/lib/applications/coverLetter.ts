@@ -95,6 +95,10 @@ export async function generateCoverLetterForApplication(
     applicationId: string,
     opts: { overwrite?: boolean } = {}
 ): Promise<ActionResult<{ text: string }>> {
+    // Un objeto en lugar del id sería un filtro de Prisma: elegiría cualquier oferta del perfil
+    if (typeof applicationId !== "string" || !applicationId) {
+        return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." };
+    }
     const application = await prisma.jobApplication.findFirst({
         where: { id: applicationId, profileId },
         select: {

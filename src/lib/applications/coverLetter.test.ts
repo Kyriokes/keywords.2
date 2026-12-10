@@ -245,6 +245,13 @@ describe("generateCoverLetterForApplication", () => {
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
     });
 
+    it("rechaza un id que no es un texto sin consultar la base (la acción web recibe lo que mande el navegador)", async () => {
+        const result = await generateCoverLetterForApplication("profile-1", { not: "" } as unknown as string, { overwrite: true });
+
+        expect(result).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
+    });
+
     it("sin regenerar, la carta registrada de una enviada se sigue devolviendo tal cual", async () => {
         offer("React y Node", { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z"), coverLetter: { text: CLEAN } });
 
