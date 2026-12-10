@@ -10,10 +10,13 @@ import { auth } from '@/auth';
 import { isRateLimitedShared } from '@/lib/rateLimit';
 import { detectKeywords } from '@/lib/keywords/dictionary';
 import { withTimeout } from '@/lib/timeout';
+import { LIMITS } from '@/lib/validation';
 import { inspectDocxZip } from './docxGuard';
 import { inspectPdf, type PdfCheck } from './pdfGuard';
 
 const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
+// El archivo más el envoltorio del formulario
+const MAX_BODY_SIZE = MAX_FILE_SIZE + 1024 * 1024;
 const MAX_UPLOADS_PER_MINUTE = 10;
 // Un PDF o DOCX malformado puede dejar al lector trabado: pasado este tiempo se responde con error
 const PARSE_TIMEOUT_MS = 20_000;
@@ -100,6 +103,29 @@ const PDF_REJECTIONS: Record<Exclude<PdfCheck, { ok: true }>['reason'], string> 
     'too-large': 'El contenido del PDF es demasiado grande para ser un CV. Exportalo de nuevo sin imágenes pesadas o subilo como DOCX.',
 };
 
+/**
+ * Lee el cuerpo hasta `limit` bytes y ahí corta. El tamaño declarado lo escribe quien manda el pedido
+ * (y puede faltar), así que no alcanza para decidir cuánto se guarda en memoria. Devuelve null si se pasa.
+ */
+async function readBodyCapped(req: Request, limit: number): Promise<Buffer | null> {
+    const reader = req.body?.getReader();
+    if (!reader) return Buffer.alloc(0);
+
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > limit) {
+            await reader.cancel().catch(() => undefined);
+            return null;
+        }
+        chunks.push(value);
+    }
+    return Buffer.concat(chunks);
+}
+
 function tooLargeResponse() {
     return NextResponse.json(
         { error: 'El archivo es demasiado grande. El límite es de 5MB.' },
@@ -128,11 +154,16 @@ export async function POST(req: NextRequest) {
         }
 
         // Corte temprano por tamaño declarado, antes de leer el cuerpo completo en memoria
-        if (Number(req.headers.get('content-length')) > MAX_FILE_SIZE + 1024 * 1024) {
+        if (Number(req.headers.get('content-length')) > MAX_BODY_SIZE) {
             return tooLargeResponse();
         }
 
-        const formData = await req.formData();
+        const body = await readBodyCapped(req, MAX_BODY_SIZE);
+        if (!body) {
+            return tooLargeResponse();
+        }
+        // El formulario se arma con lo ya leído; el encabezado trae el separador de las partes
+        const formData = await new Response(new Uint8Array(body), { headers: { 'content-type': contentType } }).formData();
         const file = formData.get('file');
 
         if (!(file instanceof File)) {
@@ -175,6 +206,14 @@ export async function POST(req: NextRequest) {
         } else {
             return NextResponse.json(
                 { error: 'Unsupported file format. Please upload PDF or DOCX.' },
+                { status: 400 }
+            );
+        }
+
+        // Más texto del que se puede guardar: se rechaza acá, antes de recorrerlo entero y de devolverlo
+        if (text.length > LIMITS.cvText) {
+            return NextResponse.json(
+                { error: `El texto del CV supera el máximo de ${LIMITS.cvText} caracteres. Subí una versión más corta.` },
                 { status: 400 }
             );
         }

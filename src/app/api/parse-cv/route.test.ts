@@ -13,6 +13,8 @@ vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: mocks.isRateLimitedShar
 vi.mock("@/lib/keywords/dictionary", () => ({ detectKeywords: vi.fn(async () => [{ name: "React" }]) }));
 vi.mock("mammoth", () => ({ default: { extractRawText: mocks.extractRawText } }));
 
+import { detectKeywords } from "@/lib/keywords/dictionary";
+import { LIMITS } from "@/lib/validation";
 import { maxDuration, POST } from "./route";
 
 /** Zip mínimo de una sola entrada comprimida, armado en memoria */
@@ -82,6 +84,52 @@ describe("POST /api/parse-cv", () => {
         expect(response.status).toBe(200);
         expect(await response.json()).toEqual({ text: "Desarrollador React", keywords: ["React"] });
         expect(mocks.extractRawText).toHaveBeenCalledTimes(1);
+    });
+
+    it("rechaza un CV con más texto del que se puede guardar, sin buscarle keywords ni devolverlo", async () => {
+        mocks.extractRawText.mockResolvedValue({ value: "a".repeat(LIMITS.cvText + 1) });
+
+        const response = await POST(upload(zipWith("word/document.xml", Buffer.from("<w:document/>"))));
+
+        expect(response.status).toBe(400);
+        const body = await response.json();
+        expect(body.error).toContain(`supera el máximo de ${LIMITS.cvText} caracteres`);
+        expect(body.text).toBeUndefined();
+        expect(detectKeywords).not.toHaveBeenCalled();
+    });
+
+    it("acepta un CV con el texto justo en el máximo", async () => {
+        mocks.extractRawText.mockResolvedValue({ value: "a".repeat(LIMITS.cvText) });
+
+        const response = await POST(upload(zipWith("word/document.xml", Buffer.from("<w:document/>"))));
+
+        expect(response.status).toBe(200);
+        expect((await response.json()).text).toHaveLength(LIMITS.cvText);
+    });
+
+    it("corta la lectura de un cuerpo enorme que no declara su tamaño", async () => {
+        const chunk = new Uint8Array(1024 * 1024);
+        let sent = 0;
+        const body = new ReadableStream<Uint8Array>({
+            pull(controller) {
+                if (sent >= 64) return controller.close();
+                sent++;
+                controller.enqueue(chunk);
+            },
+        });
+        const request = new NextRequest("http://localhost/api/parse-cv", {
+            method: "POST",
+            headers: { "content-type": "multipart/form-data; boundary=x" },
+            body,
+            duplex: "half",
+        });
+        expect(request.headers.get("content-length")).toBeNull();
+
+        const response = await POST(request);
+
+        expect(response.status).toBe(413);
+        // Se deja de leer apenas pasa el tope (5 MB del archivo + 1 MB de margen), no al final del cuerpo
+        expect(sent).toBeLessThan(10);
     });
 
     it("usa el límite compartido entre instancias, por usuario", async () => {
