@@ -3,7 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import type { SearchRunResult } from "./run";
-import type { IngestedOfferInput, RunTrigger } from "./stats";
+import { REMEMBERED_DECISIONS, type IngestedOfferInput, type RunTrigger } from "./stats";
 
 /** Las ofertas que no se vuelven a ver en este tiempo se borran: alcanza para comparar 90 días. */
 export const OFFER_RETENTION_DAYS = 90;
@@ -14,6 +14,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
  * Crea las ofertas que no existen (un createMany con skipDuplicates) y actualiza las conocidas. Primero un updateMany
  * para las IN_ACCOUNT, que solo renuevan lastSeenAt y timesSeen; después un updateMany por cada grupo
  * (decision, reason, score), en el orden en que aparece cada grupo. firstSeenAt y roleName no se tocan. Sin ofertas no consulta nada.
+ *
+ * Estas filas son además la memoria de lo que ya pasó por la cuenta (REMEMBERED_DECISIONS): la búsqueda las consulta
+ * para no volver a traer una oferta cuya postulación se borró.
  */
 export async function upsertIngestedOffers(
     profileId: string,
@@ -24,9 +27,10 @@ export async function upsertIngestedOffers(
 
     const existing = await prisma.ingestedOffer.findMany({
         where: { profileId, externalId: { in: offers.map((offer) => offer.externalId) } },
-        select: { externalId: true },
+        select: { externalId: true, decision: true },
     });
     const known = new Set(existing.map((offer) => offer.externalId));
+    const storedDecision = new Map(existing.map((offer) => [offer.externalId, offer.decision]));
 
     const fresh = offers.filter((offer) => !known.has(offer.externalId));
     let created = 0;
@@ -45,6 +49,15 @@ export async function upsertIngestedOffers(
     const inAccount = repeated.filter((offer) => offer.decision === "IN_ACCOUNT").map((offer) => offer.externalId);
     if (inAccount.length) {
         await prisma.ingestedOffer.updateMany({ where: { profileId, externalId: { in: inAccount } }, data: seenAgain });
+    }
+    // La excepción: una que la búsqueda había descartado o dejado para después y ahora está en la cuenta (cargada a
+    // mano o por el agente). Si quedara con la decisión vieja, al borrarse la postulación nada diría que ya pasó por acá.
+    const nowInAccount = inAccount.filter((id) => !(REMEMBERED_DECISIONS as readonly string[]).includes(storedDecision.get(id) ?? ""));
+    if (nowInAccount.length) {
+        await prisma.ingestedOffer.updateMany({
+            where: { profileId, externalId: { in: nowInAccount } },
+            data: { decision: "IN_ACCOUNT", reason: null },
+        });
     }
 
     // El resto puede cambiar si cambiaron los filtros o los puestos: una consulta por cada resultado distinto

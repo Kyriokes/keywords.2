@@ -6,6 +6,7 @@ const db = vi.hoisted(() => ({
     position: { findMany: vi.fn() },
     cV: { findFirst: vi.fn() },
     jobApplication: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    ingestedOffer: { findMany: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
     jobSearchSettings: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
 }));
@@ -76,6 +77,7 @@ beforeEach(() => {
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.jobApplication.findMany.mockResolvedValue([]);
+    db.ingestedOffer.findMany.mockResolvedValue([]);
     db.cVKeyword.findMany.mockResolvedValue(["react", "node", "typescript"].map((keywordId) => ({ keywordId })));
     create.mockImplementation(async (_profileId: string, input: { externalId: string }) => ({ ok: true, data: { application: { id: `app-${input.externalId}` } } }));
     preferences.loadPreferenceRules.mockResolvedValue(NO_PREFERENCES);
@@ -193,6 +195,71 @@ describe("runJobSearch", () => {
         expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "IN_ACCOUNT", roleName: null });
         expect(result.fresh).toBe(3);
         expect(result.bySource.remotive).toMatchObject({ fetched: 4, fresh: 3 });
+    });
+
+    it("una oferta que ya pasó por la cuenta no vuelve a entrar aunque el usuario la haya borrado", async () => {
+        // La postulación ya no existe, pero la búsqueda dejó anotado que la oferta entró a la cola
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "remotive:1", url: "https://remotive.com/1" }]);
+
+        const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(create).not.toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:1" }));
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "IN_ACCOUNT" });
+        expect(result).toMatchObject({ fresh: 3, matchedRole: 3, created: 1 });
+        // Recuerda las que entraron a la cola y las que ya estaban en la cuenta, por id de la fuente o por link
+        expect(db.ingestedOffer.findMany).toHaveBeenCalledWith({
+            where: {
+                profileId: "profile-1",
+                decision: { in: ["QUEUED", "IN_ACCOUNT"] },
+                OR: [
+                    { externalId: { in: ["remotive:1", "remotive:2", "remotive:3", "remotive:4"] } },
+                    { url: { in: ["https://remotive.com/1", "https://remotive.com/2", "https://remotive.com/3", "https://remotive.com/4"] } },
+                ],
+            },
+            select: { externalId: true, url: true },
+        });
+    });
+
+    it("reconoce por el link una oferta que ya pasó por la cuenta y vuelve con otro id", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "himalayas:abc", url: "https://remotive.com/4" }]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "REJECTED"],
+            ["remotive:3", "REJECTED"],
+            ["remotive:4", "IN_ACCOUNT"],
+        ]);
+    });
+
+    it("en modo prueba, una oferta que ya pasó por la cuenta tampoco figura como que entraría", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "remotive:1", url: "https://remotive.com/1" }]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => decision.externalId)).toEqual(["remotive:2", "remotive:3", "remotive:4"]);
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 entrarían a la cola.");
+    });
+
+    it("una repetida que ya se había visto sigue sumando el formulario directo a la que está en la cuenta", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([
+                { id: "app-h", source: "himalayas", status: "APPROVED", applyUrl: null, company: "Acme 1", jobTitle: "Full Stack Developer", date: new Date() },
+            ]);
+        db.jobApplication.findUnique.mockResolvedValue({ notes: null });
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "lever:acme:7", url: "https://jobs.lever.co/acme/7" }]);
+        fetchAggregator.mockResolvedValue([
+            job("1", { source: "lever", externalId: "acme:7", url: "https://jobs.lever.co/acme/7", applyUrl: "https://jobs.lever.co/acme/7/apply" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers[0]).toMatchObject({ decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Himalayas (remoto)" });
+        expect(result.enriched).toBe(1);
     });
 
     it("sigue evaluando cuando la cola se llena y anota las que quedan para la próxima", async () => {

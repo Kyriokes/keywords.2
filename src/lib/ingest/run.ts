@@ -37,7 +37,15 @@ import {
 } from "./sources";
 import { saveSearchRun } from "./record";
 import { requirementsSection } from "./stack";
-import { emptySourceStats, sourceLabel, sourceOf, type IngestedOfferInput, type RunTrigger, type SourceStats } from "./stats";
+import {
+    REMEMBERED_DECISIONS,
+    emptySourceStats,
+    sourceLabel,
+    sourceOf,
+    type IngestedOfferInput,
+    type RunTrigger,
+    type SourceStats,
+} from "./stats";
 import { buildNotes } from "./summary";
 
 /**
@@ -278,13 +286,23 @@ export async function runJobSearch(
     const jobs = Array.from(unique.values());
     const duplicateSince = new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS);
     const companySince = companyWindowStart(now);
-    const [existing, recent] = await Promise.all([
+    const [existing, remembered, recent] = await Promise.all([
         prisma.jobApplication.findMany({
             where: {
                 profileId,
                 OR: [{ externalId: { in: jobs.map(ingestKey) } }, { link: { in: jobs.map((job) => job.url) } }],
             },
             select: { externalId: true, link: true },
+        }),
+        // Lo que ya pasó por la cuenta según las búsquedas anteriores, siga estando o no: una postulación borrada
+        // (incluso ya enviada) volvía a entrar al día siguiente mientras la oferta siguiera publicada
+        prisma.ingestedOffer.findMany({
+            where: {
+                profileId,
+                decision: { in: [...REMEMBERED_DECISIONS] },
+                OR: [{ externalId: { in: jobs.map(ingestKey) } }, { url: { in: jobs.map((job) => job.url) } }],
+            },
+            select: { externalId: true, url: true },
         }),
         prisma.jobApplication.findMany({
             // Lo cargado hace poco y, para el tope por empresa, lo que se envió hace poco aunque se haya cargado antes
@@ -296,6 +314,7 @@ export async function runJobSearch(
         }),
     ]);
     const seen = new Set(existing.flatMap((app) => [app.externalId, app.link].filter(Boolean)));
+    const passedThrough = new Set(remembered.flatMap((offer) => [offer.externalId, offer.url]));
 
     const companyCounts = new Map<string, number>();
     const recentIndex = new Map<string, RecentPosting[]>();
@@ -418,6 +437,13 @@ export async function runJobSearch(
                 duplicate.applyUrl = job.applyUrl;
                 result.enriched++;
             }
+            continue;
+        }
+
+        // Ya pasó por la cuenta y el usuario la borró: no vuelve. Va después de las repetidas para que una copia
+        // que llega del ATS siga sumándole el formulario directo a la que está en la cuenta.
+        if (passedThrough.has(ingestKey(job)) || passedThrough.has(job.url)) {
+            record(job, { roleName, seniority: titleSeniority, decision: "IN_ACCOUNT", reason: null, score: null });
             continue;
         }
 

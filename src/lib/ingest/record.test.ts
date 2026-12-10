@@ -25,7 +25,11 @@ beforeEach(() => {
 
 describe("upsertIngestedOffers", () => {
     it("crea las nuevas y actualiza las conocidas agrupadas por decisión", async () => {
-        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "remotive:1" }, { externalId: "remotive:2" }, { externalId: "remotive:3" }]);
+        db.ingestedOffer.findMany.mockResolvedValue([
+            { externalId: "remotive:1", decision: "QUEUED" },
+            { externalId: "remotive:2", decision: "REJECTED" },
+            { externalId: "remotive:3", decision: "REJECTED" },
+        ]);
 
         const result = await upsertIngestedOffers("profile-1", [
             offer("remotive:1", { decision: "IN_ACCOUNT", roleName: null, score: null }),
@@ -46,6 +50,30 @@ describe("upsertIngestedOffers", () => {
             }],
         ]);
         expect(result).toEqual({ created: 1, updated: 3 });
+    });
+
+    it("una oferta que la búsqueda había descartado o dejado para después y ahora está en la cuenta queda anotada como en la cuenta", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([
+            { externalId: "remotive:1", decision: "PASSES" },
+            { externalId: "remotive:2", decision: "REJECTED" },
+            { externalId: "remotive:3", decision: "QUEUED" },
+            { externalId: "remotive:4", decision: "IN_ACCOUNT" },
+        ]);
+
+        await upsertIngestedOffers(
+            "profile-1",
+            ["remotive:1", "remotive:2", "remotive:3", "remotive:4"].map((id) => offer(id, { decision: "IN_ACCOUNT", roleName: null, score: null })),
+            NOW
+        );
+
+        // Las que entraron a la cola conservan esa decisión; las otras dos pasan a recordarse como ya vistas en la cuenta
+        expect(db.ingestedOffer.updateMany.mock.calls).toEqual([
+            [{
+                where: { profileId: "profile-1", externalId: { in: ["remotive:1", "remotive:2", "remotive:3", "remotive:4"] } },
+                data: { lastSeenAt: NOW, timesSeen: { increment: 1 } },
+            }],
+            [{ where: { profileId: "profile-1", externalId: { in: ["remotive:1", "remotive:2"] } }, data: { decision: "IN_ACCOUNT", reason: null } }],
+        ]);
     });
 
     it("sin ofertas no toca la base", async () => {

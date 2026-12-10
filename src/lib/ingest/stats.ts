@@ -15,6 +15,12 @@ export const DECISION_LABELS: Record<OfferDecision, string> = {
     IN_ACCOUNT: "Ya estaba en tu cuenta",
 };
 
+/**
+ * Decisiones que dicen que la oferta ya pasó por la cuenta: entró a la cola o ya estaba (cargada a mano, por el
+ * agente, o repetida de otra). La búsqueda no la vuelve a traer aunque después se haya borrado la postulación.
+ */
+export const REMEMBERED_DECISIONS: readonly OfferDecision[] = ["QUEUED", "IN_ACCOUNT"];
+
 /** Qué pasó con una fuente en una búsqueda. `fetched` cuenta repetidas; `fresh`, las que no estaban en la cuenta. */
 export interface SourceStats {
     fetched: number;
