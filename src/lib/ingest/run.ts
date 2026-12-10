@@ -3,6 +3,7 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { applyDestination, applyModeForUrl, isManualOffer } from "@/lib/applications/applyMode";
 import { createApplicationForProfile } from "@/lib/applications/create";
+import { linkKey } from "@/lib/applications/linkKey";
 import { appendNote } from "@/lib/applications/notes";
 import { computeMatchScore } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
@@ -325,17 +326,18 @@ export async function runJobSearch(
     result.fetched = unique.size;
 
     // 2. Lo que ya está en la cuenta (por id de la fuente o por link) y lo reciente, para detectar repetidas
-    //    entre portales y contar cuántas ofertas de cada empresa ya entraron
+    //    entre portales y contar cuántas ofertas de cada empresa ya entraron.
+    //    De la cuenta se leen, una sola vez por corrida, las mismas tres columnas cortas contra las que compara la
+    //    creación (como mucho LIMITS.applicationsPerProfile filas): así una repetida se reconoce por la clave del
+    //    link y no solo por el link exacto, sin una consulta por oferta.
     const jobs = Array.from(unique.values());
     const duplicateSince = new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS);
     const companySince = companyWindowStart(now);
     const [existing, remembered, recent] = await Promise.all([
         prisma.jobApplication.findMany({
-            where: {
-                profileId,
-                OR: [{ externalId: { in: jobs.map(ingestKey) } }, { link: { in: jobs.map((job) => job.url) } }],
-            },
-            select: { externalId: true, link: true },
+            where: { profileId },
+            select: { externalId: true, link: true, applyUrl: true },
+            take: LIMITS.applicationsPerProfile,
         }),
         // Lo que ya pasó por la cuenta según las búsquedas anteriores, siga estando o no: una postulación borrada
         // (incluso ya enviada) volvía a entrar al día siguiente mientras la oferta siguiera publicada
@@ -357,6 +359,12 @@ export async function runJobSearch(
         }),
     ]);
     const seen = new Set(existing.flatMap((app) => [app.externalId, app.link].filter(Boolean)));
+    // La misma regla que la creación (DUPLICATE_LINK): el link de la oferta nueva, por su clave, contra la
+    // publicación y el formulario de las que ya están. Otra escritura del mismo link (barra final, parámetros de
+    // seguimiento, http, www) pasaba este control, gastaba la evaluación y la creación la rechazaba igual.
+    const accountLinkKeys = new Set(
+        existing.flatMap((app) => [app.link, app.applyUrl].filter((url): url is string => !!url)).map(linkKey)
+    );
     const passedThrough = new Set(remembered.flatMap((offer) => [offer.externalId, offer.url]));
 
     const companyCounts = new Map<string, number>();
@@ -483,9 +491,10 @@ export async function runJobSearch(
             continue;
         }
 
-        // Ya pasó por la cuenta y el usuario la borró: no vuelve. Va después de las repetidas para que una copia
-        // que llega del ATS siga sumándole el formulario directo a la que está en la cuenta.
-        if (passedThrough.has(ingestKey(job)) || passedThrough.has(job.url)) {
+        // Ya pasó por la cuenta y el usuario la borró, o está en la cuenta con el link escrito de otra forma (o como
+        // formulario de otra oferta): no entra. Va después de las repetidas para que una copia que llega del ATS
+        // siga sumándole el formulario directo a la que está en la cuenta.
+        if (passedThrough.has(ingestKey(job)) || passedThrough.has(job.url) || accountLinkKeys.has(linkKey(job.url))) {
             record(job, { roleName, seniority: titleSeniority, decision: "IN_ACCOUNT", reason: null, score: null });
             continue;
         }
@@ -627,13 +636,16 @@ export async function runJobSearch(
                 continue;
             }
             if (created.code === "DUPLICATE_LINK") {
-                // Ya estaba en la cuenta con el mismo link (escrito con otras mayúsculas, por ejemplo): no es nueva
-                // ni de las que había que evaluar, así que sale de esas cuentas
+                // Ya está en la cuenta y la lectura del principio no la vio (se cargó mientras corría la búsqueda,
+                // por ejemplo). No es una falla ni un error para mostrar: no es nueva ni de las que había que
+                // evaluar, así que sale de esas cuentas y queda anotada como ya en la cuenta, que es lo que hace
+                // que la búsqueda siguiente no la vuelva a intentar
                 result.fresh--;
                 result.matchedRole--;
                 statsOf(job).fresh--;
                 statsOf(job).matchedRole--;
                 seen.add(job.url);
+                accountLinkKeys.add(linkKey(job.url));
                 record(job, { ...role, decision: "IN_ACCOUNT", reason: null, score: null });
                 continue;
             }
@@ -645,8 +657,10 @@ export async function runJobSearch(
             continue;
         }
         result.created++;
-        // Si el mismo link llega con otro id (dos portales, la misma publicación), ya no se intenta crear de nuevo
+        // Si el mismo link llega con otro id (dos portales, la misma publicación), ya no se intenta crear de nuevo;
+        // tampoco si llega con otra escritura o si es el formulario de la que se acaba de crear
         seen.add(job.url);
+        for (const url of [job.url, job.applyUrl]) if (url) accountLinkKeys.add(linkKey(url));
         if (autoApprove) result.autoApproved++;
         if (companyKey) {
             companyCounts.set(companyKey, perCompany + 1);

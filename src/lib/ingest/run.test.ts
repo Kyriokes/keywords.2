@@ -292,6 +292,83 @@ describe("runJobSearch", () => {
         expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 nuevas en la cola.");
     });
 
+    it("una oferta que la creación rechaza por repetida no figura como error ni se vuelve a intentar con otra escritura del link", async () => {
+        fetchAggregator.mockResolvedValue([job("1", {}), job("5", { url: "https://remotive.com/1/?utm_medium=email" })]);
+        create.mockResolvedValue({ ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." });
+
+        const result = await runJobSearch("profile-1", settings);
+
+        // La segunda es el mismo link con seguimiento: ya se sabe que está en la cuenta, no se intenta crear
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason])).toEqual([
+            ["remotive:1", "IN_ACCOUNT", null],
+            ["remotive:5", "IN_ACCOUNT", null],
+        ]);
+        // No es una falla: ni cuenta como tal, ni queda en los errores, ni aparece entre las decisiones de los filtros
+        expect(result).toMatchObject({ fresh: 0, matchedRole: 0, filtered: 0, created: 0, failed: 0, errors: [], decisions: [] });
+        expect(result.summary).toBe("2 ofertas revisadas, 0 de tus puestos, 0 descartadas por los filtros, 0 nuevas en la cola.");
+    });
+
+    it("no evalúa ni intenta crear la oferta que la cuenta ya tiene con el link escrito de otra forma", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([
+                // La oferta 1 cargada a mano: http, www, barra final y parámetros de seguimiento
+                { externalId: null, link: "http://www.remotive.com/1/?utm_source=newsletter", applyUrl: null },
+                // El link de la oferta 4 es el formulario de otra oferta de la cuenta
+                { externalId: "lever:acme:9", link: "https://jobs.lever.co/acme/9", applyUrl: "https://remotive.com/4#apply" },
+            ])
+            .mockResolvedValueOnce([]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).not.toHaveBeenCalled();
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "IN_ACCOUNT"],
+            ["remotive:2", "REJECTED"],
+            ["remotive:3", "REJECTED"],
+            ["remotive:4", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 2, matchedRole: 2, filtered: 2, created: 0, failed: 0, errors: [] });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 2, matchedRole: 2, passed: 0, rejected: 2, error: null });
+        // Una sola lectura de los links del perfil por corrida (más la de lo reciente), no una por oferta
+        expect(db.jobApplication.findMany).toHaveBeenCalledTimes(2);
+        expect(db.jobApplication.findMany.mock.calls[0][0]).toEqual({
+            where: { profileId: "profile-1" },
+            select: { externalId: true, link: true, applyUrl: true },
+            take: 5000,
+        });
+    });
+
+    it("en modo prueba, la que la cuenta ya tiene con otra escritura del link no figura como que entraría", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([{ externalId: null, link: "https://www.remotive.com/1?gh_src=abc", applyUrl: null }])
+            .mockResolvedValueOnce([]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => decision.externalId)).toEqual(["remotive:2", "remotive:3", "remotive:4"]);
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 entrarían a la cola.");
+    });
+
+    it("dentro de una misma búsqueda, el link o el formulario de una oferta recién creada ya cuenta como en la cuenta", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("1", { applyUrl: "https://jobs.lever.co/beta/1/apply" }),
+            // La misma publicación con seguimiento, y otra cuyo link es el formulario de la primera
+            job("2", { url: "https://remotive.com/1?utm_campaign=x" }),
+            job("3", { url: "https://jobs.lever.co/beta/1/apply/" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "IN_ACCOUNT"],
+            ["remotive:3", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 1, matchedRole: 1, created: 1, failed: 0 });
+    });
+
     it("si una oferta pasa los filtros y no se puede guardar, queda anotada con el motivo y cuenta en el resumen", async () => {
         create.mockImplementation(async (_profileId: string, input: { externalId: string }) =>
             input.externalId === "remotive:1"
