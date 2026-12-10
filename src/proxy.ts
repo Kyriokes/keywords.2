@@ -1,9 +1,10 @@
 import NextAuth from "next-auth";
 import authConfig from "./auth.config";
 import {
+  decodePathname,
+  hasRoleAccess,
   isPublicPath,
   isUnder,
-  protectedRoutes,
   UNAUTHORIZED_REDIRECT,
 } from "./routes.config";
 
@@ -22,8 +23,9 @@ export default auth((req) => {
     return;
   }
 
-  // Las APIs responden con un status en lugar de redirigir a una página HTML
-  const isApiRoute = isUnder(pathname, "/api");
+  // Las APIs responden con un status en lugar de redirigir a una página HTML.
+  // Se mira la ruta decodificada, que es la que Next termina sirviendo.
+  const isApiRoute = isUnder(decodePathname(pathname), "/api");
 
   if (!isLoggedIn) {
     if (isApiRoute) {
@@ -41,26 +43,12 @@ export default auth((req) => {
     );
   }
 
-  // Check role-based access for the current pathname
-  // Find if the path matches any prefix in protectedRoutes
-  const protectedRoutePrefix = Object.keys(protectedRoutes).find((route) =>
-    isUnder(pathname, route)
-  );
-
-  if (protectedRoutePrefix) {
-    const allowedRoles = protectedRoutes[protectedRoutePrefix];
-
-    // If the user doesn't have the required role, and is not an ADMIN.
-    // Una sesión sin rol (token viejo o error de auth) tampoco pasa.
-    const hasAccess =
-      userRole === "ADMIN" || (!!userRole && allowedRoles.includes(userRole));
-
-    if (!hasAccess) {
-      if (isApiRoute) {
-        return Response.json({ error: "Forbidden" }, { status: 403 });
-      }
-      return Response.redirect(new URL(UNAUTHORIZED_REDIRECT, nextUrl));
+  // Control por rol según los prefijos de protectedRoutes
+  if (!hasRoleAccess(pathname, userRole)) {
+    if (isApiRoute) {
+      return Response.json({ error: "Forbidden" }, { status: 403 });
     }
+    return Response.redirect(new URL(UNAUTHORIZED_REDIRECT, nextUrl));
   }
 
   return;

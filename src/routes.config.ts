@@ -43,6 +43,30 @@ export const protectedRoutes: Record<string, UserRole[]> = {
 };
 
 /**
+ * La ruta como la resuelve Next, con los %xx decodificados: sirve /admin para "/%61dmin".
+ * Si no se puede decodificar se deja como vino.
+ */
+export const decodePathname = (pathname: string) => {
+  try {
+    return decodeURIComponent(pathname);
+  } catch {
+    return pathname;
+  }
+};
+
+/**
+ * true si ese rol puede entrar a la ruta. ADMIN entra a todo; una ruta sin regla solo pide sesión.
+ * Compara la ruta decodificada: escribirla con %xx no saltea la regla.
+ */
+export const hasRoleAccess = (pathname: string, role: UserRole | undefined) => {
+  const decoded = decodePathname(pathname);
+  const prefix = Object.keys(protectedRoutes).find((route) => isUnder(decoded, route));
+  if (!prefix) return true;
+  // Una sesión sin rol (token viejo o error de auth) tampoco pasa
+  return role === "ADMIN" || (!!role && protectedRoutes[prefix].includes(role));
+};
+
+/**
  * Ruta por defecto a la que se redirige después de hacer login
  * si no se especifica otra.
  */
