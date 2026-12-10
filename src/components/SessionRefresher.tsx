@@ -3,6 +3,9 @@
 import { useEffect } from "react";
 import { ROLE_REFRESH_INTERVAL_MS } from "@/lib/auth/tokenRefresh";
 
+// Fuera del componente: si React lo vuelve a montar no se repite el pedido
+let lastRefresh = 0;
+
 /**
  * Mantiene al día la cookie de sesión. El servidor relee el rol de la base, pero desde una página
  * no puede guardar el token renovado: solo la respuesta de /api/auth/session escribe la cookie,
@@ -11,7 +14,6 @@ import { ROLE_REFRESH_INTERVAL_MS } from "@/lib/auth/tokenRefresh";
  */
 export function SessionRefresher() {
     useEffect(() => {
-        let lastRefresh = 0;
         const refresh = () => {
             if (document.visibilityState !== "visible") return;
             if (Date.now() - lastRefresh < ROLE_REFRESH_INTERVAL_MS) return;
