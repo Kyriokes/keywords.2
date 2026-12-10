@@ -164,7 +164,7 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
                     )}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                    Cada token vence a los 90 días de creado, o antes si pasa 90 días sin usarse.
+                    Cada token vence a los 90 días de creado, lo uses o no. Si dejás de usar uno, revocalo acá.
                 </p>
                 {tokens.length === 0 ? (
                     <p className="text-sm text-muted-foreground">Todavía no generaste ninguno.</p>

@@ -26,7 +26,7 @@ export interface AgentTokenSummary {
   lastUsedAt: string | null
   /** Cuándo deja de servir; pasado ese día hay que generar otro. */
   expiresAt: string
-  /** Ya venció o lleva 90 días sin usarse: el servidor MCP lo rechaza. */
+  /** Ya venció: el servidor MCP lo rechaza. */
   expired: boolean
 }
 
