@@ -291,6 +291,32 @@ describe("ofertas que no son empleos de desarrollo", () => {
         // La frase de cierre habitual no es un talent pool
         expect(checkEligibility(offer({ description: "React, Node. We will keep your CV for future opportunities." }), rules).blockers).toEqual([]);
     });
+
+    it("el pie que invita a la talent community no convierte una vacante en convocatoria", () => {
+        const footer = "Not the right fit? Join our Talent Community to hear about future roles.";
+        expect(checkEligibility(offer({ description: `React, Node and TypeScript. Remote in LATAM. ${footer}` }), rules).blockers).toEqual([]);
+        const long = `${"We build payments software with React, Node and TypeScript. ".repeat(20)}${footer}`;
+        expect(checkEligibility(offer({ description: long }), rules).blockers).toEqual([]);
+        // Al comienzo del aviso sí es una convocatoria, por largo que sea el resto
+        const pool = `This is an evergreen requisition for our talent pool. ${"React, Node and TypeScript. ".repeat(40)}`;
+        expect(checkEligibility(offer({ description: pool }), rules).blockers).toEqual(["No es una vacante concreta"]);
+    });
+
+    it("en un puesto de IA/ML, entrenar modelos o etiquetar datos es el trabajo y no una tarea a destajo", () => {
+        const training = "You will train LLM models and own our data labeling pipeline. Python, React.";
+        expect(checkEligibility(offer({ title: "AI/ML Engineer", description: training }), rules).blockers).toEqual([]);
+        expect(
+            checkEligibility(offer({ title: "Machine Learning Engineer", description: "You will fine-tune and train AI models in PyTorch." }), rules).blockers
+        ).toEqual([]);
+        // El rol que detectó el clasificador también cuenta, aunque el título no lo diga
+        expect(checkEligibility(offer({ title: "Engineer, Applied Research", roleName: "AI/ML Engineer", description: training }), rules).blockers).toEqual([]);
+        // Cobrar por tarea sigue descartando, sea cual sea el puesto
+        expect(
+            checkEligibility(offer({ title: "AI/ML Engineer", description: "Train AI models from home. You will be paid per task completed." }), rules).blockers
+        ).toEqual(["Tareas para entrenar IA"]);
+        // Y en un puesto que no es de IA, entrenar modelos sigue siendo la señal
+        expect(checkEligibility(offer({ description: training }), rules).blockers).toEqual(["Tareas para entrenar IA"]);
+    });
 });
 
 describe("idioma", () => {
@@ -312,6 +338,28 @@ describe("idioma", () => {
     it("requiredLanguage devuelve el idioma en castellano", () => {
         expect(requiredLanguage("Must be a native French speaker.")).toBe("francés");
         expect(requiredLanguage("Nice to have: Italian.")).toBeNull();
+    });
+
+    it("no confunde el verbo o el sustantivo «polish» con el idioma polaco", () => {
+        expect(requiredLanguage("You must polish interactions and ship professional-grade UI")).toBeNull();
+        expect(requiredLanguage("Attention to polish is a must")).toBeNull();
+        // Al comienzo de una oración o de una viñeta el verbo también va con mayúscula
+        expect(requiredLanguage("Polish and ship professional-grade UI. Must have React experience.")).toBeNull();
+        expect(requiredLanguage("What you will do:\n- Polish the product until it shines; advanced CSS is a must")).toBeNull();
+        expect(
+            checkEligibility(offer({ description: "You must polish interactions and ship professional-grade UI. React, Node." }), rules).blockers
+        ).toEqual([]);
+    });
+
+    it("sigue descartando las que piden polaco", () => {
+        expect(requiredLanguage("Fluent in Polish and English is required.")).toBe("polaco");
+        expect(requiredLanguage("We are looking for a native Polish speaker.")).toBe("polaco");
+        expect(requiredLanguage("Languages: Polish (C1), English (B2).")).toBe("polaco");
+        expect(requiredLanguage("Polish language is mandatory for this role.")).toBe("polaco");
+        expect(requiredLanguage("Polish and English are required.")).toBe("polaco");
+        expect(requiredLanguage("Polaco avanzado excluyente.")).toBe("polaco");
+        expect(requiredLanguage("Knowledge of Polish is a plus.")).toBeNull();
+        expect(checkEligibility(offer({ description: "Fluent Polish is required for this role. React, Node." }), rules).blockers).toEqual(["Pide polaco"]);
     });
 });
 

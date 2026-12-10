@@ -48,6 +48,8 @@ export interface OfferForEligibility {
     seniority: Seniority | null;
     /** Nivel que informa el portal (Himalayas lo manda), para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
+    /** Puesto según el clasificador ("AI/ML Engineer"), si se conoce. */
+    roleName?: string | null;
     /** Sueldo mínimo publicado en USD por mes, si se conoce. */
     salaryUsdMonthly?: number | null;
     /** Máximo del rango publicado en USD por mes, si se conoce. */
@@ -84,6 +86,8 @@ export interface Eligibility {
 }
 
 const normalize = (text: string) => text.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+/** Lo mismo sin pasar a minúsculas, para cuando la mayúscula dice algo. */
+const stripAccents = (text: string) => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 // Lugares donde el candidato puede trabajar: Argentina, la región o cualquier lado
 const ALLOWED_PLACES =
@@ -120,9 +124,12 @@ const UNPAID_BODY =
     /\b(unpaid (internship|position|role)|this (is an? )?unpaid|pasantia no remunerada|no remunerad[ao]|ad honorem|volunteer (position|role|opportunity|basis|work|developer|engineer)|this is an? volunteer|unpaid volunteer|voluntariado|puesto voluntario|trabajo voluntario)\b/;
 /** Trabajos de tareas para entrenar o evaluar modelos de IA (tipo Remotasks), no puestos de desarrollo. */
 const AI_TASKS = /\b(coding tasks?|ai (coding |training |evaluation )?tasks?|ai trainer|ai training|ai tutor|data annotation|annotator|rlhf)\b|\btareas\b.*\b(ia|ai)\b/;
-/** Lo mismo cuando el título parece normal y el cuerpo cuenta que se cobra por tarea o se entrenan modelos. */
-const AI_TASKS_BODY =
-    /\b(paid per task|pay(ment)? per task|per[- ]task (basis|pay|payment|rate)|train(ing)? (ai|llm|language) models?|rlhf|data (annotation|labeling|labelling)|coding tasks for ai|ai evaluation tasks?)\b/;
+/** Lo mismo cuando el título parece normal y el cuerpo cuenta que se cobra por tarea. */
+const AI_TASKS_BODY = /\b(paid per task|pay(ment)? per task|per[- ]task (basis|pay|payment|rate)|coding tasks for ai|ai evaluation tasks?)\b/;
+/** Entrenar modelos o etiquetar datos también lo delata, salvo en un puesto de IA/ML: ahí es el trabajo de todos los días. */
+const AI_TRAINING_BODY = /\b(train(ing)? (ai|llm|language) models?|rlhf|data (annotation|labeling|labelling))\b/;
+const AI_ML_ROLE =
+    /\b(ai|ia|ml|llm|nlp|genai|mlops|machine learning|deep learning|computer vision|data scien(ce|tist)|inteligencia artificial|aprendizaje automatico)\b/;
 /** Convocatorias sin una vacante concreta: se guarda el CV "para más adelante". */
 const NOT_A_JOB =
     /\b(talent pool|talent community|always recruiting|evergreen (role|posting|requisition|position)|general application|open application|spontaneous application|banco de talentos?|base de talentos?|pool de talentos?|comunidad de talento|candidatura espontanea|postulacion espontanea)\b/;
@@ -166,6 +173,13 @@ const LANGUAGE_DEMAND =
 const LANGUAGE_OPTIONAL = /\b(plus|nice to have|bonus|preferred|valorad[oa]|deseable|advantage|would be|opcional|optional)\b/;
 /** Caracteres alrededor del idioma donde tiene que estar la exigencia. */
 const LANGUAGE_WINDOW = 40;
+/** Idiomas que en inglés son también una palabra común: "polish" es pulir, y el pulido de un producto. */
+const AMBIGUOUS_LANGUAGE_WORDS = new Set(["polish"]);
+/** Dónde termina la oración anterior: después de esto, la mayúscula no distingue al idioma del verbo. */
+const SENTENCE_BREAK = /[.!?:;•·*–—-]$/;
+/** Lo que sigue al idioma cuando de verdad se habla de un idioma: "Polish speaker", "Polish (C1)", "Polish and English". */
+const LANGUAGE_CONSTRUCTION =
+    /^[\s-]*(?:speak(?:er|ers|ing)\b|language\b|(?:and|or|&|\/|,)\s*english\b|[(:,–-]?\s*(?:[abc][12]|native|fluent|advanced)\b|(?:is\s+)?(?:required|mandatory|essential)\b)/;
 
 /** Viajes obligatorios o periódicos: no bloquean, pero el usuario tiene que saberlo. */
 const TRAVEL =
@@ -215,12 +229,31 @@ export function inferSeniority(title: string, description: string): Seniority | 
     return null;
 }
 
+/**
+ * Si una palabra ambigua ("Polish") nombra al idioma. El idioma va siempre con mayúscula y el verbo no; al
+ * comienzo de una oración o de una viñeta los dos la llevan, y ahí tiene que seguir una construcción de idioma.
+ */
+function namesLanguage(cased: string, index: number, word: string): boolean {
+    if (!/^[A-Z][a-z]+$/.test(word)) return false;
+    const lead = cased.slice(Math.max(0, index - LANGUAGE_WINDOW), index);
+    const previous = lead.trimEnd();
+    const gap = lead.slice(previous.length);
+    const opensSentence = previous === "" || gap.includes("\n") || (gap !== "" && SENTENCE_BREAK.test(previous));
+    if (!opensSentence) return true;
+    const after = cased.slice(index + word.length, index + word.length + LANGUAGE_WINDOW).toLowerCase();
+    return LANGUAGE_CONSTRUCTION.test(after);
+}
+
 /** Idioma que la oferta exige hablar (además de inglés o castellano); null si no pide ninguno. */
 export function requiredLanguage(text: string): string | null {
-    const body = normalize(text);
+    // Sin acentos pero con las mayúsculas del aviso: hacen falta para distinguir "Polish" de "polish"
+    const cased = stripAccents(text);
     for (const [pattern, label] of REQUIRED_LANGUAGES) {
-        for (const match of body.matchAll(new RegExp(pattern.source, "g"))) {
-            const window = body.slice(Math.max(0, match.index - LANGUAGE_WINDOW), match.index + match[0].length + LANGUAGE_WINDOW);
+        for (const match of cased.matchAll(new RegExp(pattern.source, "gi"))) {
+            if (AMBIGUOUS_LANGUAGE_WORDS.has(match[0].toLowerCase()) && !namesLanguage(cased, match.index, match[0])) continue;
+            const window = cased
+                .slice(Math.max(0, match.index - LANGUAGE_WINDOW), match.index + match[0].length + LANGUAGE_WINDOW)
+                .toLowerCase();
             if (LANGUAGE_DEMAND.test(window) && !LANGUAGE_OPTIONAL.test(window)) return label;
         }
     }
@@ -345,9 +378,13 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     const otherLanguage = requiredLanguage(offer.description);
     if (otherLanguage) blockers.push(`Pide ${otherLanguage}`);
 
-    if (NOT_A_JOB.test(title) || NOT_A_JOB.test(body)) blockers.push("No es una vacante concreta");
+    // Muchos avisos cierran con "Join our Talent Community": una convocatoria lo dice en el título o al presentar
+    // el puesto. En un aviso corto el comienzo es la primera mitad, para no leer el pie.
+    const intro = normalize(offer.description.slice(0, Math.min(DESCRIPTION_HEAD, Math.ceil(offer.description.length / 2))));
+    if (NOT_A_JOB.test(title) || NOT_A_JOB.test(intro)) blockers.push("No es una vacante concreta");
     if (UNPAID_TITLE.test(title) || UNPAID_BODY.test(body)) blockers.push("Sin sueldo");
-    if (AI_TASKS.test(title) || AI_TASKS_BODY.test(body)) blockers.push("Tareas para entrenar IA");
+    const aiRole = AI_ML_ROLE.test(title) || AI_ML_ROLE.test(normalize(offer.roleName ?? ""));
+    if (AI_TASKS.test(title) || AI_TASKS_BODY.test(body) || (!aiRole && AI_TRAINING_BODY.test(body))) blockers.push("Tareas para entrenar IA");
 
     if (rules.minSalaryUsdMonthly != null && salaryMax !== null && salaryMax < rules.minSalaryUsdMonthly) {
         blockers.push(`Sueldo publicado por debajo de tu mínimo (${formatUsd(salaryMax)})`);
