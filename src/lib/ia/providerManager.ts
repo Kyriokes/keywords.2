@@ -9,6 +9,13 @@ const REWARD_ACCEPT = 5;
 const PENALTY_REJECT = 10;
 const PENALTY_ERROR = 30;
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
+// Un 429 es el límite de pedidos de la key, no una caída: se espera lo que pida el proveedor o, si no lo
+// dice, estos segundos (los límites suelen ser por minuto). Nunca más que la pausa de una caída.
+const RATE_LIMIT_PAUSE_MS = 20_000;
+const MIN_RATE_LIMIT_PAUSE_MS = 1_000;
+// Puntos de score que un proveedor recupera por minuto después de un error: la penalización lo corre de la
+// rotación mientras falla, pero no tiene que quedarle para siempre
+const ERROR_RECOVERY_PER_MINUTE = 1;
 const MAX_ERROR_LENGTH = 300;
 // Un timeout aislado puede deberse a un prompt muy largo y no al proveedor: recién se lo pausa
 // cuando junta esta cantidad seguidos (sin ninguna respuesta en el medio) dentro de la ventana
@@ -19,6 +26,8 @@ class ProviderManager {
     private static instance: ProviderManager;
     private stats: Map<string, ProviderState> = new Map();
     private timeoutStreaks: Map<string, { count: number; lastAt: number }> = new Map();
+    // Lo que cada proveedor tiene descontado por errores y todavía no recuperó
+    private errorDebts: Map<string, { points: number; at: number }> = new Map();
     private initialized = false;
 
     private constructor() {}
@@ -95,6 +104,23 @@ class ProviderManager {
         return this.stats.get(id)!;
     }
 
+    private errorDebt(id: string, now: number): number {
+        const debt = this.errorDebts.get(id);
+        if (!debt) return 0;
+        const minutes = Math.max(0, now - debt.at) / 60_000;
+        const remaining = debt.points - minutes * ERROR_RECOVERY_PER_MINUTE;
+        if (remaining <= 0) {
+            this.errorDebts.delete(id);
+            return 0;
+        }
+        return remaining;
+    }
+
+    /** El score con el que se lo elige: el que le dieron los usuarios menos lo que todavía paga por errores. */
+    private currentScore(id: string, now: number = Date.now()): number {
+        return Math.max(MIN_SCORE, Math.round(this.getOrCreate(id).score - this.errorDebt(id, now)));
+    }
+
     public selectProvider(candidates: string[], excludeIds: string[] = []): string | null {
         const available = candidates.filter(id => {
             if (excludeIds.includes(id)) return false;
@@ -111,7 +137,7 @@ class ProviderManager {
 
         // Normalización de Pesos (1x - 2x Ratio)
         const weightedCandidates = available.map(id => {
-            const score = this.getOrCreate(id).score;
+            const score = this.currentScore(id);
             const weight = 1 + ((score - MIN_SCORE) / (MAX_SCORE - MIN_SCORE));
             return { id, weight };
         });
@@ -145,8 +171,27 @@ class ProviderManager {
     public reportFailure(id: string, error: string) {
         this.timeoutStreaks.delete(id);
         const state = this.pause(id, error);
-        state.score = Math.max(state.score - PENALTY_ERROR, MIN_SCORE);
-        console.log(`[ProviderManager] Provider ${id} failed. Paused for 5min. Score: ${state.score}`);
+        const now = Date.now();
+        // La deuda no pasa de lo que el score puede bajar: desde el mínimo empieza a recuperarse enseguida
+        const points = Math.min(this.errorDebt(id, now) + PENALTY_ERROR, Math.max(0, state.score - MIN_SCORE));
+        this.errorDebts.set(id, { points, at: now });
+        console.log(`[ProviderManager] Provider ${id} failed. Paused for 5min. Score: ${this.currentScore(id, now)}`);
+    }
+
+    /**
+     * El proveedor rechazó el pedido porque la key llegó a su límite (429). Sale de la rotación solo el rato
+     * que haga falta y sin bajarle el score: el límite lo puede agotar un solo usuario y no dice nada de su calidad.
+     */
+    public reportRateLimit(id: string, error: string, retryAfterMs: number | null) {
+        const now = Date.now();
+        const pauseMs = Math.min(Math.max(retryAfterMs ?? RATE_LIMIT_PAUSE_MS, MIN_RATE_LIMIT_PAUSE_MS), COOLDOWN_MS);
+        const state = this.getOrCreate(id);
+        state.totalErrors++;
+        state.lastError = error.slice(0, MAX_ERROR_LENGTH);
+        state.lastErrorAt = now;
+        // Si ya estaba pausado por una caída real, esa pausa (más larga) sigue valiendo
+        state.cooldownUntil = Math.max(state.cooldownUntil ?? 0, now + pauseMs);
+        console.log(`[ProviderManager] Provider ${id} rate limited. Paused for ${Math.round(pauseMs / 1000)}s.`);
     }
 
     /**
@@ -201,7 +246,7 @@ class ProviderManager {
     }
 
     public getStats(id: string): ProviderState {
-        return { ...this.getOrCreate(id) };
+        return { ...this.getOrCreate(id), score: this.currentScore(id) };
     }
     
     // Persiste que un proveedor generó un resultado para este perfil

@@ -84,3 +84,98 @@ describe("providerManager.reportTimeout", () => {
     }
   });
 });
+
+describe("providerManager.reportRateLimit", () => {
+  it("un límite de pedidos pausa poco tiempo, respeta lo que pidió el proveedor y no baja el score", () => {
+    vi.useFakeTimers();
+    try {
+      providerManager.reportRateLimit("openrouter", "429 Too Many Requests", 12_000);
+
+      const state = providerManager.getStats("openrouter");
+      expect(state.cooldownUntil).toBe(Date.now() + 12_000);
+      expect(state.score).toBe(100);
+      expect(state.lastError).toBe("429 Too Many Requests");
+      expect(providerManager.selectProvider(["openrouter"])).toBeNull();
+
+      vi.advanceTimersByTime(12_001);
+      expect(providerManager.selectProvider(["openrouter"])).toBe("openrouter");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("si el proveedor no dice cuánto esperar, la pausa es de segundos y no de minutos", () => {
+    providerManager.reportRateLimit("huggingface", "429 Too Many Requests", null);
+
+    const { cooldownUntil } = providerManager.getStats("huggingface");
+    expect(cooldownUntil).toBeGreaterThan(Date.now());
+    expect(cooldownUntil).toBeLessThanOrEqual(Date.now() + 60_000);
+  });
+
+  it("una espera enorme no lo saca de rotación más tiempo que una caída", () => {
+    providerManager.reportRateLimit("ollama", "429 Too Many Requests", 24 * 60 * 60 * 1000);
+
+    expect(providerManager.getStats("ollama").cooldownUntil).toBeLessThanOrEqual(Date.now() + 5 * 60 * 1000);
+  });
+
+  it("no acorta la pausa de una caída real que ya estaba corriendo", () => {
+    providerManager.reportFailure("p-caido", "503 Service Unavailable");
+    const paused = providerManager.getStats("p-caido").cooldownUntil;
+
+    providerManager.reportRateLimit("p-caido", "429 Too Many Requests", 1_000);
+
+    expect(providerManager.getStats("p-caido").cooldownUntil).toBe(paused);
+  });
+});
+
+describe("providerManager: recuperación del score", () => {
+  it("lo que un proveedor pierde por errores lo recupera con el tiempo", () => {
+    vi.useFakeTimers();
+    try {
+      providerManager.reportFailure("p-recupera", "503 Service Unavailable");
+      expect(providerManager.getStats("p-recupera").score).toBe(70);
+
+      vi.advanceTimersByTime(10 * 60 * 1000);
+      const halfway = providerManager.getStats("p-recupera").score;
+      expect(halfway).toBeGreaterThan(70);
+      expect(halfway).toBeLessThan(100);
+
+      vi.advanceTimersByTime(60 * 60 * 1000);
+      expect(providerManager.getStats("p-recupera").score).toBe(100);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("muchos errores seguidos no lo dejan debajo del mínimo ni le suman una deuda que no pueda pagar", () => {
+    vi.useFakeTimers();
+    try {
+      for (let i = 0; i < 20; i++) providerManager.reportFailure("p-roto", "503 Service Unavailable");
+      expect(providerManager.getStats("p-roto").score).toBe(10);
+
+      // Desde el mínimo vuelve a subir enseguida: la deuda no pasa de lo que el score puede bajar
+      vi.advanceTimersByTime(5 * 60 * 1000);
+      expect(providerManager.getStats("p-roto").score).toBeGreaterThan(10);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("el router pesa con el score ya recuperado", () => {
+    vi.useFakeTimers();
+    const random = vi.spyOn(Math, "random");
+    try {
+      for (let i = 0; i < 20; i++) providerManager.reportFailure("p-peso", "503 Service Unavailable");
+      vi.advanceTimersByTime(24 * 60 * 60 * 1000);
+
+      // Con el mismo score los dos pesan igual: el punto medio del sorteo cae justo en el segundo
+      random.mockReturnValue(0.49);
+      expect(providerManager.selectProvider(["p-peso", "p-sano"])).toBe("p-peso");
+      random.mockReturnValue(0.51);
+      expect(providerManager.selectProvider(["p-peso", "p-sano"])).toBe("p-sano");
+    } finally {
+      random.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});

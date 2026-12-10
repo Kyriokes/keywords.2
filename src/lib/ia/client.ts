@@ -2,7 +2,7 @@ import { getAiProvider } from "./providers/factory";
 import type { AiProvider } from "./providers/types";
 import type { McpOptions } from "./types";
 import { providerManager } from "./providerManager";
-import { ProviderTimeoutError, classifyProviderError } from "./helpers/classifyProviderError";
+import { ProviderTimeoutError, classifyProviderError, retryAfterMsOf } from "./helpers/classifyProviderError";
 
 /** Lo que se espera a un proveedor antes de pasar al siguiente. Los SDK esperan minutos y reintentan solos. */
 export const PROVIDER_TIMEOUT_MS = 30_000;
@@ -50,6 +50,8 @@ export async function postToMcp(
             const message = error instanceof Error ? error.message : String(error);
             const kind = classifyProviderError(error);
             if (kind === "outage") providerManager.reportFailure(pid, message);
+            // Un 429 es el límite de esa key: pausa corta y sin penalizarlo, y el pedido sigue con otro proveedor
+            else if (kind === "rate_limit") providerManager.reportRateLimit(pid, message, retryAfterMsOf(error));
             else if (kind === "timeout") providerManager.reportTimeout(pid, message);
             currentExcludes.push(pid);
 

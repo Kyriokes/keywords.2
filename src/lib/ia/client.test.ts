@@ -3,7 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const providers = vi.hoisted(() => ({ getAiProvider: vi.fn() }));
 vi.mock("./providers/factory", () => providers);
-const manager = vi.hoisted(() => ({ providerManager: { logGeneration: vi.fn(), reportFailure: vi.fn(), reportTimeout: vi.fn() } }));
+const manager = vi.hoisted(() => ({
+    providerManager: { logGeneration: vi.fn(), reportFailure: vi.fn(), reportTimeout: vi.fn(), reportRateLimit: vi.fn() },
+}));
 vi.mock("./providerManager", () => manager);
 
 import { PROVIDER_TIMEOUT_MS, postToMcp } from "./client";
@@ -53,15 +55,27 @@ describe("postToMcp", () => {
         await outcome;
     });
 
-    it("un 5xx o un 429 pausa al proveedor y prueba con otro", async () => {
+    it("un 5xx pausa al proveedor y prueba con otro", async () => {
         providers.getAiProvider
             .mockReturnValueOnce(provider("groq", failWith(httpError(503, "503 Service Unavailable"))))
-            .mockReturnValueOnce(provider("cerebras", failWith(httpError(429, "429 Too Many Requests"))))
             .mockReturnValueOnce(provider("gemini", async () => "listo"));
 
         await expect(postToMcp("prompt")).resolves.toEqual({ text: "listo", providerId: "gemini" });
         expect(manager.providerManager.reportFailure).toHaveBeenCalledWith("groq", "503 Service Unavailable");
-        expect(manager.providerManager.reportFailure).toHaveBeenCalledWith("cerebras", "429 Too Many Requests");
+    });
+
+    it("un 429 no cuenta como caída: avisa el límite con la espera que pidió el proveedor y prueba con otro", async () => {
+        const limited = Object.assign(httpError(429, "429 Too Many Requests"), { headers: new Headers({ "retry-after": "8" }) });
+        providers.getAiProvider
+            .mockReturnValueOnce(provider("cerebras", failWith(limited)))
+            .mockReturnValueOnce(provider("groq", failWith(httpError(429, "429 Too Many Requests"))))
+            .mockReturnValueOnce(provider("gemini", async () => "listo"));
+
+        await expect(postToMcp("prompt")).resolves.toEqual({ text: "listo", providerId: "gemini" });
+        expect(manager.providerManager.reportRateLimit).toHaveBeenCalledWith("cerebras", "429 Too Many Requests", 8_000);
+        expect(manager.providerManager.reportRateLimit).toHaveBeenCalledWith("groq", "429 Too Many Requests", null);
+        expect(manager.providerManager.reportFailure).not.toHaveBeenCalled();
+        expect(providers.getAiProvider).toHaveBeenLastCalledWith(["cerebras", "groq"]);
     });
 
     it("un error de red pausa al proveedor", async () => {
