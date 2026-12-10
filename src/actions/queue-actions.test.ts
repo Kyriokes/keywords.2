@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => ({
     approveReadyByScore: vi.fn(),
     skipApplications: vi.fn(),
     saveCoverLetter: vi.fn(),
+    reviewCoverLetter: vi.fn(),
     isRateLimitedShared: vi.fn(),
 }));
 
@@ -17,11 +18,12 @@ vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.ap
 vi.mock("@/lib/applications/coverLetter", () => ({
     generateCoverLetterForApplication: vi.fn(),
     saveCoverLetterForApplication: mocks.saveCoverLetter,
+    reviewCoverLetterForApplication: mocks.reviewCoverLetter,
 }));
 vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: mocks.isRateLimitedShared }));
 vi.mock("@/lib/applications/skip", () => ({ skipApplications: mocks.skipApplications }));
 
-import { approveQueueByScore, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
+import { approveQueueByScore, reviewApplicationCoverLetter, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -98,5 +100,34 @@ describe("saveApplicationCoverLetter", () => {
 
         await expect(saveApplicationCoverLetter("app-1", "Hola equipo")).rejects.toThrow("Unauthorized");
         expect(mocks.saveCoverLetter).not.toHaveBeenCalled();
+    });
+});
+
+describe("reviewApplicationCoverLetter", () => {
+    const warnings = ["Nombra tecnologías que no están en tu CV: Go."];
+
+    it("devuelve lo que la revisión encuentra en la carta guardada, en el perfil de la sesión", async () => {
+        mocks.reviewCoverLetter.mockResolvedValue({ ok: true, data: { warnings } });
+
+        expect(await reviewApplicationCoverLetter("app-1")).toEqual({ ok: true, data: { warnings } });
+        expect(mocks.reviewCoverLetter).toHaveBeenCalledWith("profile-1", "app-1");
+    });
+
+    it("rechaza un id que no es un texto corto y frena las ráfagas, sin revisar nada", async () => {
+        for (const id of [undefined, null, "", 7, { not: "" }, ["app-1"], "x".repeat(65)]) {
+            expect(await reviewApplicationCoverLetter(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        mocks.isRateLimitedShared.mockResolvedValue(true);
+        expect(await reviewApplicationCoverLetter("app-1")).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+
+        expect(mocks.isRateLimitedShared).toHaveBeenCalledWith("review-cover-letter:profile-1", 60, 60_000);
+        expect(mocks.reviewCoverLetter).not.toHaveBeenCalled();
+    });
+
+    it("sin sesión no revisa nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(reviewApplicationCoverLetter("app-1")).rejects.toThrow("Unauthorized");
+        expect(mocks.reviewCoverLetter).not.toHaveBeenCalled();
     });
 });

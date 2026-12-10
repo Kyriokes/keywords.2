@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { Check, CheckCheck, ExternalLink, Loader2, PhoneCall, RotateCcw, Send, Sparkles, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Check, CheckCheck, ExternalLink, Loader2, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -15,6 +15,7 @@ import {
     approveQueueByScore,
     generateApplicationCoverLetter,
     getQueue,
+    reviewApplicationCoverLetter,
     saveApplicationCoverLetter,
     skipApplication,
     type QueueData,
@@ -133,6 +134,20 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     const [saved, setSaved] = useState(item.coverLetter ?? '')
     const [text, setText] = useState(saved)
     const [busy, setBusy] = useState<'save' | 'generate' | null>(null)
+    // Lo que la revisión automática encontró en la carta guardada (otro idioma, tecnologías que el CV no respalda,
+    // links ajenos). No viaja con la cola: se pide al abrir la carta y se actualiza al generarla o guardarla.
+    const [warnings, setWarnings] = useState<string[]>([])
+    const reviewed = useRef(false)
+
+    const review = async () => {
+        reviewed.current = true
+        try {
+            const result = await reviewApplicationCoverLetter(item.id)
+            if (result.ok) setWarnings(result.data.warnings)
+        } catch {
+            // Sin la revisión la carta se puede seguir leyendo y editando
+        }
+    }
 
     const generate = async () => {
         if (saved) {
@@ -150,6 +165,8 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
             if (!result.ok) return void toast.error(result.message)
             setSaved(result.data.text)
             setText(result.data.text)
+            setWarnings(result.data.warnings)
+            reviewed.current = true
         } catch {
             toast.error('No se pudo generar la carta')
         } finally {
@@ -164,6 +181,8 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
             if (!result.ok) return void toast.error(result.message)
             setSaved(text.trim())
             toast.success('Carta guardada')
+            // La carta cambió: lo que se avisaba puede haberse corregido, o aparecer algo nuevo
+            void review()
         } catch {
             toast.error('No se pudo guardar la carta')
         } finally {
@@ -172,11 +191,29 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     }
 
     return (
-        <details className="text-sm">
+        <details
+            className="text-sm"
+            onToggle={(event) => {
+                if (event.currentTarget.open && saved && !reviewed.current) void review()
+            }}
+        >
             <summary className="cursor-pointer font-medium">
                 Carta de presentación {saved ? '' : '(sin generar)'}
             </summary>
             <div className="mt-3 space-y-2">
+                {warnings.length > 0 && (
+                    <div role="alert" className="flex gap-2 rounded bg-yellow-500/10 p-2 text-yellow-600">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                        <div>
+                            <p className="font-medium">Revisá la carta antes de enviarla:</p>
+                            <ul className="list-disc pl-4">
+                                {warnings.map((warning) => (
+                                    <li key={warning} className="break-words">{warning}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    </div>
+                )}
                 {saved || text ? (
                     <Textarea value={text} onChange={(event) => setText(event.target.value)} className="min-h-48" />
                 ) : (

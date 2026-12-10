@@ -5,7 +5,11 @@ import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { approveReadyByScore } from "@/lib/applications/bulkApprove"
 import { QUEUE_PAGE_SIZE, parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
-import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "@/lib/applications/coverLetter"
+import {
+  generateCoverLetterForApplication,
+  reviewCoverLetterForApplication,
+  saveCoverLetterForApplication
+} from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
@@ -19,6 +23,8 @@ const MAX_ITEMS = QUEUE_PAGE_SIZE
 // Guardados de carta por perfil y por minuto. Muy por encima de lo que hace una persona editando: frena a un
 // script que reescribe cartas sin parar (cada guardado es una escritura de hasta decenas de KB)
 const LETTER_SAVES_PER_MINUTE = 60
+// Revisiones de carta por perfil y por minuto: la tarjeta pide una al abrir la carta y otra después de guardarla
+const LETTER_REVIEWS_PER_MINUTE = 60
 
 export interface QueueItem {
   id: string
@@ -96,8 +102,11 @@ export async function skipApplication(
   return { ok: true, data: { learned: result.learned } }
 }
 
-/** Genera (o regenera) con la IA el borrador de la carta de una oferta de la cola; la de una enviada no se toca. */
-export async function generateApplicationCoverLetter(id: string): Promise<ActionResult<{ text: string }>> {
+/**
+ * Genera (o regenera) con la IA el borrador de la carta de una oferta de la cola; la de una enviada no se toca.
+ * `warnings` es lo que la revisión encontró en la carta y el usuario tiene que mirar antes de enviarla.
+ */
+export async function generateApplicationCoverLetter(id: string): Promise<ActionResult<{ text: string; warnings: string[] }>> {
   const profileId = await requireProfileId()
   const result = await generateCoverLetterForApplication(profileId, id, { overwrite: true })
   if (result.ok) revalidatePath("/user/queue")
@@ -113,6 +122,20 @@ export async function saveApplicationCoverLetter(id: string, text: string): Prom
   const result = await saveCoverLetterForApplication(profileId, id, text)
   if (result.ok) revalidatePath("/user/queue")
   return result
+}
+
+/**
+ * Lo que la revisión automática encuentra en la carta guardada de una oferta: que no está en el idioma de la
+ * oferta, que nombra tecnologías que el CV no respalda o que trae links o contactos ajenos. Se calcula al
+ * pedirla (no viaja con la cola), así también vale para la carta que el usuario editó.
+ */
+export async function reviewApplicationCoverLetter(id: string): Promise<ActionResult<{ warnings: string[] }>> {
+  const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." }
+  if (await isRateLimitedShared(`review-cover-letter:${profileId}`, LETTER_REVIEWS_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Pediste muchas revisiones seguidas. Esperá un minuto y probá de nuevo." }
+  }
+  return reviewCoverLetterForApplication(profileId, id)
 }
 
 export async function getQueue(): Promise<QueueData> {

@@ -20,7 +20,7 @@ vi.mock("@/lib/profileLock", () => ({ withProfileLock }));
 const hasStorageFor = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor }));
 
-import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "./coverLetter";
+import { generateCoverLetterForApplication, reviewCoverLetterForApplication, saveCoverLetterForApplication } from "./coverLetter";
 
 // Diccionario de prueba: lo que detectKeywords reconoce en un texto
 const SKILLS = [
@@ -36,6 +36,11 @@ const CLEAN = "Hola equipo de Acme,\n\n" + "En KeyWords armé el pipeline de key
 const WITH_TELLS = "Hola equipo de Acme,\n\n" + "I am thrilled to leverage my experience. ".repeat(6) + "\n\nSergio";
 const ENGLISH = "Hi Acme team,\n\n" + "In KeyWords I built the keyword pipeline with Node and Prisma for the team. ".repeat(4) + "\n\nSergio";
 const CLAIMS_GO = "Hola equipo de Acme,\n\n" + "Tengo experiencia con Go y con Node en el equipo de KeyWords. ".repeat(4) + "\n\nSergio";
+// En castellano y sin tecnologías de más: lo único que tiene son muletillas
+const ONLY_TELLS = "Hola equipo de Acme,\n\n" + "Soy un desarrollador apasionado y proactivo que trabaja con Node y Prisma en el equipo de KeyWords. ".repeat(4) + "\n\nSergio";
+const WITH_LINK = `${CLEAN}\n\nMás información en https://sitio-ajeno.example/oferta`;
+const GO_WARNING = "Nombra tecnologías que no están en tu CV: Go.";
+const LINK_WARNING = "Incluye links o datos de contacto que no están en tu CV ni en tu carta modelo: https://sitio-ajeno.example/oferta.";
 
 const offer = (jobDescription: string, extra: Record<string, unknown> = {}) =>
     db.jobApplication.findFirst.mockResolvedValue({
@@ -69,7 +74,7 @@ describe("generateCoverLetterForApplication", () => {
 
         const result = await generateCoverLetterForApplication("profile-1", "app-1");
 
-        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
         expect(postToMcp).toHaveBeenCalledTimes(1);
         expect(savedText()).toBe(CLEAN);
     });
@@ -81,7 +86,7 @@ describe("generateCoverLetterForApplication", () => {
 
         expect(postToMcp).toHaveBeenCalledTimes(2);
         expect(postToMcp.mock.calls[1][0]).toContain("La versión anterior usó: I am thrilled/excited, leverage.");
-        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
         expect(savedText()).toBe(CLEAN);
     });
 
@@ -136,7 +141,7 @@ describe("generateCoverLetterForApplication", () => {
 
         expect(postToMcp).toHaveBeenCalledTimes(2);
         expect(postToMcp.mock.calls[1][0]).toContain("nombró tecnologías que no están en el CV (Go)");
-        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
     });
 
     it("si la carta sale en otro idioma, la pide de nuevo y guarda la del idioma correcto", async () => {
@@ -146,7 +151,7 @@ describe("generateCoverLetterForApplication", () => {
         const result = await generateCoverLetterForApplication("profile-1", "app-1");
 
         expect(postToMcp.mock.calls[1][0]).toContain("La versión anterior no estaba en inglés.");
-        expect(result).toEqual({ ok: true, data: { text: ENGLISH } });
+        expect(result).toEqual({ ok: true, data: { text: ENGLISH, warnings: [] } });
     });
 
     it("regenerar la misma carta cuenta para el tope diario: pasado el tope no llama a la IA", async () => {
@@ -204,14 +209,15 @@ describe("generateCoverLetterForApplication", () => {
 
     it("devolver una carta que ya existe no cuenta como intento", async () => {
         db.jobApplication.findFirst.mockResolvedValue({
-            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React", coverLetter: { text: CLEAN }, cvVariant: null,
+            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React y Node para el equipo de pagos", coverLetter: { text: CLEAN }, cvVariant: null,
             profile: { userId: "user-1", user: { name: "Sergio" } },
         });
 
         const result = await generateCoverLetterForApplication("profile-1", "app-1");
 
-        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
         expect(rateLimit.isRateLimitedShared).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
     });
 
     it("una carta generada queda registrada y no se borra", async () => {
@@ -229,7 +235,7 @@ describe("generateCoverLetterForApplication", () => {
 
         const result = await generateCoverLetterForApplication("profile-1", "app-1");
 
-        expect(result).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
         expect(postToMcp).toHaveBeenCalledTimes(1);
     });
 
@@ -317,7 +323,117 @@ describe("generateCoverLetterForApplication", () => {
     it("sin regenerar, la carta registrada de una enviada se sigue devolviendo tal cual", async () => {
         offer("React y Node", { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z"), coverLetter: { text: CLEAN } });
 
-        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { text: CLEAN } });
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
+    });
+
+    it("si el reintento tampoco saca la tecnología que el CV no respalda, guarda la carta y lo avisa", async () => {
+        postToMcp.mockResolvedValue({ text: CLAIMS_GO, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(postToMcp).toHaveBeenCalledTimes(2);
+        expect(result).toEqual({ ok: true, data: { text: CLAIMS_GO, warnings: [GO_WARNING] } });
+        expect(savedText()).toBe(CLAIMS_GO);
+    });
+
+    it("si el reintento falla, avisa lo que quedó en la primera versión", async () => {
+        postToMcp.mockResolvedValueOnce({ text: CLAIMS_GO, providerId: "groq" }).mockRejectedValueOnce(new Error("timeout"));
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { text: CLAIMS_GO, warnings: [GO_WARNING] } });
+    });
+
+    it("avisa si la carta quedó en otro idioma que la oferta", async () => {
+        offer("We are looking for a developer to join our team and build the tools our customers use.");
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: ["No quedó en inglés, el idioma de la oferta."] } });
+    });
+
+    it("las muletillas disparan el reintento pero no son una advertencia", async () => {
+        postToMcp.mockResolvedValue({ text: ONLY_TELLS, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(postToMcp).toHaveBeenCalledTimes(2);
+        expect(result).toEqual({ ok: true, data: { text: ONLY_TELLS, warnings: [] } });
+    });
+
+    it("si la carta trae un link que no es del candidato, la pide de nuevo sin repetirlo en el pedido y guarda la corregida", async () => {
+        postToMcp.mockResolvedValueOnce({ text: WITH_LINK, providerId: "groq" }).mockResolvedValueOnce({ text: CLEAN, providerId: "gemini" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(postToMcp.mock.calls[1][0]).toContain("La versión anterior incluía links o datos de contacto que no están en el CV. Sacalos.");
+        // El link pudo venir del texto de la oferta: no vuelve al pedido como parte de las reglas
+        expect(postToMcp.mock.calls[1][0]).not.toContain("sitio-ajeno.example");
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
+    });
+
+    it("si el link ajeno sigue en el reintento, guarda la carta y lo avisa", async () => {
+        postToMcp.mockResolvedValue({ text: WITH_LINK, providerId: "groq" });
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { text: WITH_LINK, warnings: [LINK_WARNING] } });
+    });
+
+    it("un link que está en el CV o en la carta modelo no se avisa", async () => {
+        db.cV.findFirst.mockResolvedValue({ text: "Sergio. Node, React y Prisma en KeyWords. github.com/sergio" });
+        db.coverLetter.findMany.mockResolvedValue([{ text: "Hola equipo, soy Sergio y mi portfolio está en https://sergio.example/trabajos" }]);
+        const letter = `${CLEAN}\n\nMi código: https://github.com/sergio y https://sergio.example/trabajos.`;
+        postToMcp.mockResolvedValue({ text: letter, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(postToMcp).toHaveBeenCalledTimes(1);
+        expect(result).toEqual({ ok: true, data: { text: letter, warnings: [] } });
+    });
+
+    it("al devolver una carta que ya existe también dice lo que la revisión encuentra en ella", async () => {
+        offer("React y Node para el equipo de pagos", { coverLetter: { text: CLAIMS_GO } });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { text: CLAIMS_GO, warnings: [GO_WARNING] } });
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+});
+
+describe("reviewCoverLetterForApplication", () => {
+    it("revisa la carta guardada con las mismas reglas que la generada, sin llamar a la IA ni escribir", async () => {
+        offer("React y Node para el equipo de pagos", { coverLetter: { text: `${CLAIMS_GO}\n\nhttps://sitio-ajeno.example/oferta` } });
+
+        const result = await reviewCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { warnings: [GO_WARNING, LINK_WARNING] } });
+        expect(db.jobApplication.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "app-1", profileId: "profile-1" } }));
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+    });
+
+    it("una carta que el usuario corrigió a mano deja de tener advertencias", async () => {
+        offer("React y Node para el equipo de pagos", { coverLetter: { text: CLEAN } });
+
+        expect(await reviewCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { warnings: [] } });
+    });
+
+    it("sin carta, o sin CV con qué compararla, no hay nada que avisar", async () => {
+        expect(await reviewCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { warnings: [] } });
+
+        offer("React y Node para el equipo de pagos", { coverLetter: { text: CLAIMS_GO } });
+        db.cV.findFirst.mockResolvedValue(null);
+        expect(await reviewCoverLetterForApplication("profile-1", "app-1")).toEqual({ ok: true, data: { warnings: [] } });
+    });
+
+    it("no revisa una oferta que no es del perfil ni acepta un id que no es un texto", async () => {
+        db.jobApplication.findFirst.mockResolvedValue(null);
+        expect(await reviewCoverLetterForApplication("profile-1", "app-de-otro")).toMatchObject({ ok: false, code: "NOT_FOUND" });
+
+        db.jobApplication.findFirst.mockClear();
+        expect(await reviewCoverLetterForApplication("profile-1", { not: "" })).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
     });
 });
 

@@ -7,8 +7,8 @@ import { withProfileLock } from "@/lib/profileLock";
 import { isRateLimitedShared } from "@/lib/rateLimit";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import { LIMITS, type ActionResult } from "@/lib/validation";
-import { detectLanguage, type LetterLanguage } from "./language";
-import { buildCoverLetterPrompt, cleanCoverLetter, pickTemplate } from "./prepare";
+import { detectLanguage, LANGUAGE_NAMES, type LetterLanguage } from "./language";
+import { buildCoverLetterPrompt, cleanCoverLetter, findForeignContacts, pickTemplate } from "./prepare";
 import { findAiTells } from "./voice";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -41,14 +41,57 @@ async function skillContext(jobDescription: string, own: string): Promise<SkillC
     }
 }
 
+/** Con qué se escribe y se revisa la carta de una oferta. */
+interface LetterContext {
+    /** Idioma de la oferta: el que tiene que tener la carta. */
+    language: LetterLanguage;
+    cvText: string;
+    template: string | null;
+    /** Lo que escribió el candidato: su CV y su carta modelo. */
+    own: string;
+    skills: SkillContext | null;
+}
+
+type ReviewedApplication = {
+    jobTitle: string;
+    company: string | null;
+    jobDescription: string;
+    cvVariant: { text: string } | null;
+};
+
+/** Lee el CV y las cartas modelo del perfil y arma el contexto de la carta; null si no hay CV. */
+async function letterContext(profileId: string, application: ReviewedApplication): Promise<LetterContext | null> {
+    const [activeCv, templates] = await Promise.all([
+        application.cvVariant
+            ? null
+            : prisma.cV.findFirst({ where: { profileId, isPrimary: true }, select: { text: true } }),
+        prisma.coverLetter.findMany({
+            where: { profileId, applicationId: null },
+            orderBy: { updatedAt: "desc" },
+            take: 10,
+            select: { text: true },
+        }),
+    ]);
+    const cvText = application.cvVariant?.text ?? activeCv?.text;
+    if (!cvText?.trim()) return null;
+
+    const language = detectLanguage(`${application.jobTitle}\n${application.jobDescription}`);
+    const template = pickTemplate(templates, language);
+    const own = [cvText, template].filter(Boolean).join("\n");
+    const skills = await skillContext(application.jobDescription, [own, application.company].filter(Boolean).join("\n"));
+    return { language, cvText, template, own, skills };
+}
+
 interface LetterReview {
     tells: string[];
     wrongLanguage: boolean;
     unsupported: string[];
+    /** Links, mails o teléfonos que no están en el CV ni en la carta modelo. */
+    contacts: string[];
 }
 
 /** Lo que la carta hace mal según reglas que no dependen del modelo. */
-async function reviewLetter(text: string, language: LetterLanguage, skills: SkillContext | null): Promise<LetterReview> {
+async function reviewLetter(text: string, { language, skills, own }: LetterContext): Promise<LetterReview> {
     let unsupported: string[] = [];
     if (skills) {
         try {
@@ -57,14 +100,46 @@ async function reviewLetter(text: string, language: LetterLanguage, skills: Skil
             console.error("Cover letter skills not checked:", error);
         }
     }
-    return { tells: findAiTells(text), wrongLanguage: detectLanguage(text) !== language, unsupported };
+    return {
+        tells: findAiTells(text),
+        wrongLanguage: detectLanguage(text) !== language,
+        unsupported,
+        contacts: findForeignContacts(text, own),
+    };
 }
 
-const hasProblems = (review: LetterReview) => review.wrongLanguage || review.unsupported.length > 0 || review.tells.length > 0;
+const hasProblems = (review: LetterReview) =>
+    review.wrongLanguage || review.unsupported.length > 0 || review.contacts.length > 0 || review.tells.length > 0;
 
-/** Si `a` es mejor que `b`: pesa más el idioma, después las tecnologías inventadas y por último las muletillas. */
+/**
+ * Lo que el usuario tiene que mirar antes de que la carta se envíe: no quedó en el idioma de la oferta, afirma
+ * experiencia con tecnologías que su CV no respalda o trae links o contactos que no son suyos. Las muletillas no
+ * se avisan: afean el texto, pero no le hacen decir a la empresa algo que no es cierto.
+ */
+function reviewWarnings(review: LetterReview, language: LetterLanguage): string[] {
+    const warnings: string[] = [];
+    if (review.wrongLanguage) warnings.push(`No quedó en ${LANGUAGE_NAMES[language]}, el idioma de la oferta.`);
+    if (review.unsupported.length > 0) {
+        warnings.push(`Nombra tecnologías que no están en tu CV: ${review.unsupported.slice(0, MAX_MISSING_SKILLS).join(", ")}.`);
+    }
+    if (review.contacts.length > 0) {
+        warnings.push(`Incluye links o datos de contacto que no están en tu CV ni en tu carta modelo: ${review.contacts.join(", ")}.`);
+    }
+    return warnings;
+}
+
+/** Advertencias de una carta ya escrita (la guardada o la que el usuario editó); sin CV no hay con qué compararla. */
+async function letterWarnings(profileId: string, application: ReviewedApplication, text: string): Promise<string[]> {
+    const context = await letterContext(profileId, application);
+    return context ? reviewWarnings(await reviewLetter(text, context), context.language) : [];
+}
+
+/**
+ * Si `a` es mejor que `b`: pesa más el idioma, después lo que la carta afirma o agrega sin respaldo (tecnologías
+ * inventadas, links y contactos ajenos) y por último las muletillas.
+ */
 function isBetter(a: LetterReview, b: LetterReview): boolean {
-    const rank = (review: LetterReview) => [review.wrongLanguage ? 1 : 0, review.unsupported.length, review.tells.length];
+    const rank = (review: LetterReview) => [review.wrongLanguage ? 1 : 0, review.unsupported.length + review.contacts.length, review.tells.length];
     const [x, y] = [rank(a), rank(b)];
     const differs = x.findIndex((value, index) => value !== y[index]);
     return differs >= 0 && x[differs] < y[differs];
@@ -98,12 +173,15 @@ const letterGrowth = (text: string, previous: { text: string } | null | undefine
  * Genera con la IA gratuita el borrador de la carta de una postulación y lo guarda.
  * Sin `overwrite` no toca una carta que ya existe (puede ser la que el usuario editó o la que se envió).
  * Con `overwrite` solo regenera el borrador de una oferta que sigue en la cola.
+ *
+ * `warnings` es lo que la revisión encontró en la carta que se devuelve (ver reviewWarnings). La carta se guarda
+ * igual, para que el usuario tenga un borrador que corregir, pero quien la pidió sabe que no está lista para enviar.
  */
 export async function generateCoverLetterForApplication(
     profileId: string,
     applicationId: string,
     opts: { overwrite?: boolean } = {}
-): Promise<ActionResult<{ text: string }>> {
+): Promise<ActionResult<{ text: string; warnings: string[] }>> {
     // Un objeto en lugar del id sería un filtro de Prisma: elegiría cualquier oferta del perfil
     if (typeof applicationId !== "string" || !applicationId) {
         return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." };
@@ -125,7 +203,8 @@ export async function generateCoverLetterForApplication(
     // Antes de los topes y de la IA: una postulación cerrada no gasta un pedido
     if (opts.overwrite && !isDraft(application)) return notEditable;
     if (application.coverLetter && !opts.overwrite) {
-        return { ok: true, data: { text: application.coverLetter.text } };
+        const { text } = application.coverLetter;
+        return { ok: true, data: { text, warnings: await letterWarnings(profileId, application, text) } };
     }
 
     // Acá adentro y no en quien llama: cubre tanto la cola como la tool del agente
@@ -188,46 +267,46 @@ export async function saveCoverLetterForApplication(profileId: string, applicati
     });
 }
 
-type LetterApplication = {
-    jobTitle: string;
-    company: string | null;
-    jobDescription: string;
-    cvVariant: { text: string } | null;
-    profile: { user: { name: string | null } };
-};
+/**
+ * Revisa la carta guardada de una postulación con las mismas reglas que la recién generada. Las advertencias no
+ * se guardan con la carta: se calculan al leerla, así también valen para la que el usuario editó a mano.
+ */
+export async function reviewCoverLetterForApplication(profileId: string, applicationId: unknown): Promise<ActionResult<{ warnings: string[] }>> {
+    if (typeof applicationId !== "string" || !applicationId) {
+        return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." };
+    }
+    const application = await prisma.jobApplication.findFirst({
+        where: { id: applicationId, profileId },
+        select: {
+            jobTitle: true,
+            company: true,
+            jobDescription: true,
+            coverLetter: { select: { text: true } },
+            cvVariant: { select: { text: true } },
+        },
+    });
+    if (!application) return notFound;
+    if (!application.coverLetter) return { ok: true, data: { warnings: [] } };
+    return { ok: true, data: { warnings: await letterWarnings(profileId, application, application.coverLetter.text) } };
+}
+
+type LetterApplication = ReviewedApplication & { profile: { user: { name: string | null } } };
 
 /**
- * Arma la carta con la IA, la revisa y la guarda si el perfil tiene espacio.
- * Con `onlyDraft` no la guarda si la oferta ya salió de la cola.
+ * Arma la carta con la IA, la revisa y la guarda si el perfil tiene espacio, junto con lo que la revisión
+ * encontró en la versión que queda. Con `onlyDraft` no la guarda si la oferta ya salió de la cola.
  */
 async function writeLetter(
     profileId: string,
     applicationId: string,
     application: LetterApplication,
     opts: { onlyDraft: boolean }
-): Promise<ActionResult<{ text: string }>> {
-    const [activeCv, templates] = await Promise.all([
-        application.cvVariant
-            ? null
-            : prisma.cV.findFirst({ where: { profileId, isPrimary: true }, select: { text: true } }),
-        prisma.coverLetter.findMany({
-            where: { profileId, applicationId: null },
-            orderBy: { updatedAt: "desc" },
-            take: 10,
-            select: { text: true },
-        }),
-    ]);
-    const cvText = application.cvVariant?.text ?? activeCv?.text;
-    if (!cvText?.trim()) {
+): Promise<ActionResult<{ text: string; warnings: string[] }>> {
+    const context = await letterContext(profileId, application);
+    if (!context) {
         return { ok: false, code: "NO_CV", message: "Cargá tu CV en Mi perfil para generar la carta." };
     }
-
-    const language = detectLanguage(`${application.jobTitle}\n${application.jobDescription}`);
-    const template = pickTemplate(templates, language);
-    const skills = await skillContext(
-        application.jobDescription,
-        [cvText, template, application.company].filter(Boolean).join("\n")
-    );
+    const { language, cvText, template, skills } = context;
 
     const input = {
         jobTitle: application.jobTitle,
@@ -252,26 +331,39 @@ async function writeLetter(
         return { ok: false, code: "AI_INVALID", message: "La IA devolvió una carta inutilizable. Probá regenerarla." };
     }
 
-    // Si salió en otro idioma, nombra tecnologías que no están en el CV o suena a IA, se pide una vez más
-    // señalando qué corregir; si no mejora o falla, queda la primera: nunca sin carta
-    const review = await reviewLetter(text, language, skills);
+    // Si salió en otro idioma, nombra tecnologías que no están en el CV, trae links o contactos ajenos o suena a
+    // IA, se pide una vez más señalando qué corregir; si no mejora o falla, queda la primera: nunca sin carta.
+    // Los links y contactos encontrados no se copian al pedido: pudieron salir del texto de la oferta.
+    let review = await reviewLetter(text, context);
     if (hasProblems(review)) {
         try {
             const { text: raw } = await postToMcp(
-                buildCoverLetterPrompt({ ...input, avoid: review.tells, unsupported: review.unsupported, wrongLanguage: review.wrongLanguage })
+                buildCoverLetterPrompt({
+                    ...input,
+                    avoid: review.tells,
+                    unsupported: review.unsupported,
+                    wrongLanguage: review.wrongLanguage,
+                    foreignContacts: review.contacts.length > 0,
+                })
             );
             const retry = cleanCoverLetter(raw, LIMITS.coverLetter);
-            if (retry !== null && isBetter(await reviewLetter(retry, language, skills), review)) text = retry;
+            const retryReview = retry === null ? null : await reviewLetter(retry, context);
+            if (retry !== null && retryReview !== null && isBetter(retryReview, review)) {
+                text = retry;
+                review = retryReview;
+            }
         } catch (error) {
             console.error("Cover letter retry failed:", error);
         }
     }
+    // La revisión de la versión que queda, antes de guardarla: es lo que se le avisa a quien pidió la carta
+    const warnings = reviewWarnings(review, language);
 
     // Siempre con el candado del perfil. La IA tarda varios segundos: el estado se vuelve a leer porque el agente
     // pudo registrar el envío mientras tanto y esa carta es la que tiene que quedar. Y el espacio del perfil se
     // mira en la misma transacción que guarda, así dos cartas simultáneas no pasan las dos con el último lugar.
     const letter = text;
-    return withProfileLock(profileId, async (tx): Promise<ActionResult<{ text: string }>> => {
+    return withProfileLock(profileId, async (tx): Promise<ActionResult<{ text: string; warnings: string[] }>> => {
         const current = await tx.jobApplication.findFirst({
             where: { id: applicationId, profileId },
             select: { status: true, appliedAt: true, coverLetter: { select: { text: true } } },
@@ -285,6 +377,6 @@ async function writeLetter(
             create: { profileId, applicationId, text: letter },
             update: { text: letter },
         });
-        return { ok: true, data: { text: letter } };
+        return { ok: true, data: { text: letter, warnings } };
     });
 }

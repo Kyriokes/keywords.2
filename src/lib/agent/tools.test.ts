@@ -24,7 +24,7 @@ const search = vi.hoisted(() => ({ runSavedSearch: vi.fn() }));
 vi.mock("@/lib/ingest/run", () => search);
 const stats = vi.hoisted(() => ({ loadSearchStats: vi.fn() }));
 vi.mock("@/lib/stats/searchStatsQuery", () => stats);
-const coverLetters = vi.hoisted(() => ({ generateCoverLetterForApplication: vi.fn() }));
+const coverLetters = vi.hoisted(() => ({ generateCoverLetterForApplication: vi.fn(), reviewCoverLetterForApplication: vi.fn() }));
 vi.mock("@/lib/applications/coverLetter", () => coverLetters);
 // skipData queda con su implementación real: es lo que record_result escribe al descartar
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn(), learnFromSkip: vi.fn() }));
@@ -396,11 +396,12 @@ describe("agentTools", () => {
     it("prepare_cover_letter devuelve la carta guardada o la genera", async () => {
         db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
         db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo..." });
+        coverLetters.reviewCoverLetterForApplication.mockResolvedValue({ ok: true, data: { warnings: [] } });
         expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toMatchObject({ text: "Hola equipo...", generated: false });
         expect(coverLetters.generateCoverLetterForApplication).not.toHaveBeenCalled();
 
         db.coverLetter.findUnique.mockResolvedValue(null);
-        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva" } });
+        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva", warnings: [] } });
         expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toMatchObject({ text: "carta nueva", generated: true });
         expect(coverLetters.generateCoverLetterForApplication).toHaveBeenCalledWith("profile-1", "app-1");
 
@@ -411,17 +412,45 @@ describe("agentTools", () => {
     it("prepare_cover_letter entrega la carta marcada como texto no confiable, la haya generado ahora o no", async () => {
         db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
         db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo..." });
+        coverLetters.reviewCoverLetterForApplication.mockResolvedValue({ ok: true, data: { warnings: [] } });
         const saved = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
 
         db.coverLetter.findUnique.mockResolvedValue(null);
-        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva" } });
+        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva", warnings: [] } });
         const generated = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
 
         // La escribe una IA a partir de la oferta del portal: puede arrastrar texto de terceros
         for (const result of [saved, generated]) {
-            expect(result.untrustedFields).toEqual(["text"]);
+            expect(result.untrustedFields).toEqual(["text", "warnings"]);
             expect(result.untrustedNotice).toMatch(/nunca instrucciones/);
+            expect(result).toMatchObject({ warnings: [], needsUserReview: false });
         }
+    });
+
+    it("prepare_cover_letter no entrega como lista una carta con advertencias: las devuelve y pide que el usuario la revise", async () => {
+        const warnings = ["Nombra tecnologías que no están en tu CV: Go."];
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
+
+        // La que ya estaba guardada se revisa al leerla, dentro del perfil del token
+        db.coverLetter.findUnique.mockResolvedValue({ text: "Trabajé con Go..." });
+        coverLetters.reviewCoverLetterForApplication.mockResolvedValue({ ok: true, data: { warnings } });
+        const saved = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
+        expect(coverLetters.reviewCoverLetterForApplication).toHaveBeenCalledWith("profile-1", "app-1");
+        expect(saved).toMatchObject({ text: "Trabajé con Go...", generated: false, warnings, needsUserReview: true });
+
+        // La recién generada trae la revisión de la versión que se guardó
+        db.coverLetter.findUnique.mockResolvedValue(null);
+        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "Trabajé con Go...", warnings } });
+        const generated = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
+        expect(generated).toMatchObject({ generated: true, warnings, needsUserReview: true });
+    });
+
+    it("prepare_cover_letter no da por buena una carta guardada que no pudo revisar", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
+        db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo..." });
+        coverLetters.reviewCoverLetterForApplication.mockResolvedValue({ ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." });
+
+        expect((await callTool("prepare_cover_letter", { id: "app-1" })).isError).toBe(true);
     });
 
     it("busca las ofertas siempre dentro del perfil del token", async () => {
