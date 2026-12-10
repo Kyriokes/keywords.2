@@ -61,6 +61,62 @@ beforeEach(() => {
     nextAuth.auth.mockResolvedValue(null);
     db.account.findUnique.mockResolvedValue(null);
     db.user.findUnique.mockResolvedValue(null);
+    db.profile.upsert.mockResolvedValue({ id: "profile-1" });
+});
+
+describe("alta del usuario", () => {
+    const fromProvider = { id: providerUser.id, name: "Ana", email: "ana@example.com", image: "https://example.com/a.png", emailVerified: null };
+
+    it("crea el usuario y su perfil en la misma escritura", async () => {
+        const created = { id: "user-1", name: "Ana", email: "ana@example.com", image: null, emailVerified: null, role: "HUNTER" };
+        db.user.create.mockResolvedValue(created);
+
+        expect(await config.adapter!.createUser!(fromProvider)).toBe(created);
+        expect(db.user.create).toHaveBeenCalledTimes(1);
+        expect(db.user.create.mock.calls[0][0].data).toEqual({
+            name: "Ana",
+            email: "ana@example.com",
+            image: "https://example.com/a.png",
+            emailVerified: null,
+            profile: { create: {} },
+        });
+        // El resto del adapter sigue siendo el de Prisma
+        expect(config.adapter!.getUser).toBe(nextAuth.baseAdapter.getUser);
+    });
+
+    it("si la base falla, el error llega a Auth.js y no queda un usuario sin perfil", async () => {
+        db.user.create.mockRejectedValue(new Error("conexión rechazada"));
+
+        await expect(config.adapter!.createUser!(fromProvider)).rejects.toThrow("conexión rechazada");
+        // El perfil ya no depende de un evento, que Auth.js deja fallar en silencio
+        expect(config.events?.createUser).toBeUndefined();
+    });
+
+    it("quien ya tenía cuenta y quedó sin perfil lo recupera al entrar", async () => {
+        db.account.findUnique.mockResolvedValue({ userId: "user-1" });
+
+        expect(await signIn({ user: { id: "user-1", email: "ana@example.com" }, profile: googleProfile() })).toBe(true);
+        expect(db.profile.upsert).toHaveBeenCalledTimes(1);
+        expect(db.profile.upsert.mock.calls[0][0]).toMatchObject({ where: { userId: "user-1" }, create: { userId: "user-1" }, update: {} });
+    });
+
+    it("si no se puede asegurar el perfil, no entra", async () => {
+        db.account.findUnique.mockResolvedValue({ userId: "user-1" });
+        db.profile.upsert.mockRejectedValue(new Error("conexión rechazada"));
+
+        await expect(signIn({ user: { id: "user-1", email: "ana@example.com" }, profile: googleProfile() })).rejects.toThrow(
+            "conexión rechazada"
+        );
+    });
+
+    it("para un usuario nuevo o un ingreso rechazado no toca perfiles", async () => {
+        await signIn({ profile: googleProfile() });
+        nextAuth.auth.mockResolvedValue({ user: { id: "user-1" } });
+        db.account.findUnique.mockResolvedValue({ userId: "user-2" });
+        await signIn({ user: { id: "user-2", email: "otra@example.com" }, profile: googleProfile() });
+
+        expect(db.profile.upsert).not.toHaveBeenCalled();
+    });
 });
 
 describe("callback signIn", () => {

@@ -1,4 +1,5 @@
 import NextAuth, { type NextAuthConfig } from "next-auth"
+import type { Adapter, AdapterUser } from "next-auth/adapters"
 import { PrismaAdapter } from "@auth/prisma-adapter"
 import prisma from "@/lib/prisma"
 import authConfig from "./auth.config"
@@ -14,8 +15,28 @@ async function currentSessionUserId(): Promise<string | null> {
   return session?.user?.id ?? null
 }
 
+// El adapter de Prisma, con el alta del usuario y su perfil en una sola escritura: o se crean
+// los dos o ninguno. Antes el perfil se creaba en un evento, y Auth.js solo registra en el log
+// los errores de los eventos: una falla dejaba la cuenta sin perfil para siempre.
+const adapter: Adapter = {
+  ...PrismaAdapter(prisma),
+  async createUser(user) {
+    // El id lo genera la base, igual que en el adapter original
+    const created = await prisma.user.create({
+      data: {
+        name: user.name,
+        email: user.email,
+        image: user.image,
+        emailVerified: user.emailVerified,
+        profile: { create: {} },
+      },
+    })
+    return created as AdapterUser
+  },
+}
+
 const config: NextAuthConfig = {
-  adapter: PrismaAdapter(prisma),
+  adapter,
   session: { strategy: "jwt" },
   ...authConfig,
   callbacks: {
@@ -49,19 +70,19 @@ const config: NextAuthConfig = {
         sessionUserId: await currentSessionUserId(),
         emailOwnerId: emailOwner?.id ?? null,
       })
-      return decision.allowed ? true : signInDenialPath(decision.reason)
-    },
-  },
-  events: {
-    createUser: async ({ user }) => {
-      // Crear automáticamente un perfil cuando se crea un usuario
-      if (user.id) {
-        await prisma.profile.create({
-          data: {
-            userId: user.id,
-          },
+      if (!decision.allowed) return signInDenialPath(decision.reason)
+
+      // Una cuenta que quedó sin perfil por una falla vieja lo recupera acá. Si no se puede,
+      // el error corta el ingreso: nadie queda con sesión y sin perfil.
+      if (linkedAccount) {
+        await prisma.profile.upsert({
+          where: { userId: linkedAccount.userId },
+          create: { userId: linkedAccount.userId },
+          update: {},
+          select: { id: true },
         })
       }
+      return true
     },
   },
 }
