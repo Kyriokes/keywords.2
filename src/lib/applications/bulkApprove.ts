@@ -1,24 +1,18 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { transitionPatch } from "./transitions";
 
 /**
- * Aprueba de una vez las ofertas por aprobar (READY) del perfil cuyo match con el CV llega al mínimo.
- * Devuelve las que aprobó, de mayor a menor match.
+ * Aprueba, a nombre del usuario, las ofertas indicadas (las que vio en la cola) que siguen por aprobar (READY),
+ * son del perfil y llegan al match pedido. Devuelve cuántas aprobó de verdad: es una sola escritura con todos
+ * los filtros, así que lo que cambió de estado mientras tanto no se toca ni se cuenta.
  */
-export async function approveReadyByScore(profileId: string, minScore: number): Promise<string[]> {
-    const offers = await prisma.jobApplication.findMany({
-        where: { profileId, status: "READY", score: { gte: minScore } },
-        orderBy: { score: "desc" },
-        select: { id: true },
+export async function approveReadyByScore(profileId: string, minScore: number, ids: string[]): Promise<number> {
+    if (ids.length === 0) return 0;
+    const { count } = await prisma.jobApplication.updateMany({
+        where: { id: { in: ids }, profileId, status: "READY", score: { gte: minScore } },
+        data: transitionPatch({ status: "READY", appliedAt: null }, "APPROVED", { approvedBy: "USER" }),
     });
-    const ids = offers.map((offer) => offer.id);
-    if (ids.length === 0) return [];
-
-    // Se vuelve a filtrar por estado: si alguna cambió mientras tanto, no se toca
-    await prisma.jobApplication.updateMany({
-        where: { id: { in: ids }, profileId, status: "READY" },
-        data: { status: "APPROVED" },
-    });
-    return ids;
+    return count;
 }

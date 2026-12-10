@@ -1,0 +1,52 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+    auth: vi.fn(),
+    findProfile: vi.fn(),
+    revalidatePath: vi.fn(),
+    approveReadyByScore: vi.fn(),
+}));
+
+vi.mock("@/auth", () => ({ auth: mocks.auth }));
+vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findProfile } } }));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.approveReadyByScore }));
+vi.mock("@/lib/applications/coverLetter", () => ({ generateCoverLetterForApplication: vi.fn(), saveCoverLetterForApplication: vi.fn() }));
+vi.mock("@/lib/applications/skip", () => ({ skipApplications: vi.fn() }));
+
+import { approveQueueByScore } from "./queue-actions";
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
+    mocks.findProfile.mockResolvedValue({ id: "profile-1" });
+    mocks.approveReadyByScore.mockResolvedValue(2);
+});
+
+describe("approveQueueByScore", () => {
+    it("aprueba solo las ofertas que el usuario vio, en el perfil de la sesión, y devuelve cuántas se aprobaron de verdad", async () => {
+        // Se pidieron tres; una ya había cambiado de estado
+        const result = await approveQueueByScore(50, ["a", "b", "c", "a"]);
+
+        expect(mocks.approveReadyByScore).toHaveBeenCalledWith("profile-1", 50, ["a", "b", "c"]);
+        expect(result).toEqual({ ok: true, data: { approved: 2 } });
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+    });
+
+    it("sin sesión no aprueba nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(approveQueueByScore(50, ["a"])).rejects.toThrow("Unauthorized");
+        expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+
+    it("rechaza un match fuera de rango o una lista de ofertas inválida", async () => {
+        for (const minScore of [-1, 101, 50.5, Number.NaN, "50", null]) {
+            expect(await approveQueueByScore(minScore as never, ["a"])).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        for (const ids of [undefined, [], "a", [7], [{ not: "" }], Array.from({ length: 201 }, (_, index) => `id-${index}`)]) {
+            expect(await approveQueueByScore(50, ids as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+});

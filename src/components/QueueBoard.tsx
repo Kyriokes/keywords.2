@@ -14,11 +14,13 @@ import { updateApplicationStatus } from '@/actions/application-actions'
 import {
     approveQueueByScore,
     generateApplicationCoverLetter,
+    getQueue,
     saveApplicationCoverLetter,
     skipApplication,
     type QueueData,
     type QueueItem,
 } from '@/actions/queue-actions'
+import { bulkApprovalDescription, selectBulkApproval } from '@/lib/applications/bulkSelection'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
 import { canTransition } from '@/lib/applications/transitions'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
@@ -295,25 +297,29 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
 
 const DEFAULT_BULK_SCORE = 50
 
-/** Aprueba de una vez las ofertas por aprobar con match igual o mayor al elegido. */
-function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (minScore: number) => void }) {
+/** Aprueba de una vez las ofertas por aprobar, de las que se ven, con match igual o mayor al elegido. */
+function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (ids: string[], approved: number) => Promise<void> }) {
     const [minScore, setMinScore] = useState(DEFAULT_BULK_SCORE)
     const [busy, setBusy] = useState(false)
-    const count = ready.filter((item) => item.score !== null && item.score >= minScore).length
+    // Lo que se cuenta acá es lo que se manda a aprobar: el servidor no aprueba nada que no esté en esta lista
+    const selection = selectBulkApproval(ready, minScore)
+    const count = selection.ids.length
 
     const approve = async () => {
         const confirmed = await confirmAction({
             title: `¿Aprobar ${count} ofertas?`,
-            description: `Son las que tienen match de ${minScore}% o más. Claude va a postular a todas las aprobadas.`,
+            description: bulkApprovalDescription(minScore, selection),
             confirmLabel: `Aprobar ${count}`,
         })
         if (!confirmed) return
         setBusy(true)
         try {
-            const result = await approveQueueByScore(minScore)
+            const result = await approveQueueByScore(minScore, selection.ids)
             if (!result.ok) return void toast.error(result.message)
-            onApproved(minScore)
-            toast.success(`Aprobaste ${result.data.approved}.`)
+            const { approved } = result.data
+            await onApproved(selection.ids, approved)
+            if (approved === count) toast.success(`Aprobaste ${approved}.`)
+            else toast.message(`Aprobaste ${approved} de ${count}.`, { description: 'Las demás cambiaron de estado mientras tanto.' })
         } catch {
             toast.error('No se pudieron aprobar')
         } finally {
@@ -417,13 +423,21 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
         }
     }
 
-    // Mismo criterio que el servidor: las por aprobar con match igual o mayor pasan a aprobadas
-    const markApproved = (minScore: number) =>
-        setPending((current) =>
-            current.map((entry) =>
-                entry.status === 'READY' && entry.score !== null && entry.score >= minScore ? { ...entry, status: 'APPROVED' } : entry
-            )
-        )
+    // Si el servidor aprobó todas las pedidas, se marcan acá. Si aprobó menos, alguna cambió de estado mientras
+    // tanto y no se sabe cuál: se vuelve a leer la cola para mostrar cómo quedó de verdad
+    const markApproved = async (ids: string[], approved: number) => {
+        if (approved === ids.length) {
+            const approvedIds = new Set(ids)
+            return setPending((current) => current.map((entry) => (approvedIds.has(entry.id) ? { ...entry, status: 'APPROVED' } : entry)))
+        }
+        try {
+            const fresh = await getQueue()
+            setPending(fresh.pending)
+            setSubmitted(fresh.submitted)
+        } catch {
+            toast.message('Recargá la página para ver la cola al día.')
+        }
+    }
 
     const byStatus = (status: string) => pending.filter((item) => item.status === status)
     const ready = byStatus('READY')

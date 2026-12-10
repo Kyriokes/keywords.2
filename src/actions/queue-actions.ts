@@ -4,6 +4,7 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { approveReadyByScore } from "@/lib/applications/bulkApprove"
+import { QUEUE_PAGE_SIZE, parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
 import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import type { SkipReason } from "@/lib/applications/skipReasons"
@@ -12,7 +13,7 @@ import { skipReasonSchema, type ActionResult } from "@/lib/validation"
 /** Estados que se ven en la cola de postulaciones asistidas. */
 const QUEUE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const
 
-const MAX_ITEMS = 200
+const MAX_ITEMS = QUEUE_PAGE_SIZE
 
 export interface QueueItem {
   id: string
@@ -49,18 +50,22 @@ async function requireProfileId(): Promise<string> {
 }
 
 /**
- * Aprueba de una vez las ofertas por aprobar con match igual o mayor a `minScore`. La carta de cada
- * una se genera recién cuando el formulario la pide (o a mano desde la tarjeta).
+ * Aprueba de una vez las ofertas por aprobar con match igual o mayor a `minScore`, solo entre las que el
+ * usuario vio en la cola (`ids`): nunca aprueba una oferta que no estaba en pantalla. `approved` es la cantidad
+ * que de verdad se aprobó. La carta de cada una se genera recién cuando el formulario la pide (o a mano desde
+ * la tarjeta).
  */
-export async function approveQueueByScore(minScore: number): Promise<ActionResult<{ approved: number }>> {
+export async function approveQueueByScore(minScore: number, ids: string[]): Promise<ActionResult<{ approved: number }>> {
   const profileId = await requireProfileId()
   if (!Number.isInteger(minScore) || minScore < 0 || minScore > 100) {
     return { ok: false, code: "INVALID_INPUT", message: "El match tiene que ser un número entre 0 y 100." }
   }
+  const seen = parseBulkApprovalIds(ids)
+  if (!seen) return { ok: false, code: "INVALID_INPUT", message: "La lista de ofertas para aprobar no es válida." }
 
-  const ids = await approveReadyByScore(profileId, minScore)
+  const approved = await approveReadyByScore(profileId, minScore, seen)
   revalidatePath("/user/queue")
-  return { ok: true, data: { approved: ids.length } }
+  return { ok: true, data: { approved } }
 }
 
 /**
