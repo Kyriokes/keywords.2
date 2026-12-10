@@ -8,9 +8,9 @@ import { computeMatchScore } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
-import { normalizePreferenceKey } from "@/lib/preferences/kinds";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
+import { companyKey as companyKeyOf } from "./company";
 import {
     DEFAULT_WORK_MODES,
     SENIORITY_POLICIES,
@@ -121,7 +121,6 @@ const DEFAULT_MAX_PER_COMPANY = 2;
 const BOARD_CONCURRENCY = 5;
 
 const ingestKey = (job: IngestedJob) => `${job.source}:${job.externalId}`;
-const companyKeyOf = (company: string | null | undefined) => (company?.trim() ? normalizePreferenceKey(company) : null);
 const isAtsSource = (source: string): source is AtsSource => (ATS_SOURCES as readonly string[]).includes(source);
 
 /** Reglas de los filtros a partir de lo guardado; un valor desconocido vuelve al de por defecto. */
@@ -153,6 +152,7 @@ function cached(cache: FetchCache, key: string, load: () => Promise<IngestedJob[
 interface RecentApplication {
     id: string;
     source: string | null;
+    externalId: string | null;
     status: string;
     applyUrl: string | null;
     company: string | null;
@@ -160,8 +160,26 @@ interface RecentApplication {
     date: Date;
 }
 
+/** Lo que hace falta de una postulación reciente para decidir si una oferta nueva es la misma búsqueda. */
+type RecentPosting = Pick<RecentApplication, "id" | "source" | "externalId" | "status" | "applyUrl">;
+
 /** La misma búsqueda publicada en dos portales: misma empresa y mismo título sin nivel ni ruido. */
 const duplicateKey = (companyKey: string, core: string) => `${companyKey}|${core}`;
+
+/** El board de un ATS dentro del id de una oferta: "greenhouse:acme:123" → "greenhouse:acme"; null si vino de un portal. */
+function atsBoardOf(externalId: string | null | undefined): string | null {
+    const [source, board, id] = (externalId ?? "").split(":");
+    return isAtsSource(source) && board && id ? `${source}:${board}` : null;
+}
+
+/**
+ * Dos publicaciones del mismo board de un ATS con ids distintos son dos vacantes (otro equipo, otra sede) aunque
+ * se llamen igual. Entre portales distintos no hay forma de saberlo y se toma como la misma búsqueda.
+ */
+function isOtherPosting(existing: RecentPosting, externalId: string): boolean {
+    const board = atsBoardOf(externalId);
+    return board !== null && board === atsBoardOf(existing.externalId) && existing.externalId !== externalId;
+}
 
 /**
  * Busca ofertas para un perfil y deja en la cola (READY) las que encajan con sus puestos y su CV
@@ -264,13 +282,18 @@ export async function runJobSearch(
         }),
         prisma.jobApplication.findMany({
             where: { profileId, date: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS) } },
-            select: { id: true, source: true, status: true, applyUrl: true, company: true, jobTitle: true, date: true },
+            select: { id: true, source: true, externalId: true, status: true, applyUrl: true, company: true, jobTitle: true, date: true },
         }),
     ]);
     const seen = new Set(existing.flatMap((app) => [app.externalId, app.link].filter(Boolean)));
 
     const companyCounts = new Map<string, number>();
-    const recentIndex = new Map<string, Pick<RecentApplication, "id" | "source" | "status" | "applyUrl">>();
+    const recentIndex = new Map<string, RecentPosting[]>();
+    const indexPosting = (key: string, posting: RecentPosting) => {
+        const postings = recentIndex.get(key);
+        if (postings) postings.push(posting);
+        else recentIndex.set(key, [posting]);
+    };
     const companySince = now.getTime() - COMPANY_WINDOW_DAYS * DAY_MS;
     for (const app of recent as RecentApplication[]) {
         const companyKey = companyKeyOf(app.company);
@@ -279,10 +302,12 @@ export async function runJobSearch(
             companyCounts.set(companyKey, (companyCounts.get(companyKey) ?? 0) + 1);
         }
         const { core } = await classifyJobTitle(app.jobTitle);
-        const key = duplicateKey(companyKey, core);
-        if (!recentIndex.has(key)) recentIndex.set(key, app);
+        indexPosting(duplicateKey(companyKey, core), app);
     }
     const maxPerCompany = settings.maxPerCompanyPerMonth ?? DEFAULT_MAX_PER_COMPANY;
+    // Las empresas a evitar se guardan como las escribió el usuario: se llevan a la misma clave que usa el tope,
+    // para que "Mercado Libre" también evite al board "mercadolibre"
+    const avoidCompanies = new Set(Array.from(preferences.avoidCompanyKeys, (company) => companyKeyOf(company)));
 
     const cvKeywordIds = (
         await prisma.cVKeyword.findMany({ where: { cvId: activeCv.id }, select: { keywordId: true } })
@@ -351,7 +376,9 @@ export async function runJobSearch(
 
         // La misma búsqueda ya llegó por otro portal: no se duplica. Si la que está no tiene el formulario y
         // esta viene del ATS de la empresa, se le suma el link directo.
-        const duplicate = companyKey ? recentIndex.get(duplicateKey(companyKey, core)) : undefined;
+        const duplicate = companyKey
+            ? recentIndex.get(duplicateKey(companyKey, core))?.find((posting) => !isOtherPosting(posting, ingestKey(job)))
+            : undefined;
         if (duplicate) {
             record(job, {
                 roleName,
@@ -404,7 +431,7 @@ export async function runJobSearch(
         const reject = (reason: string, score: number | null = null) =>
             decide(job, role, { status: "REJECTED", reason, score, summary: eligibility.summary });
 
-        if (companyKey && preferences.avoidCompanyKeys.has(companyKey)) {
+        if (companyKey && avoidCompanies.has(companyKey)) {
             reject(`Evitás ${job.company}`);
             continue;
         }
@@ -504,9 +531,10 @@ export async function runJobSearch(
         if (companyKey) {
             companyCounts.set(companyKey, perCompany + 1);
             // Si la misma búsqueda llega por otro portal en esta corrida, ya cuenta como repetida
-            recentIndex.set(duplicateKey(companyKey, core), {
+            indexPosting(duplicateKey(companyKey, core), {
                 id: created.data.application.id,
                 source: job.source,
+                externalId: ingestKey(job),
                 status: autoApprove ? "APPROVED" : "READY",
                 applyUrl: job.applyUrl,
             });

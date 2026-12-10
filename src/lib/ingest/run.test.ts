@@ -309,6 +309,72 @@ describe("runJobSearch", () => {
         expect(result.fresh).toBe(0);
     });
 
+    it("evita una empresa aunque cada portal la escriba distinto", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({ ...NO_PREFERENCES, avoidCompanyKeys: new Set(["mercado libre"]) });
+        fetchAggregator.mockResolvedValue([
+            // Lever y Ashby mandan el nombre del board, sin espacios
+            job("20", { company: "mercadolibre" }),
+            job("21", { company: "Mercado Libre S.R.L.", title: "Full Stack Developer II" }),
+            job("22", { company: "Mercado Pago" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:20", "REJECTED", "Evitás mercadolibre"],
+            ["remotive:21", "REJECTED", "Evitás Mercado Libre S.R.L."],
+            ["remotive:22", "PASSES", null],
+        ]);
+    });
+
+    it("el tope mensual cuenta junta a la misma empresa escrita de otra forma", async () => {
+        const recent = (id: string, company: string) => ({
+            id, source: "getonbrd", externalId: `getonbrd:${id}`, status: "APPROVED", applyUrl: null, company, jobTitle: "Backend Engineer", date: new Date(), appliedAt: null,
+        });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([recent("a", "Mercado Libre"), recent("b", "MercadoLibre S.A.")]);
+        fetchAggregator.mockResolvedValue([job("23", { source: "lever", externalId: "mercadolibre:23", company: "mercadolibre" })]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true });
+
+        expect(result.decisions[0]).toMatchObject({ status: "REJECTED", reason: "Ya tenés 2 ofertas de mercadolibre este mes" });
+    });
+
+    it("dos publicaciones distintas del mismo board con el mismo título no son la misma oferta", async () => {
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+            {
+                id: "app-1", source: "greenhouse", externalId: "greenhouse:acme:1", status: "SKIPPED", applyUrl: null,
+                company: "Acme", jobTitle: "Full Stack Developer", date: new Date(), appliedAt: null,
+            },
+        ]);
+        fetchAggregator.mockResolvedValue([
+            // Otro id en el mismo board: otra vacante (otro equipo, otra sede), aunque se llame igual
+            job("x", { source: "greenhouse", externalId: "acme:2", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/2" }),
+            // La misma búsqueda por otro portal sigue siendo repetida, también con la empresa escrita distinto
+            job("77", { company: "ACME, Inc.", url: "https://remotive.com/77" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason])).toEqual([
+            ["greenhouse:acme:2", "PASSES", null],
+            ["remotive:77", "IN_ACCOUNT", "Repetida: ya está desde Greenhouse"],
+        ]);
+    });
+
+    it("dentro de una misma búsqueda, dos publicaciones del mismo board entran las dos", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("x", { source: "lever", externalId: "acme:1", company: "acme", url: "https://jobs.lever.co/acme/1" }),
+            job("y", { source: "lever", externalId: "acme:2", company: "acme", url: "https://jobs.lever.co/acme/2" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["lever:acme:1", "QUEUED"],
+            ["lever:acme:2", "QUEUED"],
+        ]);
+    });
+
     it("dentro de una misma búsqueda, la segunda copia de una oferta cuenta como repetida", async () => {
         fetchAggregator.mockResolvedValue([job("1", {}), job("2", { company: "Acme 1", url: "https://remotive.com/2b" })]);
 
