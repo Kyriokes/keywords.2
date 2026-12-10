@@ -540,15 +540,127 @@ describe("agentTools", () => {
         expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
     });
 
-    it("actualiza la plantilla existente en lugar de duplicarla", async () => {
-        db.answerTemplate.findFirst.mockResolvedValue({ id: "tpl-1" });
+    it("actualiza la plantilla que guardó el agente en lugar de duplicarla", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([
+            { id: "tpl-0", question: "Pretensión salarial en USD", origin: "USER", language: null },
+            { id: "tpl-1", question: "Pretensión Salarial", origin: "AGENT", language: null },
+        ]);
         db.answerTemplate.update.mockResolvedValue({ id: "tpl-1" });
 
-        const result = await callTool("save_answer_template", { question: "pretensión salarial", answer: "USD 4500", tags: ["Salary", "salary"] });
+        const result = await callTool("save_answer_template", { question: "  pretensión salarial ", answer: "USD 4500", tags: ["Salary", "salary"] });
 
+        // La pregunta se compara entera, sin espacios de más ni mayúsculas: una parecida del usuario no cuenta
         expect(JSON.parse(result.text)).toEqual({ id: "tpl-1", updated: true });
+        // Dentro del perfil y con un orden fijo, para que entre repetidas siempre se elija la misma
+        expect(db.answerTemplate.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { profileId: "profile-1" }, orderBy: [{ updatedAt: "desc" }, { id: "asc" }] })
+        );
+        expect(db.answerTemplate.update.mock.calls[0][0].where).toEqual({ id: "tpl-1" });
         expect(db.answerTemplate.update.mock.calls[0][0].data.tags).toEqual(["salary"]);
         expect(db.answerTemplate.create).not.toHaveBeenCalled();
+    });
+
+    it("save_answer_template conserva las etiquetas de una plantilla existente si la llamada no las trae", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([{ id: "tpl-1", question: "Pretensión salarial", origin: "AGENT", language: null }]);
+        db.answerTemplate.update.mockResolvedValue({ id: "tpl-1" });
+
+        await callTool("save_answer_template", { question: "Pretensión salarial", answer: "USD 5000" });
+        expect(db.answerTemplate.update.mock.calls[0][0].data).toEqual({ answer: "USD 5000" });
+
+        // Una lista vacía sí es un pedido de dejarla sin etiquetas
+        await callTool("save_answer_template", { question: "Pretensión salarial", answer: "USD 5000", tags: [] });
+        expect(db.answerTemplate.update.mock.calls[1][0].data).toEqual({ answer: "USD 5000", tags: [] });
+    });
+
+    it("save_answer_template no pisa una respuesta que cargó el usuario: no escribe nada y dice que se cambia en la app", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([{ id: "tpl-user", question: "Salary Expectations", origin: "USER", language: null }]);
+
+        const result = await callTool("save_answer_template", { question: "salary expectations", answer: "500 USD", mode: "VERBATIM" });
+
+        expect(result.isError).toBe(true);
+        expect(result.text).toMatch(/usuario/);
+        expect(result.text).toMatch(/en la app/);
+        expect(result.text).toMatch(/No se guardó nada/);
+        expect(db.answerTemplate.update).not.toHaveBeenCalled();
+        expect(db.answerTemplate.create).not.toHaveBeenCalled();
+    });
+
+    it("save_answer_template tampoco escribe si la pregunta tiene una versión del usuario además de una del agente", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([
+            { id: "tpl-agent", question: "Pretensión salarial", origin: "AGENT", language: "en" },
+            { id: "tpl-user", question: "Pretensión salarial", origin: "USER", language: "es" },
+        ]);
+
+        const result = await callTool("save_answer_template", { question: "Pretensión salarial", answer: "500 USD", language: "en" });
+
+        expect(result.isError).toBe(true);
+        expect(db.answerTemplate.update).not.toHaveBeenCalled();
+        expect(db.answerTemplate.create).not.toHaveBeenCalled();
+    });
+
+    it("save_answer_template compara la pregunta letra por letra: los símbolos no hacen de comodín ni la esconden", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([
+            { id: "tpl-path", question: "Ruta C:\\cv_final (100%)", origin: "USER", language: null },
+            { id: "tpl-other", question: "100 por ciento remoto", origin: "USER", language: null },
+        ]);
+        db.answerTemplate.count.mockResolvedValue(2);
+        db.answerTemplate.create.mockResolvedValue({ id: "tpl-new" });
+
+        // La misma pregunta con otra capitalización es la del usuario, aunque tenga barras y símbolos
+        const same = await callTool("save_answer_template", { question: "ruta c:\\CV_final (100%)", answer: "otra" });
+        expect(same.isError).toBe(true);
+        expect(db.answerTemplate.create).not.toHaveBeenCalled();
+
+        // "100% remoto" no es "100 por ciento remoto": el % no reemplaza texto
+        const different = await callTool("save_answer_template", { question: "100% remoto", answer: "Sí" });
+        expect(JSON.parse(different.text)).toEqual({ id: "tpl-new", updated: false });
+    });
+
+    it("save_answer_template elige la plantilla del idioma pedido y no toca la del otro idioma", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([
+            { id: "tpl-es", question: "Pretensión salarial", origin: "AGENT", language: "es" },
+            { id: "tpl-en", question: "Pretensión salarial", origin: "AGENT", language: "en" },
+        ]);
+        db.answerTemplate.update.mockImplementation(async ({ where }: { where: { id: string } }) => ({ id: where.id }));
+        db.answerTemplate.count.mockResolvedValue(2);
+        db.answerTemplate.create.mockResolvedValue({ id: "tpl-pt" });
+
+        const english = await callTool("save_answer_template", { question: "Pretensión salarial", answer: "USD 5000", language: "EN" });
+        expect(JSON.parse(english.text)).toEqual({ id: "tpl-en", updated: true });
+
+        // Sin idioma: la primera del orden fijo, y su idioma no se toca
+        const any = await callTool("save_answer_template", { question: "Pretensión salarial", answer: "USD 5000" });
+        expect(JSON.parse(any.text)).toEqual({ id: "tpl-es", updated: true });
+        expect(db.answerTemplate.update.mock.calls[1][0].data).not.toHaveProperty("language");
+
+        // Un idioma que todavía no tiene versión no pisa las otras: se guarda aparte
+        const portuguese = await callTool("save_answer_template", { question: "Pretensión salarial", answer: "USD 5000", language: "pt" });
+        expect(JSON.parse(portuguese.text)).toEqual({ id: "tpl-pt", updated: false });
+        expect(db.answerTemplate.update).toHaveBeenCalledTimes(2);
+        expect(db.answerTemplate.create.mock.calls[0][0].data).toMatchObject({ language: "pt", origin: "AGENT" });
+    });
+
+    it("save_answer_template rechaza la etiqueta reservada cv-file sin guardar nada", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([]);
+        db.answerTemplate.count.mockResolvedValue(0);
+
+        const result = await callTool("save_answer_template", { question: "CV file", answer: "C:\\Users\\u\\cv.pdf", tags: ["notes", " CV-File "] });
+
+        expect(result.isError).toBe(true);
+        expect(result.text).toMatch(/cv-file/);
+        expect(db.answerTemplate.update).not.toHaveBeenCalled();
+        expect(db.answerTemplate.create).not.toHaveBeenCalled();
+    });
+
+    it("list_answer_templates dice quién guardó cada plantilla", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([
+            { id: "t1", question: "Preaviso", answer: "Dos semanas", tags: [], language: null, mode: "VERBATIM", origin: "AGENT" },
+        ]);
+
+        const result = JSON.parse((await callTool("list_answer_templates", {})).text);
+
+        expect(db.answerTemplate.findMany.mock.calls[0][0].select).toMatchObject({ origin: true });
+        expect(result.templates[0].origin).toBe("AGENT");
     });
 
     it("muestra los puestos deseados del perfil del token y los que se pueden elegir", async () => {
@@ -870,13 +982,16 @@ describe("agentTools", () => {
     });
 
     it("save_answer_template guarda el modo y no lo toca al actualizar si no viene", async () => {
-        db.answerTemplate.findFirst.mockResolvedValue(null);
+        db.answerTemplate.findMany.mockResolvedValue([]);
         db.answerTemplate.count.mockResolvedValue(0);
         db.answerTemplate.create.mockResolvedValue({ id: "t2" });
         await callTool("save_answer_template", { question: "Un proyecto", answer: "KeyWords...", mode: "ADAPT" });
-        expect(db.answerTemplate.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ mode: "ADAPT" }) }));
+        // Lo que guarda el agente queda marcado como suyo
+        expect(db.answerTemplate.create).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ mode: "ADAPT", origin: "AGENT" }) })
+        );
 
-        db.answerTemplate.findFirst.mockResolvedValue({ id: "t2" });
+        db.answerTemplate.findMany.mockResolvedValue([{ id: "t2", question: "Un proyecto", origin: "AGENT", language: null }]);
         db.answerTemplate.update.mockResolvedValue({ id: "t2" });
         await callTool("save_answer_template", { question: "Un proyecto", answer: "KeyWords v2..." });
         expect(db.answerTemplate.update.mock.calls[0][0].data).not.toHaveProperty("mode");
@@ -930,7 +1045,7 @@ describe("agentTools", () => {
     });
 
     it("save_answer_template cuenta y crea dentro del candado del perfil", async () => {
-        db.answerTemplate.findFirst.mockResolvedValue(null);
+        db.answerTemplate.findMany.mockResolvedValue([]);
         db.answerTemplate.count.mockResolvedValue(0);
         db.answerTemplate.create.mockResolvedValue({ id: "t9" });
 
@@ -938,13 +1053,13 @@ describe("agentTools", () => {
 
         expect(db.$transaction).toHaveBeenCalledTimes(1);
         const lock = db.$executeRaw.mock.invocationCallOrder[0];
-        expect(lock).toBeLessThan(db.answerTemplate.findFirst.mock.invocationCallOrder[0]);
+        expect(lock).toBeLessThan(db.answerTemplate.findMany.mock.invocationCallOrder[0]);
         expect(lock).toBeLessThan(db.answerTemplate.count.mock.invocationCallOrder[0]);
         expect(lock).toBeLessThan(db.answerTemplate.create.mock.invocationCallOrder[0]);
     });
 
     it("save_answer_template no crea la plantilla si se llegó al máximo", async () => {
-        db.answerTemplate.findFirst.mockResolvedValue(null);
+        db.answerTemplate.findMany.mockResolvedValue([]);
         db.answerTemplate.count.mockResolvedValue(LIMITS.answerTemplates);
 
         const result = await callTool("save_answer_template", { question: "Preaviso", answer: "Dos semanas" });

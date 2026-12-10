@@ -10,7 +10,9 @@ import {
   coverLetterTemplateSchema,
   firstIssueMessage,
   mediaAssetSchema,
-  type ActionResult
+  templateQuestionKey,
+  type ActionResult,
+  type TemplateOrigin
 } from "@/lib/validation"
 
 export interface AnswerTemplateItem {
@@ -21,6 +23,8 @@ export interface AnswerTemplateItem {
   language: string | null
   /** VERBATIM se copia tal cual; ADAPT Claude la reescribe para cada oferta. */
   mode: string
+  /** Quién la guardó: USER (vos, en la app) o AGENT (el agente, desde el chat). */
+  origin: string
   /** Cuántas respuestas enviadas salieron de esta plantilla. */
   usedCount: number
 }
@@ -74,7 +78,7 @@ export async function getTemplates(): Promise<TemplatesData> {
     prisma.answerTemplate.findMany({
       where: { profileId },
       orderBy: { updatedAt: "desc" },
-      select: { id: true, question: true, answer: true, tags: true, language: true, mode: true }
+      select: { id: true, question: true, answer: true, tags: true, language: true, mode: true, origin: true }
     }),
     // Una carta sin postulación es una plantilla
     prisma.coverLetter.findMany({
@@ -96,7 +100,16 @@ export async function getTemplates(): Promise<TemplatesData> {
   }
 }
 
-/** Crea la plantilla, o la actualiza si viene `id`. */
+/** Lo que se crea o se edita en la app es del usuario, aunque lo hubiera guardado el agente. */
+const USER_TEMPLATE_ORIGIN: TemplateOrigin = "USER"
+
+const duplicateQuestion = {
+  ok: false,
+  code: "DUPLICATE",
+  message: "Ya tenés una respuesta para esa pregunta. Editala en la lista en vez de cargarla otra vez."
+} as const
+
+/** Crea la plantilla, o la actualiza si viene `id`. Una pregunta no se carga dos veces. */
 export async function saveAnswerTemplate(
   data: { id?: string; question: string; answer: string; tags?: string[]; language?: string; mode?: string }
 ): Promise<ActionResult<AnswerTemplateItem>> {
@@ -104,32 +117,64 @@ export async function saveAnswerTemplate(
   const parsed = answerTemplateSchema.safeParse(data)
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
   const input = parsed.data
-  const select = { id: true, question: true, answer: true, tags: true, language: true, mode: true }
+  const select = { id: true, question: true, answer: true, tags: true, language: true, mode: true, origin: true }
+  const questionKey = templateQuestionKey(input.question)
 
   if (data.id) {
-    const updated = await prisma.answerTemplate.updateMany({
-      where: { id: data.id, profileId },
-      data: { question: input.question, answer: input.answer, tags: input.tags, language: input.language ?? null, mode: input.mode }
+    const id = data.id
+    // Con el candado del perfil: mirar si la pregunta está repetida y escribir no se pisa con otro guardado
+    const outcome = await withProfileLock(profileId, async (tx) => {
+      const templates = await tx.answerTemplate.findMany({ where: { profileId }, select: { id: true, question: true } })
+      const current = templates.find((template) => template.id === id)
+      if (!current) return "NOT_FOUND"
+      // Solo si cambia la pregunta: las que ya estaban repetidas se pueden seguir editando
+      const renamed = templateQuestionKey(current.question) !== questionKey
+      if (renamed && templates.some((template) => template.id !== id && templateQuestionKey(template.question) === questionKey)) {
+        return "DUPLICATE"
+      }
+      await tx.answerTemplate.updateMany({
+        where: { id, profileId },
+        data: {
+          question: input.question,
+          answer: input.answer,
+          tags: input.tags,
+          language: input.language ?? null,
+          mode: input.mode,
+          origin: USER_TEMPLATE_ORIGIN
+        }
+      })
+      return "OK"
     })
-    if (updated.count === 0) return { ok: false, code: "NOT_FOUND", message: "La plantilla ya no existe." }
+    if (outcome === "NOT_FOUND") return { ok: false, code: "NOT_FOUND", message: "La plantilla ya no existe." }
+    if (outcome === "DUPLICATE") return duplicateQuestion
     done()
     const [saved, uses] = await Promise.all([
-      prisma.answerTemplate.findUniqueOrThrow({ where: { id: data.id }, select }),
-      countUses([data.id])
+      prisma.answerTemplate.findUniqueOrThrow({ where: { id }, select }),
+      countUses([id])
     ])
-    return { ok: true, data: { ...saved, usedCount: uses.get(data.id) ?? 0 } }
+    return { ok: true, data: { ...saved, usedCount: uses.get(id) ?? 0 } }
   }
 
-  // Contar y crear con el candado del perfil: dos pedidos simultáneos no pasan el tope
+  // Leer y crear con el candado del perfil: dos pedidos simultáneos no pasan el tope ni repiten la pregunta
   const created = await withProfileLock(profileId, async (tx) => {
-    const total = await tx.answerTemplate.count({ where: { profileId } })
-    if (total >= LIMITS.answerTemplates) return null
+    const templates = await tx.answerTemplate.findMany({ where: { profileId }, select: { id: true, question: true } })
+    if (templates.some((template) => templateQuestionKey(template.question) === questionKey)) return "DUPLICATE"
+    if (templates.length >= LIMITS.answerTemplates) return "LIMIT_REACHED"
     return tx.answerTemplate.create({
-      data: { profileId, question: input.question, answer: input.answer, tags: input.tags, language: input.language, mode: input.mode },
+      data: {
+        profileId,
+        question: input.question,
+        answer: input.answer,
+        tags: input.tags,
+        language: input.language,
+        mode: input.mode,
+        origin: USER_TEMPLATE_ORIGIN
+      },
       select
     })
   })
-  if (!created) {
+  if (created === "DUPLICATE") return duplicateQuestion
+  if (created === "LIMIT_REACHED") {
     return { ok: false, code: "LIMIT_REACHED", message: `Podés tener hasta ${LIMITS.answerTemplates} respuestas tipo.` }
   }
   done()

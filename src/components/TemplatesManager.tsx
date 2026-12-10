@@ -229,12 +229,18 @@ export function TemplatesManager({ initial }: { initial: TemplatesData }) {
                                 <div className="min-w-0 space-y-1">
                                     <p className="font-medium">{item.question}</p>
                                     <p className="whitespace-pre-wrap text-sm text-muted-foreground">{item.answer}</p>
-                                    {(item.tags.length > 0 || item.mode === 'ADAPT' || item.usedCount > 0) && (
+                                    {(item.tags.length > 0 || item.mode === 'ADAPT' || item.origin === 'AGENT' || item.usedCount > 0) && (
                                         <div className="flex flex-wrap items-center gap-1 pt-1">
                                             {item.tags.map((tag) => (
                                                 <Badge key={tag} variant="secondary">{tag}</Badge>
                                             ))}
                                             {item.mode === 'ADAPT' && <Badge variant="outline">se adapta a cada oferta</Badge>}
+                                            {/* No la escribió el usuario en la app: conviene que la revise. Al editarla pasa a ser suya */}
+                                            {item.origin === 'AGENT' && (
+                                                <Badge variant="outline" title="La guardó Claude desde el chat. Si la editás acá, queda como tuya y el agente ya no la puede cambiar.">
+                                                    Guardada por el agente
+                                                </Badge>
+                                            )}
                                             {item.usedCount > 0 && (
                                                 <span className="text-xs text-muted-foreground">
                                                     {item.usedCount === 1 ? 'usada 1 vez' : `usada ${item.usedCount} veces`}

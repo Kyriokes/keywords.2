@@ -207,6 +207,28 @@ export const positionTitlesSchema = z
 export const ANSWER_MODES = ["VERBATIM", "ADAPT"] as const;
 export type AnswerMode = typeof ANSWER_MODES[number];
 
+/**
+ * Quién guardó una respuesta tipo: el usuario en la app o el agente por MCP. El agente solo cambia las suyas;
+ * una que el usuario crea o edita en la app queda como USER.
+ */
+export const TEMPLATE_ORIGINS = ["USER", "AGENT"] as const;
+export type TemplateOrigin = typeof TEMPLATE_ORIGINS[number];
+
+/**
+ * Etiquetas que el agente no puede poner en una respuesta tipo. `cv-file` marcaba la plantilla con la ruta del
+ * CV a subir: esa ruta sale solo de los archivos de CV cargados en la app, nunca de una plantilla.
+ */
+export const RESERVED_TEMPLATE_TAGS: readonly string[] = ["cv-file"];
+
+/**
+ * Clave para saber si dos respuestas tipo son de la misma pregunta: sin espacios de más ni mayúsculas.
+ * Se compara en el código y no con un filtro insensible de la base, que trata % y _ como comodines y no
+ * encuentra una pregunta que tenga una barra invertida.
+ */
+export function templateQuestionKey(question: string): string {
+    return question.trim().toLowerCase();
+}
+
 /** De dónde salió una respuesta enviada: plantilla tal cual, plantilla adaptada, la dio el usuario en el chat, la escribió Claude desde el CV. */
 export const ANSWER_ORIGINS = ["TEMPLATE", "ADAPTED", "NEW", "AGENT"] as const;
 export type AnswerOrigin = typeof ANSWER_ORIGINS[number];
