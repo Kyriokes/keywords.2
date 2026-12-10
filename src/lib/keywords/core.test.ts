@@ -155,6 +155,8 @@ describe("alias exactos cortos: iniciales y siglas con &", () => {
         expect(ids("C/C++ y R/Python")).toEqual({ c: 1, cpp: 1, r: 1 });
         expect(ids("C & C++ developer")).toEqual({ c: 1, cpp: 1 });
         expect(ids("Juan C. Pérez. Programador C y R")).toEqual({ c: 1, r: 1 });
+        // Una lista con un ítem por renglón no es un nombre con inicial
+        expect(ids("Lenguajes\nC.\nPython\nR.\nSQL")).toEqual({ c: 1, r: 1 });
     });
 });
 

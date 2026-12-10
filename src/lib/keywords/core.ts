@@ -67,7 +67,8 @@ function stripDiacritics(value: string): string {
 const SINGLE_LETTER = /^\p{L}$/u;
 const SINGLE_UPPERCASE_LETTER = /^\p{Lu}$/u;
 const STARTS_UPPERCASE = /^\p{Lu}/u;
-const ONLY_SPACE = /^\s+$/;
+// Espacios dentro de un mismo renglón: un nombre con su inicial no se parte en dos líneas
+const SAME_LINE_SPACE = /^[^\S\r\n]+$/;
 
 /**
  * Marca los tokens unidos por un "&". Pegado ("R&D", "P&C") siempre es una sigla; con espacios
@@ -124,7 +125,7 @@ export function tokenizeText(text: string): TextToken[] {
         };
         markAmpersand(before, gap, token);
 
-        const afterSpace = ONLY_SPACE.test(gap);
+        const afterSpace = SAME_LINE_SPACE.test(gap);
         if (possibleInitial && afterSpace && STARTS_UPPERCASE.test(raw)) {
             possibleInitial.embedded = true;
         }
