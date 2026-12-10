@@ -109,6 +109,45 @@ describe("matchText", () => {
     });
 });
 
+describe("alias exactos cortos: iniciales y siglas con &", () => {
+    const index = indexOf([
+        ["C", "c", "C"],
+        ["C++", "cpp"],
+        ["C#", "csharp"],
+        ["R", "r", "R"],
+        ["Go", "go", "Go"],
+        [".NET", "dotnet"],
+        ["Node.js", "node"],
+    ]);
+    const ids = (text: string) => Object.fromEntries(matchText(text, index));
+
+    it("no toma la inicial de un nombre por un lenguaje", () => {
+        expect(ids("Juan C. Pérez")).toEqual({});
+        expect(ids("John R. Smith")).toEqual({});
+        expect(ids("JUAN C. PÉREZ - Desarrollador")).toEqual({});
+        expect(ids("María J. R. Gómez")).toEqual({});
+    });
+
+    it("no toma una sigla unida con & por un lenguaje", () => {
+        expect(ids("R&D Engineer at Acme")).toEqual({});
+        expect(ids("Equipo de R & D")).toEqual({});
+        expect(ids("Seguros P&C")).toEqual({});
+        expect(ids("Sección Q&R, área R&")).toEqual({});
+    });
+
+    it("sigue detectando C, R y Go donde son el lenguaje", () => {
+        expect(ids("Lenguajes: C, C++, C#, Go, R, .NET y Node.js")).toEqual({
+            c: 1, cpp: 1, csharp: 1, go: 1, r: 1, dotnet: 1, node: 1,
+        });
+        expect(ids("Programo en C. Python también.")).toEqual({ c: 1 });
+        expect(ids("Backend en Go. Análisis en R.")).toEqual({ go: 1, r: 1 });
+        expect(ids("Lenguajes: Java, C. Experiencia en bases de datos")).toEqual({ c: 1 });
+        expect(ids("C/C++ y R/Python")).toEqual({ c: 1, cpp: 1, r: 1 });
+        expect(ids("C & C++ developer")).toEqual({ c: 1, cpp: 1 });
+        expect(ids("Juan C. Pérez. Programador C y R")).toEqual({ c: 1, r: 1 });
+    });
+});
+
 describe("textMentions", () => {
     const cv = buildTextIndex("Project Manager con foco en control de calidad. Uso Go y Power BI.");
 
@@ -130,6 +169,16 @@ describe("textMentions", () => {
 
     it("no matchea una clave vacía", () => {
         expect(textMentions(cv, { aliasText: "" })).toBe(false);
+    });
+
+    it("no da por presente un lenguaje de una letra por una inicial o una sigla con &", () => {
+        const header = buildTextIndex("Juan C. Pérez, R&D Engineer");
+        expect(textMentions(header, { aliasText: "c", exactText: "C" })).toBe(false);
+        expect(textMentions(header, { aliasText: "r", exactText: "R" })).toBe(false);
+
+        const withSkills = buildTextIndex("Juan C. Pérez, R&D Engineer. Lenguajes: C, R");
+        expect(textMentions(withSkills, { aliasText: "c", exactText: "C" })).toBe(true);
+        expect(textMentions(withSkills, { aliasText: "r", exactText: "R" })).toBe(true);
     });
 });
 
