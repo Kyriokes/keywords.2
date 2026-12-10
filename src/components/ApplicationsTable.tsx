@@ -38,6 +38,7 @@ import {
   type StatusFilter,
 } from "@/lib/applications/status";
 import { SKIP_REASON_LABELS, isSkipReason } from "@/lib/applications/skipReasons";
+import { canTransition } from "@/lib/applications/transitions";
 import { usePersistentState } from "@/lib/usePersistentState";
 import { getApplicationDescription } from "@/actions/application-actions";
 import { Dialog } from "@/components/ui/dialog";
@@ -120,7 +121,8 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
 
   const handleStatusChange = async (id: string, status: ApplicationStatus) => {
     try {
-      await updateApplicationStatus(id, status);
+      const result = await updateApplicationStatus(id, status);
+      if (!result.ok) return void toast.error(result.message);
       toast.success("Estado actualizado");
     } catch {
       toast.error("No se pudo actualizar el estado");
@@ -263,7 +265,10 @@ export function ApplicationsTable({ insights }: ApplicationsTableProps) {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                {STATUS_OPTIONS.map((option) => (
+                {/* Solo el estado actual y los cambios que el servidor acepta desde él */}
+                {STATUS_OPTIONS.filter(
+                  (option) => option.value === currentStatus || canTransition("USER", currentStatus, option.value)
+                ).map((option) => (
                   <SelectItem
                     key={option.value}
                     value={option.value}

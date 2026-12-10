@@ -1,0 +1,146 @@
+import { describe, expect, it } from "vitest";
+import { APPLICATION_STATUSES, type ApplicationStatusValue } from "@/lib/validation";
+import { allowedSources, allowedTargets, canTransition, transitionPatch } from "./transitions";
+
+const NOW = new Date("2026-12-10T15:00:00.000Z");
+const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
+
+/** Todos los estados a los que el usuario puede llegar desde `from`, en uno o más pasos. */
+function reachableByUser(from: ApplicationStatusValue): Set<ApplicationStatusValue> {
+    const seen = new Set<ApplicationStatusValue>();
+    const pending = [from];
+    while (pending.length) {
+        for (const next of allowedTargets("USER", pending.pop()!)) {
+            if (seen.has(next)) continue;
+            seen.add(next);
+            pending.push(next);
+        }
+    }
+    return seen;
+}
+
+describe("transiciones del usuario", () => {
+    it("permite lo que ofrecen los botones de la cola", () => {
+        const queueButtons: [ApplicationStatusValue, ApplicationStatusValue][] = [
+            ["READY", "APPROVED"],
+            ["READY", "SKIPPED"],
+            ["APPROVED", "READY"],
+            ["APPROVED", "SKIPPED"],
+            ["NEEDS_USER", "APPLIED"],
+            ["NEEDS_USER", "APPROVED"],
+            ["NEEDS_USER", "SKIPPED"],
+            ["APPLIED", "INTERVIEW"],
+            ["APPLIED", "REJECTED"],
+            ["INTERVIEW", "REJECTED"],
+        ];
+        for (const [from, to] of queueButtons) expect(canTransition("USER", from, to), `${from} -> ${to}`).toBe(true);
+    });
+
+    it("permite las correcciones del historial", () => {
+        const corrections: [ApplicationStatusValue, ApplicationStatusValue][] = [
+            ["INTERVIEW", "APPLIED"],
+            ["REJECTED", "APPLIED"],
+            ["REJECTED", "INTERVIEW"],
+            ["SAVED", "APPLIED"],
+            ["SAVED", "APPROVED"],
+            // Las manuales las envía el usuario: las marca enviadas desde el historial
+            ["READY", "APPLIED"],
+            ["APPROVED", "APPLIED"],
+            ["SKIPPED", "READY"],
+        ];
+        for (const [from, to] of corrections) expect(canTransition("USER", from, to), `${from} -> ${to}`).toBe(true);
+    });
+
+    it("lo que ya se envió no vuelve a la cola ni a las aprobadas, ni directo ni dando un rodeo", () => {
+        for (const sent of ["APPLIED", "INTERVIEW", "REJECTED"] as const) {
+            expect(canTransition("USER", sent, "READY"), `${sent} -> READY`).toBe(false);
+            expect(canTransition("USER", sent, "APPROVED"), `${sent} -> APPROVED`).toBe(false);
+            const reachable = reachableByUser(sent);
+            for (const queued of ["READY", "APPROVED", "NEEDS_USER"] as const) {
+                expect(reachable.has(queued), `${sent} ... -> ${queued}`).toBe(false);
+            }
+        }
+    });
+
+    it("quedarse en el mismo estado no es una transición, y un estado desconocido no tiene salida", () => {
+        for (const status of APPLICATION_STATUSES) expect(canTransition("USER", status, status), status).toBe(false);
+        expect(canTransition("USER", "CUALQUIERA", "APPLIED")).toBe(false);
+        expect(allowedTargets("USER", "CUALQUIERA")).toEqual([]);
+    });
+
+    it("dice desde qué estados se llega a uno", () => {
+        expect(allowedSources("USER", "SKIPPED").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY", "SAVED"]);
+        expect(allowedSources("USER", "INTERVIEW").sort()).toEqual(["APPLIED", "REJECTED"]);
+    });
+});
+
+describe("transiciones del agente (record_result)", () => {
+    it("APPLIED solo desde APPROVED o NEEDS_USER", () => {
+        expect(allowedSources("AGENT", "APPLIED").sort()).toEqual(["APPROVED", "NEEDS_USER"]);
+    });
+
+    it("NEEDS_USER y SKIPPED solo desde READY, APPROVED o NEEDS_USER", () => {
+        expect(allowedSources("AGENT", "NEEDS_USER").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY"]);
+        expect(allowedSources("AGENT", "SKIPPED").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY"]);
+    });
+
+    it("no toca lo enviado, lo guardado ni lo descartado, y nunca aprueba ni devuelve a la cola", () => {
+        for (const from of ["APPLIED", "INTERVIEW", "REJECTED", "SAVED", "SKIPPED"] as const) {
+            expect(allowedTargets("AGENT", from), from).toEqual([]);
+        }
+        for (const from of APPLICATION_STATUSES) {
+            for (const to of ["READY", "APPROVED", "SAVED", "INTERVIEW", "REJECTED"] as const) {
+                expect(canTransition("AGENT", from, to), `${from} -> ${to}`).toBe(false);
+            }
+        }
+    });
+});
+
+describe("transitionPatch", () => {
+    it("al pasar a enviada pone la fecha de envío si faltaba", () => {
+        expect(transitionPatch({ status: "NEEDS_USER", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED", appliedAt: NOW });
+    });
+
+    it("no reescribe una fecha de envío que ya estaba", () => {
+        expect(transitionPatch({ status: "NEEDS_USER", appliedAt: SENT_AT }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
+        expect(transitionPatch({ status: "INTERVIEW", appliedAt: SENT_AT }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
+    });
+
+    it("corregir entre estados de enviada no inventa una fecha de envío: ya estaba enviada desde antes", () => {
+        expect(transitionPatch({ status: "INTERVIEW", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
+        expect(transitionPatch({ status: "REJECTED", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
+    });
+
+    it("al volver a la cola o a aprobada limpia la fecha de envío", () => {
+        expect(transitionPatch({ status: "APPROVED", appliedAt: SENT_AT }, "READY")).toMatchObject({ status: "READY", appliedAt: null });
+        expect(transitionPatch({ status: "NEEDS_USER", appliedAt: SENT_AT }, "APPROVED", { approvedBy: "USER" })).toMatchObject({
+            status: "APPROVED",
+            appliedAt: null,
+        });
+    });
+
+    it("al salir de descartada limpia el motivo y el detalle", () => {
+        expect(transitionPatch({ status: "SKIPPED", appliedAt: null }, "READY")).toMatchObject({ skipReason: null, skipDetail: null });
+        expect(transitionPatch({ status: "SKIPPED", appliedAt: null }, "APPLIED", { now: NOW })).toMatchObject({ skipReason: null, skipDetail: null });
+        expect(transitionPatch({ status: "READY", appliedAt: null }, "SAVED")).not.toHaveProperty("skipReason");
+    });
+
+    it("al aprobar anota quién aprobó; sin origen declarado no queda el de una aprobación anterior", () => {
+        expect(transitionPatch({ status: "READY", appliedAt: null }, "APPROVED", { approvedBy: "USER" })).toMatchObject({ approvedBy: "USER" });
+        expect(transitionPatch({ status: "READY", appliedAt: null }, "APPROVED", { approvedBy: "AGENT" })).toMatchObject({ approvedBy: "AGENT" });
+        expect(transitionPatch({ status: "NEEDS_USER", appliedAt: null }, "APPROVED")).toMatchObject({ approvedBy: null });
+    });
+
+    it("al dejar de estar aprobada sin enviarse borra quién aprobó", () => {
+        for (const to of ["READY", "SKIPPED", "SAVED"] as const) {
+            expect(transitionPatch({ status: "APPROVED", appliedAt: null }, to), to).toMatchObject({ approvedBy: null });
+        }
+    });
+
+    it("enviada, trabada, entrevista y rechazada conservan quién aprobó", () => {
+        expect(transitionPatch({ status: "APPROVED", appliedAt: null }, "APPLIED", { now: NOW })).not.toHaveProperty("approvedBy");
+        expect(transitionPatch({ status: "APPROVED", appliedAt: null }, "NEEDS_USER")).toEqual({ status: "NEEDS_USER" });
+        expect(transitionPatch({ status: "APPLIED", appliedAt: SENT_AT }, "INTERVIEW")).toEqual({ status: "INTERVIEW" });
+        expect(transitionPatch({ status: "INTERVIEW", appliedAt: SENT_AT }, "REJECTED")).toEqual({ status: "REJECTED" });
+    });
+});

@@ -7,8 +7,9 @@ import type { Prisma } from "@prisma/client"
 import { providerManager } from "@/lib/ia/providerManager"
 import { deleteOrphanKeywords, keywordName } from "@/lib/keywords/dictionary"
 import { isRateLimitedShared } from "@/lib/rateLimit"
+import { changeApplicationStatus } from "@/lib/applications/changeStatus"
 import { createApplicationForProfile } from "@/lib/applications/create"
-import { parseApplicationStatus, type ActionResult } from "@/lib/validation"
+import type { ActionResult, ApplicationStatusValue } from "@/lib/validation"
 
 // Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
 // pero frena a quien dispara pedidos en paralelo para llenar la base o el diccionario
@@ -204,37 +205,21 @@ export async function clearApplications() {
     return { success: true }
 }
 
-export async function updateApplicationStatus(id: string, status: string) {
-    const session = await auth()
-    if (!session?.user?.id) throw new Error("Unauthorized")
+/**
+ * Cambia el estado de una postulación del usuario. Qué transiciones se permiten y qué más se escribe con cada
+ * una (fecha de envío, motivo del descarte, quién aprobó) está en src/lib/applications/transitions.ts.
+ * Un cambio no permitido vuelve como error con su mensaje, sin escribir nada.
+ */
+export async function updateApplicationStatus(
+    id: string,
+    status: string
+): Promise<ActionResult<{ id: string; status: ApplicationStatusValue }>> {
+    const profileId = await requireProfileId()
 
-    if (!parseApplicationStatus(status)) {
-      throw new Error("Invalid status")
+    const result = await changeApplicationStatus(profileId, id, status)
+    if (result.ok) {
+      revalidatePath('/user/dashboard')
+      revalidatePath('/user/queue')
     }
-
-    const profile = await prisma.profile.findUnique({
-      where: { userId: session.user.id }
-    })
-
-    if (!profile) throw new Error("Profile not found")
-
-    const app = await prisma.jobApplication.findUnique({
-      where: { id }
-    })
-
-    if (!app || app.profileId !== profile.id) {
-      throw new Error("Unauthorized")
-    }
-
-    const updated = await prisma.jobApplication.update({
-      where: { id },
-      data: { status }
-    })
-
-    revalidatePath('/user/dashboard')
-
-    return {
-      id: updated.id,
-      status: updated.status || "APPLIED"
-    }
+    return result
 }

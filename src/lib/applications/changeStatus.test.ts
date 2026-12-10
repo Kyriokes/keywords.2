@@ -1,0 +1,123 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+
+const db = vi.hoisted(() => ({ jobApplication: { findFirst: vi.fn(), updateMany: vi.fn() } }));
+vi.mock("@/lib/prisma", () => ({ default: db }));
+
+const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
+vi.mock("./skip", () => skip);
+
+import { changeApplicationStatus } from "./changeStatus";
+
+const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
+
+const current = (status: string, appliedAt: Date | null = null) =>
+    db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt });
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
+    skip.skipApplications.mockResolvedValue({ skipped: ["app-1"], learned: [] });
+});
+
+describe("changeApplicationStatus", () => {
+    it("'Ya la envié yo' deja la fecha de envío, para que aparezca entre las enviadas", async () => {
+        current("NEEDS_USER");
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "APPLIED");
+
+        expect(result).toEqual({ ok: true, data: { id: "app-1", status: "APPLIED" } });
+        const { where, data } = db.jobApplication.updateMany.mock.calls[0][0];
+        expect(where).toEqual({ id: "app-1", profileId: "profile-1", status: "NEEDS_USER" });
+        expect(data.status).toBe("APPLIED");
+        expect(data.appliedAt).toBeInstanceOf(Date);
+    });
+
+    it("no reescribe la fecha de una postulación que ya tenía fecha de envío", async () => {
+        current("INTERVIEW", SENT_AT);
+
+        await changeApplicationStatus("profile-1", "app-1", "APPLIED");
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "APPLIED" });
+    });
+
+    it.each(["APPLIED", "INTERVIEW", "REJECTED"])("una postulación %s no vuelve a aprobada ni a la cola", async (status) => {
+        current(status, SENT_AT);
+
+        for (const target of ["APPROVED", "READY"]) {
+            const result = await changeApplicationStatus("profile-1", "app-1", target);
+            expect(result).toMatchObject({ ok: false, code: "INVALID_TRANSITION" });
+        }
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+        expect(skip.skipApplications).not.toHaveBeenCalled();
+    });
+
+    it("aprobar desde la web anota que aprobó el usuario", async () => {
+        current("READY");
+
+        await changeApplicationStatus("profile-1", "app-1", "APPROVED");
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "APPROVED", appliedAt: null, approvedBy: "USER" });
+    });
+
+    it("devolver una aprobada a la cola borra quién la aprobó", async () => {
+        current("APPROVED");
+
+        await changeApplicationStatus("profile-1", "app-1", "READY");
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "READY", appliedAt: null, approvedBy: null });
+    });
+
+    it("sacar una oferta de descartadas limpia el motivo y el detalle del descarte", async () => {
+        current("SKIPPED");
+
+        await changeApplicationStatus("profile-1", "app-1", "READY");
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toMatchObject({ status: "READY", skipReason: null, skipDetail: null });
+    });
+
+    it("descartar pasa por el mismo descarte que la cola, validando contra el estado que tenía", async () => {
+        current("SAVED");
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "SKIPPED");
+
+        expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-1" }], ["SAVED"]);
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+        expect(result).toEqual({ ok: true, data: { id: "app-1", status: "SKIPPED" } });
+    });
+
+    it("si el estado cambió entre la lectura y la escritura, no pisa nada y avisa", async () => {
+        current("NEEDS_USER");
+        db.jobApplication.updateMany.mockResolvedValue({ count: 0 });
+        expect(await changeApplicationStatus("profile-1", "app-1", "APPROVED")).toMatchObject({ ok: false, code: "CONFLICT" });
+
+        skip.skipApplications.mockResolvedValue({ skipped: [], learned: [] });
+        expect(await changeApplicationStatus("profile-1", "app-1", "SKIPPED")).toMatchObject({ ok: false, code: "CONFLICT" });
+    });
+
+    it("pedir el estado que ya tiene no escribe nada", async () => {
+        current("APPLIED", SENT_AT);
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "APPLIED");
+
+        expect(result).toEqual({ ok: true, data: { id: "app-1", status: "APPLIED" } });
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("busca la postulación dentro del perfil y no toca la de otro", async () => {
+        db.jobApplication.findFirst.mockResolvedValue(null);
+
+        const result = await changeApplicationStatus("profile-1", "app-de-otro", "APPLIED");
+
+        expect(db.jobApplication.findFirst).toHaveBeenCalledWith(expect.objectContaining({ where: { id: "app-de-otro", profileId: "profile-1" } }));
+        expect(result).toMatchObject({ ok: false, code: "NOT_FOUND" });
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("rechaza un id o un estado que no son válidos sin consultar la base", async () => {
+        expect(await changeApplicationStatus("profile-1", "app-1", "CUALQUIERA")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(await changeApplicationStatus("profile-1", { not: "app-1" }, "APPLIED")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
+    });
+});

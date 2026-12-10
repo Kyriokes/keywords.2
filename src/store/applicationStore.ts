@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { createApplication, getApplications, deleteApplication, clearApplications, updateApplicationStatus as updateApplicationStatusAction } from '@/actions/application-actions';
 
-import type { ApplicationStatusValue } from '@/lib/validation';
+import type { ActionResult, ApplicationStatusValue } from '@/lib/validation';
 
 export type ApplicationStatus = ApplicationStatusValue;
 
@@ -56,7 +56,8 @@ interface ApplicationState {
   addApplication: (appData: Omit<JobApplication, 'id' | 'date' | 'detectedWords' | 'status'> & { detectedWords?: string[], provider?: string, reviewed?: boolean, date?: string, status?: string }) => Promise<void>;
   removeApplication: (id: string) => Promise<void>;
   clearAllApplications: () => Promise<void>;
-  updateApplicationStatus: (id: string, status: ApplicationStatus) => Promise<void>;
+  /** Un cambio que el servidor no permite vuelve como `ok: false` con el mensaje para mostrar. */
+  updateApplicationStatus: (id: string, status: ApplicationStatus) => Promise<ActionResult>;
   setPendingApplication: (app: PendingApplication | null) => void;
 }
 
@@ -151,27 +152,28 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
 
   updateApplicationStatus: async (id, status) => {
     const previousStatus = get().applications.find((app) => app.id === id)?.status;
-    if (!previousStatus || previousStatus === status) return;
+    if (!previousStatus || previousStatus === status) return { ok: true, data: undefined };
 
-    set((state) => ({
-      applications: state.applications.map((app) =>
-        app.id === id ? { ...app, status } : app
-      ),
-    }));
+    const setStatus = (next: string, changes: Partial<JobApplication> = {}) =>
+      set((state) => ({
+        applications: state.applications.map((app) =>
+          app.id === id ? { ...app, ...changes, status: next } : app
+        ),
+      }));
+
+    setStatus(status);
 
     try {
-      const updated = await updateApplicationStatusAction(id, status);
-      set((state) => ({
-        applications: state.applications.map((app) =>
-          app.id === id ? { ...app, status: updated.status || status } : app
-        ),
-      }));
+      const result = await updateApplicationStatusAction(id, status);
+      if (!result.ok) {
+        setStatus(previousStatus);
+        return result;
+      }
+      // Al salir de descartada el servidor borra el motivo: acá también, para que el detalle no lo siga mostrando
+      setStatus(result.data.status, previousStatus === 'SKIPPED' ? { skipReason: undefined, skipDetail: undefined } : {});
+      return { ok: true, data: undefined };
     } catch (error) {
-      set((state) => ({
-        applications: state.applications.map((app) =>
-          app.id === id ? { ...app, status: previousStatus } : app
-        ),
-      }));
+      setStatus(previousStatus);
       throw error;
     }
   },

@@ -20,6 +20,7 @@ import {
     type QueueItem,
 } from '@/actions/queue-actions'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
+import { canTransition } from '@/lib/applications/transitions'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
 import type { ApplicationStatusValue } from '@/lib/validation'
 
@@ -38,7 +39,8 @@ interface StatusAction {
     variant?: 'default' | 'outline' | 'ghost'
 }
 
-const ACTIONS: Record<string, StatusAction[]> = {
+// Botones de cada estado. Qué cambios se permiten lo dice la tabla de transiciones, que es la que aplica el servidor
+const BUTTONS: Record<string, StatusAction[]> = {
     READY: [
         { status: 'APPROVED', label: 'Aprobar', icon: Check },
         { status: 'SKIPPED', label: 'Descartar', icon: X, variant: 'ghost' },
@@ -59,6 +61,11 @@ const ACTIONS: Record<string, StatusAction[]> = {
     ],
     INTERVIEW: [{ status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' }],
 }
+
+/** Lo que se ofrece: los botones cuyo cambio el servidor acepta desde ese estado. */
+const ACTIONS: Record<string, StatusAction[]> = Object.fromEntries(
+    Object.entries(BUTTONS).map(([from, buttons]) => [from, buttons.filter((button) => canTransition('USER', from, button.status))])
+)
 
 type QueueCardVariant = 'pending' | 'submitted'
 type OnStatus = (item: QueueItem, status: ApplicationStatusValue) => void
@@ -381,13 +388,19 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
 
     const changeStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
         try {
-            await updateApplicationStatus(item.id, status)
+            const result = await updateApplicationStatus(item.id, status)
+            if (!result.ok) return void toast.error(result.message)
             // Lo que sale de los estados de la cola desaparece de esta vista
             setPending((current) =>
                 ['READY', 'APPROVED', 'NEEDS_USER'].includes(status)
                     ? current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry))
                     : current.filter((entry) => entry.id !== item.id)
             )
+            // "Ya la envié yo": el servidor le puso fecha de envío, así que pasa a la lista de enviadas
+            if (status === 'APPLIED') {
+                const sent = { ...item, status, appliedAt: item.appliedAt ?? new Date().toISOString() }
+                setSubmitted((current) => [sent, ...current.filter((entry) => entry.id !== item.id)])
+            }
         } catch {
             toast.error('No se pudo cambiar el estado')
         }
@@ -396,7 +409,8 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
     // Una enviada sigue en su lista: solo cambia la respuesta de la empresa
     const changeSubmittedStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
         try {
-            await updateApplicationStatus(item.id, status)
+            const result = await updateApplicationStatus(item.id, status)
+            if (!result.ok) return void toast.error(result.message)
             setSubmitted((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry)))
         } catch {
             toast.error('No se pudo cambiar el estado')
