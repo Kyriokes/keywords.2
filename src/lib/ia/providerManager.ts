@@ -5,8 +5,13 @@ import type { ProviderState } from "./providerStatus";
 const DEFAULT_SCORE = 100;
 const MIN_SCORE = 10;
 const MAX_SCORE = 200;
+// Un rechazo pesa el doble que una aceptación
 const REWARD_ACCEPT = 5;
 const PENALTY_REJECT = 10;
+// Votos netos con los que la opinión de un perfil sobre un proveedor llega a su tope (dos aceptaciones o un rechazo)
+const MAX_PROFILE_SWING = 10;
+// Perfiles neutrales que se suponen de entrada: con pocos votantes el score se mueve poco
+const PRIOR_PROFILES = 5;
 const PENALTY_ERROR = 30;
 const COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
 // Un 429 es el límite de pedidos de la key, no una caída: se espera lo que pida el proveedor o, si no lo
@@ -22,13 +27,35 @@ const MAX_ERROR_LENGTH = 300;
 const TIMEOUTS_BEFORE_PAUSE = 2;
 const TIMEOUT_STREAK_WINDOW_MS = 10 * 60 * 1000;
 
+/**
+ * Lo que un perfil opina de un proveedor, entre -1 y 1. Está acotado a propósito: el score es de todos, y una
+ * sola cuenta que rechaza cada una de sus generaciones no tiene que pesar más que una que rechazó una vez.
+ */
+function profileOpinion(accepted: number, rejected: number): number {
+    const net = accepted * REWARD_ACCEPT - rejected * PENALTY_REJECT;
+    return Math.max(-1, Math.min(1, net / MAX_PROFILE_SWING));
+}
+
+/**
+ * Score según la proporción de perfiles conformes (`sum` es la suma de sus opiniones). Al ser una proporción
+ * y no una suma de votos, el uso normal no lo clava en el máximo y el historial no se acumula sin límite.
+ */
+function scoreFromOpinions(sum: number, voters: number): number {
+    const rate = sum / (voters + PRIOR_PROFILES);
+    const range = rate >= 0 ? MAX_SCORE - DEFAULT_SCORE : DEFAULT_SCORE - MIN_SCORE;
+    return Math.round(DEFAULT_SCORE + rate * range);
+}
+
 class ProviderManager {
     private static instance: ProviderManager;
     private stats: Map<string, ProviderState> = new Map();
     private timeoutStreaks: Map<string, { count: number; lastAt: number }> = new Map();
     // Lo que cada proveedor tiene descontado por errores y todavía no recuperó
     private errorDebts: Map<string, { points: number; at: number }> = new Map();
+    // Por proveedor: la suma de las opiniones de los perfiles que lo calificaron y cuántos son
+    private opinions: Map<string, { sum: number; voters: number }> = new Map();
     private initialized = false;
+    private loading: Promise<void> = Promise.resolve();
 
     private constructor() {}
 
@@ -36,49 +63,56 @@ class ProviderManager {
         if (!ProviderManager.instance) {
             ProviderManager.instance = new ProviderManager();
             // Iniciar carga asíncrona de estadísticas (fire-and-forget)
-            ProviderManager.instance.ensureInitialized().catch(err => {
+            ProviderManager.instance.loading = ProviderManager.instance.ensureInitialized().catch(err => {
                 console.error("[ProviderManager] Error initializing stats:", err);
             });
         }
         return ProviderManager.instance;
     }
 
+    /** Se resuelve cuando terminó de leer el historial de la base (haya salido bien o no). */
+    public whenLoaded(): Promise<void> {
+        return this.loading;
+    }
+
     private async ensureInitialized() {
         if (this.initialized) return;
         
         try {
-            // Cargar estadísticas globales agregadas desde la BD
-            const aggregated = await prisma.providerStats.groupBy({
-                by: ['provider'],
-                _sum: {
-                    generated: true,
-                    accepted: true,
-                    rejected: true
-                }
+            // Cada fila es de un perfil. Se agrupan las que tienen los mismos contadores: la base devuelve pocas
+            // filas y la opinión de cada perfil se puede acotar acá, que con la suma global de votos no se podía.
+            const groups = await prisma.providerStats.groupBy({
+                by: ['provider', 'accepted', 'rejected'],
+                _count: { _all: true },
+                _sum: { generated: true }
             });
 
-            for (const stat of aggregated) {
-                const providerId = stat.provider;
-                const accepted = stat._sum.accepted || 0;
-                const rejected = stat._sum.rejected || 0;
-                const generated = stat._sum.generated || 0;
+            const totals = new Map<string, { generated: number; accepted: number; rejected: number; sum: number; voters: number }>();
+            for (const group of groups) {
+                const profiles = group._count._all;
+                const total = totals.get(group.provider) ?? { generated: 0, accepted: 0, rejected: 0, sum: 0, voters: 0 };
+                total.generated += group._sum.generated || 0;
+                total.accepted += group.accepted * profiles;
+                total.rejected += group.rejected * profiles;
+                if (group.accepted + group.rejected > 0) {
+                    total.sum += profileOpinion(group.accepted, group.rejected) * profiles;
+                    total.voters += profiles;
+                }
+                totals.set(group.provider, total);
+            }
 
-                // Calcular score inicial basado en histórico
-                let score = DEFAULT_SCORE;
-                score += (accepted * REWARD_ACCEPT);
-                score -= (rejected * PENALTY_REJECT);
-                
-                // Clamp score
-                score = Math.max(MIN_SCORE, Math.min(MAX_SCORE, score));
+            for (const [providerId, total] of totals) {
+                const score = scoreFromOpinions(total.sum, total.voters);
+                this.opinions.set(providerId, { sum: total.sum, voters: total.voters });
 
                 // Actualizar estado en memoria
                 const state = this.getOrCreate(providerId);
                 state.score = score;
-                state.totalAccepted = accepted;
-                state.totalRejected = rejected;
-                state.totalGenerated = generated;
-                
-                console.log(`[ProviderManager] Loaded stats for ${providerId}: Score=${score} (Accepted=${accepted}, Rejected=${rejected})`);
+                state.totalAccepted = total.accepted;
+                state.totalRejected = total.rejected;
+                state.totalGenerated = total.generated;
+
+                console.log(`[ProviderManager] Loaded stats for ${providerId}: Score=${score} (Accepted=${total.accepted}, Rejected=${total.rejected})`);
             }
         } catch (error) {
             console.error("[ProviderManager] Failed to load stats from DB:", error);
@@ -156,16 +190,23 @@ class ProviderManager {
         return available[0]; // Fallback
     }
 
-    public reportSuccess(id: string) {
-        const state = this.getOrCreate(id);
-        state.totalAccepted++;
-        state.score = Math.min(state.score + REWARD_ACCEPT, MAX_SCORE);
-    }
+    /**
+     * Suma al score el voto que un perfil acaba de guardar. `before` son sus contadores antes de ese voto:
+     * lo que mueve el score es cuánto cambió la opinión (acotada) de ese perfil, no el voto suelto.
+     */
+    private applyVote(id: string, type: 'accepted' | 'rejected', before: { accepted: number; rejected: number }) {
+        const accepted = before.accepted + (type === 'accepted' ? 1 : 0);
+        const rejected = before.rejected + (type === 'rejected' ? 1 : 0);
 
-    public reportRejection(id: string) {
+        const opinion = this.opinions.get(id) ?? { sum: 0, voters: 0 };
+        opinion.sum += profileOpinion(accepted, rejected) - profileOpinion(before.accepted, before.rejected);
+        if (before.accepted + before.rejected === 0) opinion.voters++;
+        this.opinions.set(id, opinion);
+
         const state = this.getOrCreate(id);
-        state.totalRejected++;
-        state.score = Math.max(state.score - PENALTY_REJECT, MIN_SCORE);
+        if (type === 'accepted') state.totalAccepted++;
+        else state.totalRejected++;
+        state.score = scoreFromOpinions(opinion.sum, opinion.voters);
     }
 
     public reportFailure(id: string, error: string) {
@@ -273,8 +314,9 @@ class ProviderManager {
 
     /**
      * Registra una aceptación o rechazo del usuario y ajusta el score del proveedor.
-     * Solo cuenta si ese perfil tiene generaciones de ese proveedor todavía sin calificar,
-     * así el ranking global no se puede inflar ni hundir con feedback inventado.
+     * Solo cuenta si ese perfil tiene generaciones de ese proveedor todavía sin calificar (un voto por cada
+     * generación real, que no se puede repetir), y lo que un perfil mueve el score de todos está acotado
+     * (ver profileOpinion): así el ranking global no se puede inflar ni hundir desde una cuenta.
      */
     public async recordFeedback(profileId: string, providerId: string, type: 'accepted' | 'rejected'): Promise<boolean> {
         try {
@@ -295,11 +337,7 @@ class ProviderManager {
             });
             if (count !== 1) return false;
 
-            if (type === 'accepted') {
-                this.reportSuccess(providerId);
-            } else {
-                this.reportRejection(providerId);
-            }
+            this.applyVote(providerId, type, { accepted: stats.accepted, rejected: stats.rejected });
             return true;
         } catch (error) {
             console.error(`[ProviderManager] Error recording feedback for ${providerId}:`, error);

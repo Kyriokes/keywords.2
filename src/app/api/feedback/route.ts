@@ -4,12 +4,21 @@ import { providerManager } from "@/lib/ia/providerManager";
 import { isProviderId } from "@/lib/ia/providers/ids";
 import { auth } from "@/auth";
 import prisma from "@/lib/prisma";
+import { isRateLimitedShared } from "@/lib/rateLimit";
+
+// Votos por usuario y por minuto. Un voto vale solo contra una generación real sin calificar, así que
+// más pedidos que estos no tienen nada que registrar: solo le pegarían a la base.
+const FEEDBACK_PER_MINUTE = 10;
 
 export async function POST(req: Request) {
     try {
         const session = await auth();
         if (!session?.user?.id) {
             return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+        }
+
+        if (await isRateLimitedShared(`feedback:${session.user.id}`, FEEDBACK_PER_MINUTE, 60_000)) {
+            return NextResponse.json({ error: "Demasiados pedidos, esperá un minuto." }, { status: 429 });
         }
 
         const body = await req.json();
