@@ -7,6 +7,7 @@ import { MAX_ALIAS_WORDS, aliasKey, tokenizeText } from "@/lib/keywords/core"
 import { classifyTitle } from "@/lib/positions/classify"
 import { getRoleCatalog, invalidateRoles } from "@/lib/positions/dictionary"
 import { LIMITS, firstIssueMessage, type ActionResult } from "@/lib/validation"
+import { SEED_SECTOR } from "../../prisma/dictionary/roles-data"
 
 const QUEUE_SIZE = 50
 // Títulos distintos que lee la cola, como máximo: lo que cargan los usuarios no agranda el trabajo de cada carga
@@ -234,7 +235,8 @@ export async function createRole(
       where: { aliasText: { in: aliasTexts } },
       select: { canonicalPosition: { select: { name: true } } }
     }),
-    prisma.sector.findFirst({ select: { id: true } })
+    // El sector de la semilla, por nombre: con más de un sector, "el primero que salga" no es siempre el mismo
+    prisma.sector.findFirst({ where: { name: SEED_SECTOR, isActive: true }, select: { id: true } })
   ])
   if (existingRole) {
     return { ok: false, code: "DUPLICATE", message: "Ya existe un rol con ese nombre. Asigná la frase a ese rol." }

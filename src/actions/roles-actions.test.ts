@@ -309,3 +309,25 @@ describe("la cola de títulos sin rol", () => {
         ]);
     });
 });
+
+describe("crear un rol", () => {
+    it("lo asocia al sector de la semilla aunque haya otros sectores", async () => {
+        store.sectors = [
+            { id: "s-marketing", name: "Marketing", isActive: true },
+            { id: "s-it", name: SEED_SECTOR, isActive: true },
+        ];
+
+        const result = await createRole({ name: "Growth Engineer", phrase: "growth engineer" });
+
+        expect(result).toMatchObject({ ok: true });
+        expect(store.roles.find((role) => role.name === "Growth Engineer")).toMatchObject({ sectorId: "s-it" });
+    });
+
+    it("no usa un sector desactivado", async () => {
+        store.sectors = [{ id: "s-it", name: SEED_SECTOR, isActive: false }];
+
+        await createRole({ name: "Growth Engineer", phrase: "growth engineer" });
+
+        expect(store.roles.find((role) => role.name === "Growth Engineer")).toMatchObject({ sectorId: null });
+    });
+});
