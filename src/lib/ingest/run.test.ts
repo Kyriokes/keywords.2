@@ -350,6 +350,40 @@ describe("runJobSearch", () => {
         expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason: "Ya tenés 2 ofertas de Acme 1 este mes" });
     });
 
+    it("el tope cuenta las enviadas desde que se enviaron, aunque se hayan cargado hace más de un mes", async () => {
+        const now = new Date("2026-10-20T15:00:00.000Z");
+        const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+        const sent = (id: string) => ({
+            id, source: "getonbrd", externalId: `getonbrd:${id}`, status: "APPLIED", applyUrl: null,
+            company: "Acme 1", jobTitle: "Backend Engineer", date: daysAgo(50), appliedAt: daysAgo(3),
+        });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([sent("a"), sent("b")]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true, now });
+
+        expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason: "Ya tenés 2 ofertas de Acme 1 este mes" });
+        // Además de lo cargado en los últimos 45 días, la consulta trae lo enviado en los últimos 30
+        expect(db.jobApplication.findMany.mock.calls[1][0].where).toEqual({
+            profileId: "profile-1",
+            OR: [{ date: { gte: daysAgo(45) } }, { appliedAt: { gte: daysAgo(30) } }],
+        });
+    });
+
+    it("una oferta cargada hace más de 45 días y enviada hace poco cuenta para el tope pero no como repetida", async () => {
+        const now = new Date("2026-10-20T15:00:00.000Z");
+        const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+            {
+                id: "old", source: "getonbrd", externalId: "getonbrd:old", status: "APPLIED", applyUrl: null,
+                company: "Acme 1", jobTitle: "Full Stack Developer", date: daysAgo(50), appliedAt: daysAgo(3),
+            },
+        ]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true, now });
+
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "PASSES", reason: null });
+    });
+
     it("la misma búsqueda que ya llegó por otro portal no se repite, y toma el formulario directo del ATS", async () => {
         db.jobApplication.findMany
             .mockResolvedValueOnce([])

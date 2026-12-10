@@ -12,6 +12,7 @@ import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { companyKey as companyKeyOf } from "./company";
+import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
     SENIORITY_POLICIES,
@@ -112,13 +113,8 @@ const MIN_REQUIRED_STACK = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Ventana en la que una oferta de la misma empresa y el mismo título cuenta como repetida. */
 const DUPLICATE_WINDOW_DAYS = 45;
-/** Ventana del tope de ofertas por empresa. */
-const COMPANY_WINDOW_DAYS = 30;
-/** Estados que cuentan para el tope por empresa: lo que ya está en la cola o se envió. */
-const COUNTED_STATUSES = new Set(["READY", "APPROVED", "NEEDS_USER", "APPLIED", "INTERVIEW"]);
 /** Estados en los que una oferta repetida puede recibir el formulario directo, o darse por cerrada. */
 const OPEN_STATUSES = ["READY", "APPROVED"] as const;
-const DEFAULT_MAX_PER_COMPANY = 2;
 /** Empresas (ATS) que se consultan a la vez: un usuario puede seguir hasta 30 y cada una es un pedido o más. */
 const BOARD_CONCURRENCY = 5;
 
@@ -160,6 +156,7 @@ interface RecentApplication {
     company: string | null;
     jobTitle: string;
     date: Date;
+    appliedAt: Date | null;
 }
 
 /** Lo que hace falta de una postulación reciente para decidir si una oferta nueva es la misma búsqueda. */
@@ -274,6 +271,8 @@ export async function runJobSearch(
     // 2. Lo que ya está en la cuenta (por id de la fuente o por link) y lo reciente, para detectar repetidas
     //    entre portales y contar cuántas ofertas de cada empresa ya entraron
     const jobs = Array.from(unique.values());
+    const duplicateSince = new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS);
+    const companySince = companyWindowStart(now);
     const [existing, recent] = await Promise.all([
         prisma.jobApplication.findMany({
             where: {
@@ -283,8 +282,12 @@ export async function runJobSearch(
             select: { externalId: true, link: true },
         }),
         prisma.jobApplication.findMany({
-            where: { profileId, date: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS) } },
-            select: { id: true, source: true, externalId: true, status: true, applyUrl: true, company: true, jobTitle: true, date: true },
+            // Lo cargado hace poco y, para el tope por empresa, lo que se envió hace poco aunque se haya cargado antes
+            where: { profileId, OR: [{ date: { gte: duplicateSince } }, { appliedAt: { gte: companySince } }] },
+            select: {
+                id: true, source: true, externalId: true, status: true, applyUrl: true,
+                company: true, jobTitle: true, date: true, appliedAt: true,
+            },
         }),
     ]);
     const seen = new Set(existing.flatMap((app) => [app.externalId, app.link].filter(Boolean)));
@@ -296,13 +299,12 @@ export async function runJobSearch(
         if (postings) postings.push(posting);
         else recentIndex.set(key, [posting]);
     };
-    const companySince = now.getTime() - COMPANY_WINDOW_DAYS * DAY_MS;
     for (const app of recent as RecentApplication[]) {
         const companyKey = companyKeyOf(app.company);
         if (!companyKey || !app.jobTitle) continue;
-        if (COUNTED_STATUSES.has(app.status) && app.date && app.date.getTime() >= companySince) {
-            companyCounts.set(companyKey, (companyCounts.get(companyKey) ?? 0) + 1);
-        }
+        if (countsForCompanyCap(app, companySince)) companyCounts.set(companyKey, (companyCounts.get(companyKey) ?? 0) + 1);
+        // Una cargada antes de la ventana de repetidas está acá solo porque se envió hace poco
+        if (app.date && app.date.getTime() < duplicateSince.getTime()) continue;
         const { core } = await classifyJobTitle(app.jobTitle);
         indexPosting(duplicateKey(companyKey, core), app);
     }
