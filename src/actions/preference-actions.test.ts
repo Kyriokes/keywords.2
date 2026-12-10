@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
     revalidatePath: vi.fn(),
     confirmSuggestedPreference: vi.fn(),
     dismissSuggestedPreference: vi.fn(),
+    deletePreference: vi.fn(),
 }));
 
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
@@ -15,10 +16,10 @@ vi.mock("@/lib/preferences/preferences", () => ({
     confirmSuggestedPreference: mocks.confirmSuggestedPreference,
     dismissSuggestedPreference: mocks.dismissSuggestedPreference,
     savePreference: vi.fn(),
-    deletePreference: vi.fn(),
+    deletePreference: mocks.deletePreference,
 }));
 
-import { confirmPreferenceSuggestion, dismissPreferenceSuggestion } from "./preference-actions";
+import { confirmPreferenceSuggestion, dismissPreferenceSuggestion, removePreference } from "./preference-actions";
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -64,5 +65,21 @@ describe.each(actions)("$name una sugerencia del agente", ({ run, lib }) => {
 
         expect(await run("pref-de-otro")).toMatchObject({ ok: false, code: "NOT_FOUND" });
         expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    });
+});
+
+describe("removePreference", () => {
+    it("borra la preferencia del perfil de la sesión", async () => {
+        mocks.deletePreference.mockResolvedValue(true);
+
+        expect(await removePreference("pref-1")).toEqual({ ok: true, data: undefined });
+        expect(mocks.deletePreference).toHaveBeenCalledWith("profile-1", "pref-1");
+    });
+
+    it("rechaza un id que no es un texto corto, sin tocar la base: sin id se borrarían todas", async () => {
+        for (const id of [undefined, null, "", 7, { not: "" }, ["pref-1"], "x".repeat(101)]) {
+            expect(await removePreference(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(mocks.deletePreference).not.toHaveBeenCalled();
     });
 });

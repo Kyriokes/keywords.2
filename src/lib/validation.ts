@@ -338,6 +338,17 @@ export const cvFileSchema = z.object({
         .transform((value) => value || null),
 });
 
+/**
+ * Un id que manda el navegador a una server action: un texto corto. Los tipos de TypeScript no se comprueban
+ * cuando llega el pedido, y un `undefined` o un objeto puesto en un `where` hace de filtro y alcanza todas las
+ * filas del perfil en vez de una.
+ */
+export const recordIdSchema = z.string().min(1).max(64);
+
+export function isRecordId(value: unknown): value is string {
+    return recordIdSchema.safeParse(value).success;
+}
+
 /** Primer mensaje de error de un safeParse fallido, para mostrar al usuario. */
 export function firstIssueMessage(error: z.ZodError): string {
     return error.issues[0]?.message ?? "Datos inválidos.";

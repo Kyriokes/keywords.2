@@ -40,18 +40,20 @@ export async function addPreference(kind: string, value: string): Promise<Action
   }
 }
 
+/** Un id que manda el navegador: un texto corto. Cualquier otra cosa no llega a la consulta. */
+const MAX_ID_LENGTH = 100
+const isPreferenceId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH
+
 /** Borra una preferencia, por ejemplo algo que KeyWords aprendió y el usuario no quería. */
 export async function removePreference(id: string): Promise<ActionResult> {
   const profileId = await requireProfileId()
+  // Sin un id de texto el borrado quedaría filtrado solo por perfil y se llevaría todas
+  if (!isPreferenceId(id)) return { ok: false, code: "INVALID_INPUT", message: "La preferencia no es válida." }
   const deleted = await deletePreference(profileId, id)
   if (!deleted) return { ok: false, code: "NOT_FOUND", message: "Esa preferencia ya no existe." }
   revalidatePath("/user/queue")
   return { ok: true, data: undefined }
 }
-
-/** Un id que manda el navegador: un texto corto. Cualquier otra cosa no llega a la consulta. */
-const MAX_ID_LENGTH = 100
-const isPreferenceId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH
 
 const invalidSuggestion = { ok: false, code: "INVALID_INPUT", message: "La sugerencia no es válida." } as const
 const missingSuggestion = { ok: false, code: "NOT_FOUND", message: "Esa sugerencia ya no está pendiente." } as const

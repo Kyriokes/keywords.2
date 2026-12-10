@@ -9,6 +9,7 @@ import {
   answerTemplateSchema,
   coverLetterTemplateSchema,
   firstIssueMessage,
+  isRecordId,
   mediaAssetSchema,
   templateQuestionKey,
   type ActionResult,
@@ -60,6 +61,13 @@ async function requireProfileId(): Promise<string> {
 }
 
 const done = () => revalidatePath("/user/templates")
+
+const invalidId = { ok: false, code: "INVALID_INPUT", message: "La plantilla no es válida." } as const
+
+/** Para las acciones que no devuelven un resultado: sin un id válido no se llega a la consulta. */
+function assertRecordId(id: unknown): asserts id is string {
+  if (!isRecordId(id)) throw new Error("Invalid input")
+}
 
 /** Cuántas veces se usó cada plantilla en una postulación enviada. */
 async function countUses(templateIds: string[]): Promise<Map<string, number>> {
@@ -122,6 +130,7 @@ export async function saveAnswerTemplate(
 
   if (data.id) {
     const id = data.id
+    if (!isRecordId(id)) return invalidId
     // Con el candado del perfil: mirar si la pregunta está repetida y escribir no se pisa con otro guardado
     const outcome = await withProfileLock(profileId, async (tx) => {
       const templates = await tx.answerTemplate.findMany({ where: { profileId }, select: { id: true, question: true } })
@@ -183,6 +192,7 @@ export async function saveAnswerTemplate(
 
 export async function deleteAnswerTemplate(id: string): Promise<void> {
   const profileId = await requireProfileId()
+  assertRecordId(id)
   await prisma.answerTemplate.deleteMany({ where: { id, profileId } })
   done()
 }
@@ -196,6 +206,7 @@ export async function saveCoverLetterTemplate(
   const input = parsed.data
 
   if (data.id) {
+    if (!isRecordId(data.id)) return invalidId
     // applicationId null: desde acá no se editan las cartas que ya se enviaron
     const updated = await prisma.coverLetter.updateMany({
       where: { id: data.id, profileId, applicationId: null },
@@ -224,6 +235,7 @@ export async function saveCoverLetterTemplate(
 
 export async function deleteCoverLetterTemplate(id: string): Promise<void> {
   const profileId = await requireProfileId()
+  assertRecordId(id)
   await prisma.coverLetter.deleteMany({ where: { id, profileId, applicationId: null } })
   done()
 }
@@ -252,6 +264,7 @@ export async function addVideoLink(data: { name: string; url: string }): Promise
 
 export async function deleteMediaAsset(id: string): Promise<void> {
   const profileId = await requireProfileId()
+  assertRecordId(id)
   await prisma.mediaAsset.deleteMany({ where: { id, profileId } })
   done()
 }

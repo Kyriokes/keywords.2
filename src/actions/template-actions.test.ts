@@ -24,7 +24,16 @@ vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 
 import { LIMITS } from "@/lib/validation";
-import { saveAnswerTemplate } from "./template-actions";
+import {
+    deleteAnswerTemplate,
+    deleteCoverLetterTemplate,
+    deleteMediaAsset,
+    saveAnswerTemplate,
+    saveCoverLetterTemplate,
+} from "./template-actions";
+
+/** Lo que puede llegar en lugar de un id: el tipo de TypeScript no se comprueba cuando el pedido llega al servidor. */
+const NOT_AN_ID = [undefined, null, "", 7, { not: "" }, ["t1"], "x".repeat(65)];
 
 const saved = { id: "t1", question: "Preaviso", answer: "Dos semanas", tags: [], language: null, mode: "VERBATIM", origin: "USER" };
 
@@ -109,5 +118,36 @@ describe("saveAnswerTemplate", () => {
         expect(await saveAnswerTemplate({ id: "de-otro", question: "Preaviso", answer: "x" })).toMatchObject({ ok: false, code: "NOT_FOUND" });
         expect(db.answerTemplate.findMany.mock.calls[0][0].where).toEqual({ profileId: "profile-1" });
         expect(db.answerTemplate.updateMany).not.toHaveBeenCalled();
+    });
+});
+
+describe("ids que manda el navegador", () => {
+    it("guardar con un id que no es un texto corto no llega a la base", async () => {
+        for (const id of [7, { not: "" }, ["t1"], "x".repeat(65)]) {
+            expect(await saveAnswerTemplate({ id: id as never, question: "x", answer: "y" })).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+            expect(await saveCoverLetterTemplate({ id: id as never, name: "x", text: "y" })).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(db.$transaction).not.toHaveBeenCalled();
+        expect(db.answerTemplate.updateMany).not.toHaveBeenCalled();
+        expect(db.coverLetter.updateMany).not.toHaveBeenCalled();
+    });
+
+    const deletions = [
+        { name: "una respuesta tipo", run: deleteAnswerTemplate, deleteMany: db.answerTemplate.deleteMany, where: { id: "t1", profileId: "profile-1" } },
+        { name: "una carta modelo", run: deleteCoverLetterTemplate, deleteMany: db.coverLetter.deleteMany, where: { id: "t1", profileId: "profile-1", applicationId: null } },
+        { name: "un video", run: deleteMediaAsset, deleteMany: db.mediaAsset.deleteMany, where: { id: "t1", profileId: "profile-1" } },
+    ];
+
+    it.each(deletions)("borrar $name sin un id válido no borra nada", async ({ run, deleteMany }) => {
+        for (const id of NOT_AN_ID) {
+            await expect(run(id as never)).rejects.toThrow("Invalid input");
+        }
+        expect(deleteMany).not.toHaveBeenCalled();
+    });
+
+    it.each(deletions)("borrar $name con su id borra solo esa fila del perfil", async ({ run, deleteMany, where }) => {
+        await run("t1");
+
+        expect(deleteMany).toHaveBeenCalledWith({ where });
     });
 });

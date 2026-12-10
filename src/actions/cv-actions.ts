@@ -4,7 +4,7 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { withProfileLock } from "@/lib/profileLock"
-import { LIMITS, cvFileSchema, uploadCvSchema, firstIssueMessage, type ActionResult } from "@/lib/validation"
+import { LIMITS, cvFileSchema, uploadCvSchema, firstIssueMessage, isRecordId, type ActionResult } from "@/lib/validation"
 import { detectKeywords, keywordName, lookupTerms } from "@/lib/keywords/dictionary"
 
 // Las keywords de un CV salen siempre del diccionario. Si el CV llega sin texto (por ejemplo,
@@ -114,6 +114,7 @@ export async function getCVs() {
 export async function deleteCV(cvId: string) {
   const session = await auth()
   if (!session?.user?.id) throw new Error("Unauthorized")
+  if (!isRecordId(cvId)) throw new Error("Invalid input")
 
   const profile = await prisma.profile.findUnique({
     where: { userId: session.user.id }
@@ -156,6 +157,7 @@ export async function deleteCV(cvId: string) {
 export async function setPrimaryCV(cvId: string) {
   const session = await auth()
   if (!session?.user?.id) throw new Error("Unauthorized")
+  if (!isRecordId(cvId)) throw new Error("Invalid input")
 
   const profile = await prisma.profile.findUnique({
     where: { userId: session.user.id }
@@ -188,6 +190,8 @@ export async function updateCvFile(
   const session = await auth()
   if (!session?.user?.id) throw new Error("Unauthorized")
 
+  // Sin un id de texto el filtro quedaría solo por perfil y cambiaría el archivo de todos los CV
+  if (!isRecordId(cvId)) return { ok: false, code: "INVALID_INPUT", message: "El CV no es válido." }
   const parsed = cvFileSchema.safeParse(data)
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
 

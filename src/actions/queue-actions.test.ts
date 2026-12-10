@@ -5,6 +5,7 @@ const mocks = vi.hoisted(() => ({
     findProfile: vi.fn(),
     revalidatePath: vi.fn(),
     approveReadyByScore: vi.fn(),
+    skipApplications: vi.fn(),
 }));
 
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
@@ -12,9 +13,9 @@ vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findPro
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.approveReadyByScore }));
 vi.mock("@/lib/applications/coverLetter", () => ({ generateCoverLetterForApplication: vi.fn(), saveCoverLetterForApplication: vi.fn() }));
-vi.mock("@/lib/applications/skip", () => ({ skipApplications: vi.fn() }));
+vi.mock("@/lib/applications/skip", () => ({ skipApplications: mocks.skipApplications }));
 
-import { approveQueueByScore } from "./queue-actions";
+import { approveQueueByScore, skipApplication } from "./queue-actions";
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -48,5 +49,21 @@ describe("approveQueueByScore", () => {
             expect(await approveQueueByScore(50, ids as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
         }
         expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+});
+
+describe("skipApplication", () => {
+    it("descarta la oferta pedida en el perfil de la sesión", async () => {
+        mocks.skipApplications.mockResolvedValue({ skipped: ["app-1"], learned: [] });
+
+        expect(await skipApplication("app-1", "OTHER")).toEqual({ ok: true, data: { learned: [] } });
+        expect(mocks.skipApplications.mock.calls[0].slice(0, 2)).toEqual(["profile-1", [{ id: "app-1", reason: "OTHER" }]]);
+    });
+
+    it("rechaza un id que no es un texto corto, sin tocar la base", async () => {
+        for (const id of [undefined, null, "", 7, { not: "" }, ["app-1"], "x".repeat(65)]) {
+            expect(await skipApplication(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(mocks.skipApplications).not.toHaveBeenCalled();
     });
 });

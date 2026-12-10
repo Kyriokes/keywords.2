@@ -11,7 +11,11 @@ import {
   isAgentTokenExpired,
   tokenDisplayPrefix
 } from "@/lib/agent/tokens"
-import { LIMITS, type ActionResult } from "@/lib/validation"
+import { z } from "zod"
+import { LIMITS, isRecordId, type ActionResult } from "@/lib/validation"
+
+/** Nombre para reconocer el token en la lista: recortado, y con uno por defecto si viene vacío. */
+const tokenNameSchema = z.string().transform((value) => value.trim().slice(0, LIMITS.agentTokenName) || "Claude Code")
 
 export interface AgentTokenSummary {
   id: string
@@ -52,7 +56,9 @@ export async function listAgentTokens(): Promise<AgentTokenSummary[]> {
 export async function createAgentToken(name: string): Promise<ActionResult<{ token: string; summary: AgentTokenSummary }>> {
   const userId = await requireUserId()
 
-  const label = name.trim().slice(0, LIMITS.agentTokenName) || "Claude Code"
+  const parsedName = tokenNameSchema.safeParse(name)
+  if (!parsedName.success) return { ok: false, code: "INVALID_INPUT", message: "El nombre del token no es válido." }
+  const label = parsedName.data
   // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
   const now = new Date()
   const active = await prisma.agentToken.count({
@@ -103,6 +109,8 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
 
 export async function revokeAgentToken(id: string): Promise<void> {
   const userId = await requireUserId()
+  // Sin un id de texto el filtro quedaría solo por usuario y revocaría todos sus tokens
+  if (!isRecordId(id)) throw new Error("Invalid input")
   // updateMany con userId: un id ajeno no revoca nada
   await prisma.agentToken.updateMany({
     where: { id, userId, revokedAt: null },

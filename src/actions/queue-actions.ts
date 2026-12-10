@@ -8,7 +8,7 @@ import { QUEUE_PAGE_SIZE, parseBulkApprovalIds } from "@/lib/applications/bulkSe
 import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import type { SkipReason } from "@/lib/applications/skipReasons"
-import { skipReasonSchema, type ActionResult } from "@/lib/validation"
+import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
 
 /** Estados que se ven en la cola de postulaciones asistidas. */
 const QUEUE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const
@@ -80,6 +80,7 @@ export async function skipApplication(
   detail?: string
 ): Promise<ActionResult<{ learned: Learned[] }>> {
   const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." }
   const parsed = skipReasonSchema.safeParse({ reason, detail })
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: "El motivo del descarte no es válido." }
 
