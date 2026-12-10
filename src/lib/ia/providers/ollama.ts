@@ -1,4 +1,5 @@
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class OllamaProvider implements AiProvider {
@@ -58,9 +59,9 @@ export class OllamaProvider implements AiProvider {
                 if (e.message.includes("fetch failed") || e.message.includes("ECONNREFUSED")) {
                     return { ok: false, error: "Servicio local no disponible (Revisa si Ollama está corriendo)" };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

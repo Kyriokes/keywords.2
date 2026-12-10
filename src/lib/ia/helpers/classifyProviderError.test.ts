@@ -1,7 +1,7 @@
 import { GoogleGenerativeAIAbortError, GoogleGenerativeAIFetchError, GoogleGenerativeAIRequestInputError, GoogleGenerativeAIResponseError } from "@google/generative-ai";
 import { describe, expect, it } from "vitest";
 
-import { ProviderTimeoutError, classifyProviderError, retryAfterMsOf } from "./classifyProviderError";
+import { ProviderTimeoutError, classifyProviderError, describeProviderError, retryAfterMsOf } from "./classifyProviderError";
 
 const withStatus = (status: number, message = "falló") => Object.assign(new Error(message), { status });
 const named = (name: string, message = "falló") => Object.assign(new Error(message), { name });
@@ -105,3 +105,30 @@ describe("retryAfterMsOf", () => {
         expect(retryAfterMsOf(null)).toBeNull();
     });
 });
+
+describe("describeProviderError", () => {
+    const RAW = "Incorrect API key provided: sk-secreto. Organization org_123 in project proj_456";
+
+    it("nunca repite el mensaje del proveedor: puede traer la key, la organización o datos internos", () => {
+        const errors = [withStatus(401, RAW), withStatus(429, RAW), withStatus(500, RAW), withStatus(400, RAW), withStatus(418, RAW), new TypeError(RAW), named("AbortError", RAW), RAW];
+        for (const error of errors) {
+            const text = describeProviderError(error);
+            expect(text).not.toContain("sk-secreto");
+            expect(text).not.toContain("org_123");
+            expect(text.length).toBeGreaterThan(0);
+        }
+    });
+
+    it("dice qué pasó según el tipo de error, con el código cuando lo hay", () => {
+        expect(describeProviderError(withStatus(401))).toBe("Credenciales rechazadas: revisá la API key (401)");
+        expect(describeProviderError(withStatus(403))).toBe("Credenciales rechazadas: revisá la API key (403)");
+        expect(describeProviderError(withStatus(402))).toBe("Sin saldo o plan vencido (402)");
+        expect(describeProviderError(withStatus(404))).toBe("Modelo o dirección no encontrados (404)");
+        expect(describeProviderError(withStatus(429))).toBe("Llegó al límite de pedidos (429)");
+        expect(describeProviderError(withStatus(503))).toBe("El proveedor respondió con un error interno (503)");
+        expect(describeProviderError(withStatus(400))).toBe("El proveedor rechazó el pedido (400)");
+        expect(describeProviderError(new ProviderTimeoutError("groq", 30_000))).toBe("No respondió a tiempo");
+        expect(describeProviderError(new TypeError("fetch failed"))).toBe("No se pudo conectar con el proveedor");
+    });
+});
+

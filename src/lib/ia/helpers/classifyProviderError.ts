@@ -108,3 +108,23 @@ export function retryAfterMsOf(error: unknown, now: number = Date.now()): number
     }
     return null;
 }
+
+/**
+ * Qué le pasó al proveedor, dicho con palabras propias y con el código HTTP cuando lo hay. El mensaje del SDK
+ * no se muestra ni se devuelve: puede traer parte de la key, el id de la organización o detalles internos.
+ * El error entero queda en el log del servidor.
+ */
+export function describeProviderError(error: unknown): string {
+    const kind = classifyProviderError(error);
+    if (kind === "timeout") return "No respondió a tiempo";
+    if (kind === "rate_limit") return "Llegó al límite de pedidos (429)";
+
+    const status = statusOf(error);
+    if (status === null) return kind === "request" ? "El proveedor rechazó el pedido" : "No se pudo conectar con el proveedor";
+    if (status === 401 || status === 403) return `Credenciales rechazadas: revisá la API key (${status})`;
+    if (status === 402) return "Sin saldo o plan vencido (402)";
+    if (status === 404) return "Modelo o dirección no encontrados (404)";
+    if (kind === "request") return `El proveedor rechazó el pedido (${status})`;
+    if (status >= 500) return `El proveedor respondió con un error interno (${status})`;
+    return `El proveedor respondió con un error (${status})`;
+}

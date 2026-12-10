@@ -82,6 +82,8 @@ interface Spec {
     reply: (text: string, truncated?: boolean) => unknown;
     /** El máximo de tokens de salida que se le pidió; undefined en los que no fijan tope. */
     maxTokensOf?: (args: unknown[]) => unknown;
+    /** Hace que el próximo pedido falle con ese código HTTP y ese texto del proveedor (por defecto, como error del SDK). */
+    fail?: (status: number, raw: string) => void;
     /** La señal de corte que recibió el SDK en su última llamada. */
     signalOf: (args: unknown[]) => AbortSignal | undefined;
 }
@@ -163,6 +165,7 @@ const SPECS: Spec[] = [
         }),
         signalOf: (args) => second(args)?.signal as AbortSignal,
         maxTokensOf: (args) => JSON.parse(String(second(args)?.body)).max_tokens,
+        fail: (status, raw) => fetchMock.mockResolvedValue({ ok: false, status, text: async () => raw }),
     },
 ];
 
@@ -205,6 +208,25 @@ describe.each(SPECS)("proveedor $name", ({ make, call, reply, signalOf }) => {
         expect(signal?.aborted).toBe(false);
         controller.abort();
         expect(signal?.aborted).toBe(true);
+    });
+});
+
+describe.each(SPECS)("ping de $name", ({ make, call, reply, fail }) => {
+    const RAW = "Incorrect API key provided: sk-secreto. Organization org_123";
+
+    it("si responde, está sano", async () => {
+        call.mockResolvedValue(reply("pong"));
+
+        expect(await make().checkHealth()).toEqual({ ok: true });
+    });
+
+    it("si falla dice qué pasó sin repetir el mensaje del proveedor", async () => {
+        if (fail) fail(401, RAW);
+        else call.mockRejectedValue(Object.assign(new Error(RAW), { status: 401 }));
+
+        const result = await make().checkHealth();
+
+        expect(result).toEqual({ ok: false, error: "Credenciales rechazadas: revisá la API key (401)" });
     });
 });
 

@@ -1,5 +1,6 @@
 import { Mistral } from '@mistralai/mistralai';
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class MistralProvider implements AiProvider {
@@ -53,10 +54,8 @@ export class MistralProvider implements AiProvider {
             return { ok: true };
         } catch (e: unknown) {
             console.error("Mistral Health Check Failed:", e);
-            return { 
-                ok: false, 
-                error: e instanceof Error ? e.message : "Error desconocido" 
-            };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

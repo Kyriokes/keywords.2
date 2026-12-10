@@ -1,4 +1,5 @@
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { MAX_OUTPUT_TOKENS } from "./limits";
 import { HfInference } from "@huggingface/inference";
 
@@ -48,9 +49,9 @@ export class HuggingFaceProvider implements AiProvider {
                 if (e.message.includes("depleted your monthly included credits") || e.message.includes("Purchase pre-paid credits")) {
                     return { ok: false, error: "Créditos agotados (Hugging Face Billing)" };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

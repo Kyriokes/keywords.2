@@ -103,7 +103,8 @@ export function ProvidersPanel() {
   const handlePing = async (providerId: string) => {
     setPinging(prev => ({ ...prev, [providerId]: true }));
     try {
-      const res = await fetch(`/api/admin/ping?provider=${providerId}`);
+      // POST: el ping llama al proveedor y cambia su estado, no es una lectura
+      const res = await fetch(`/api/admin/ping?provider=${providerId}`, { method: "POST" });
       const data = (await res.json()) as PingResponse;
 
       if (res.ok && data.status === 'ok') {

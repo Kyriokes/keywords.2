@@ -1,4 +1,5 @@
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 
@@ -53,9 +54,9 @@ export class DeepSeekProvider implements AiProvider {
                 if (e.message.includes("402") || e.message.includes("Insufficient Balance")) {
                     return { ok: false, error: "Saldo insuficiente (Billing)" };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

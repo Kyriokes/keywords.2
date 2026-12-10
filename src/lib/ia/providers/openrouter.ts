@@ -1,4 +1,5 @@
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 import type { ChatCompletionCreateParamsNonStreaming } from "openai/resources/chat/completions";
@@ -59,10 +60,8 @@ export class OpenRouterProvider implements AiProvider {
             return { ok: true };
         } catch (e: unknown) {
             console.error("OpenRouter Health Check Failed:", e);
-            if (e instanceof Error) {
-                return { ok: false, error: e.message };
-            }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

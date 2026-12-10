@@ -1,5 +1,6 @@
 export interface HealthCheckResult {
     ok: boolean;
+    /** Qué falló, ya clasificado (describeProviderError): se muestra en el panel, nunca el mensaje crudo del SDK. */
     error?: string;
 }
 

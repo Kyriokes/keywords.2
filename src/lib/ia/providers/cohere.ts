@@ -1,5 +1,6 @@
 import { CohereClient } from "cohere-ai";
 import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
 import { PROVIDER_TIMEOUT_MS } from "./limits";
 
 // El SDK reintenta dos veces por su cuenta y espera hasta cinco minutos: acá no
@@ -44,10 +45,8 @@ export class CohereProvider implements AiProvider {
             return { ok: true };
         } catch (e: unknown) {
             console.error("Cohere Health Check Failed:", e);
-            return { 
-                ok: false, 
-                error: e instanceof Error ? e.message : "Error desconocido" 
-            };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }
