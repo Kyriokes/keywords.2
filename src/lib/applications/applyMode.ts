@@ -83,3 +83,14 @@ export function applyDestination(url: string | null | undefined): ApplyDestinati
     if (!host) return { host: null, knownAts: false };
     return { host, knownAts: !isUnder(host, MANUAL_DOMAINS) && isUnder(host, KNOWN_ATS_DOMAINS) };
 }
+
+/**
+ * Si el link del formulario que informa el agente es un destino conocido para una oferta que sigue abierta:
+ * un ATS de la lista, un portal manual de la lista o el mismo sitio que la oferta ya tenía. Cualquier otro
+ * dominio lo eligió quien publicó el aviso (o la página a la que el aviso llevó al agente).
+ */
+export function isKnownFormDestination(formUrl: string, currentUrl: string | null | undefined): boolean {
+    const host = hostOf(formUrl);
+    if (!host) return false;
+    return isUnder(host, KNOWN_ATS_DOMAINS) || isUnder(host, MANUAL_DOMAINS) || host === hostOf(currentUrl);
+}

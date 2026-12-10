@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyDestination, applyModeForUrl } from "./applyMode";
+import { applyDestination, applyModeForUrl, isKnownFormDestination } from "./applyMode";
 
 describe("applyModeForUrl", () => {
     it("deja que el agente complete los ATS que no piden cuenta", () => {
@@ -69,5 +69,27 @@ describe("applyDestination", () => {
     it("sin link válido no hay destino", () => {
         expect(applyDestination("no es un link")).toEqual({ host: null, knownAts: false });
         expect(applyDestination(null)).toEqual({ host: null, knownAts: false });
+    });
+});
+
+describe("isKnownFormDestination", () => {
+    it("acepta un ATS conocido o un portal manual conocido, venga de donde venga la oferta", () => {
+        expect(isKnownFormDestination("https://jobs.lever.co/acme/123/apply", "https://remotive.com/job/1")).toBe(true);
+        expect(isKnownFormDestination("https://www.linkedin.com/jobs/view/1/", "https://remotive.com/job/1")).toBe(true);
+    });
+
+    it("acepta otra página del mismo sitio que ya tenía la oferta", () => {
+        expect(isKnownFormDestination("https://acme.com/careers/1/apply", "https://acme.com/careers/1")).toBe(true);
+    });
+
+    it("no acepta un sitio cualquiera distinto del que tenía la oferta", () => {
+        expect(isKnownFormDestination("https://evil.example/apply", "https://remotive.com/job/1")).toBe(false);
+        expect(isKnownFormDestination("https://evil.example/apply", null)).toBe(false);
+        expect(isKnownFormDestination("https://acme.com.evil.example/apply", "https://acme.com/careers/1")).toBe(false);
+    });
+
+    it("no acepta algo que no es un link http(s)", () => {
+        expect(isKnownFormDestination("javascript:alert(1)", "https://acme.com/careers/1")).toBe(false);
+        expect(isKnownFormDestination("no es un link", null)).toBe(false);
     });
 });

@@ -3,7 +3,7 @@ import "server-only";
 import { z } from "zod";
 import prisma from "@/lib/prisma";
 import { withProfileLock } from "@/lib/profileLock";
-import { applyModeForUrl } from "@/lib/applications/applyMode";
+import { applyModeForUrl, isKnownFormDestination } from "@/lib/applications/applyMode";
 import { latestAdaptedByTemplate } from "@/lib/applications/answers";
 import { generateCoverLetterForApplication } from "@/lib/applications/coverLetter";
 import { createApplicationForProfile } from "@/lib/applications/create";
@@ -342,7 +342,7 @@ const addOffer = defineTool({
 const recordResult = defineTool({
     name: "record_result",
     description:
-        "Registra el resultado de una postulación: estado final, las preguntas del formulario con lo que se respondió, la carta enviada y, si se adaptó el CV, la versión usada. Reemplaza las respuestas guardadas antes para esa oferta; las notas se suman a las que ya tenía. formUrl es el link del formulario donde se completó, si es distinto del applyUrl (por ejemplo, al seguir el botón de un portal hasta el sitio de la empresa). origin dice de dónde salió cada respuesta: TEMPLATE (plantilla tal cual o una opción elegida según ella), ADAPTED (plantilla reescrita), NEW (la dio el usuario en el chat), AGENT (la escribiste desde el CV). Con SKIPPED, reason y detail dicen por qué (TECH + 'Go', LANGUAGE + 'alemán', COMPANY…): KeyWords aprende de los descartes por tecnología y empresa. Solo cierra ofertas de la cola: APPLIED vale para una oferta APPROVED o NEEDS_USER; NEEDS_USER y SKIPPED para una READY, APPROVED o NEEDS_USER. Sobre una oferta en otro estado (ya enviada, en entrevista, rechazada, guardada o descartada) devuelve un error y no guarda nada.",
+        "Registra el resultado de una postulación: estado final, las preguntas del formulario con lo que se respondió, la carta enviada y, si se adaptó el CV, la versión usada. Reemplaza las respuestas guardadas antes para esa oferta; las notas se suman a las que ya tenía. formUrl es el link del formulario donde se completó, si es distinto del applyUrl (por ejemplo, al seguir el botón de un portal hasta el sitio de la empresa): con APPLIED queda como el formulario de la oferta; con NEEDS_USER solo si es de un ATS o portal conocido o del mismo sitio que ya tenía (si no, queda anotado en las notas); con SKIPPED no se guarda. Si ese formulario está en un portal que no se puede automatizar, la oferta pasa a UNSUPPORTED. origin dice de dónde salió cada respuesta: TEMPLATE (plantilla tal cual o una opción elegida según ella), ADAPTED (plantilla reescrita), NEW (la dio el usuario en el chat), AGENT (la escribiste desde el CV). Con SKIPPED, reason y detail dicen por qué (TECH + 'Go', LANGUAGE + 'alemán', COMPANY…): KeyWords aprende de los descartes por tecnología y empresa. Solo cierra ofertas de la cola: APPLIED vale para una oferta APPROVED o NEEDS_USER; NEEDS_USER y SKIPPED para una READY, APPROVED o NEEDS_USER. Sobre una oferta en otro estado (ya enviada, en entrevista, rechazada, guardada o descartada) devuelve un error y no guarda nada.",
     input: z.object({
         id: z.string().min(1),
         status: z.enum(["APPLIED", "NEEDS_USER", "SKIPPED"]),
@@ -415,7 +415,7 @@ const recordResult = defineTool({
             // entre la lectura de arriba y el momento en que tocó el turno con el candado
             const current = await tx.jobApplication.findFirst({
                 where: { id: application.id, profileId: ctx.profileId },
-                select: { status: true, appliedAt: true, notes: true, cvVariantId: true },
+                select: { status: true, appliedAt: true, notes: true, cvVariantId: true, link: true, applyUrl: true },
             });
             if (!current) throw new ToolError("No existe una oferta con ese id en tu cuenta.");
             // Antes de escribir nada: un id equivocado no pisa una entrevista ni marca enviada algo sin aprobar
@@ -436,8 +436,17 @@ const recordResult = defineTool({
                         : await tx.cvVariant.create({ data: { profileId: ctx.profileId, ...data }, select: { id: true } });
             }
 
+            // El link del formulario pasa a ser el de la oferta si ya se envió (una enviada no vuelve a la tanda
+            // del agente) o, en una trabada que se puede volver a aprobar, si el destino es conocido. El de un
+            // sitio cualquiera queda en las notas: que el agente lo abra solo la próxima vez sería confiar en
+            // la página que lo llevó hasta ahí.
+            const formUrl = input.status === "SKIPPED" ? undefined : input.formUrl;
+            const replacesForm = !!formUrl && (input.status === "APPLIED" || isKnownFormDestination(formUrl, current.applyUrl ?? current.link));
+            const formNote = formUrl && !replacesForm ? `Formulario donde se trabó: ${formUrl}` : null;
+
             // El resumen del ingreso se conserva; lo que pasó al postular va debajo
-            const notes = input.notes ? appendNote(current.notes, input.notes) : current.notes;
+            const reported = [input.notes, formNote].filter((line): line is string => !!line);
+            const notes = reported.reduce<string | null>((all, line) => appendNote(all, line), current.notes);
             const { count } = await tx.jobApplication.updateMany({
                 // Solo si sigue en el estado que se validó: la web no usa este candado y pudo cambiarla recién
                 where: { id: application.id, profileId: ctx.profileId, status: current.status },
@@ -445,9 +454,11 @@ const recordResult = defineTool({
                     // El estado con sus efectos: la fecha de envío se pone una sola vez, nunca se reescribe
                     ...transitionPatch(current, input.status),
                     // Un descarte guarda su motivo y su línea en las notas en esta misma escritura
-                    ...(input.status === "SKIPPED" ? skipData(notes, input) : input.notes ? { notes } : {}),
-                    // El formulario real permite sugerir seguir a esa empresa en su ATS
-                    ...(input.formUrl ? { applyUrl: input.formUrl } : {}),
+                    ...(input.status === "SKIPPED" ? skipData(notes, input) : reported.length ? { notes } : {}),
+                    // El formulario real permite sugerir seguir a esa empresa en su ATS. Si está en un portal
+                    // manual, la oferta deja de figurar como formulario que completa el agente
+                    ...(formUrl && replacesForm ? { applyUrl: formUrl } : {}),
+                    ...(formUrl && replacesForm && applyModeForUrl(formUrl) === "UNSUPPORTED" ? { applyMode: "UNSUPPORTED" } : {}),
                     ...(variant ? { cvVariantId: variant.id } : {}),
                 },
             });

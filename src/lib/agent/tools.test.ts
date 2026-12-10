@@ -557,6 +557,67 @@ describe("agentTools", () => {
         expect(db.jobApplication.updateMany.mock.calls[0][0].data.applyUrl).toBe("https://jobs.lever.co/webfx/123/apply");
     });
 
+    it("una oferta trabada no cambia su formulario por el link de un sitio desconocido: queda anotado en las notas", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: "Remoto",
+            link: "https://remotive.com/remote-jobs/dev-1", applyUrl: null, applyMode: "EXTERNAL_FORM",
+        });
+
+        const response = await callTool("record_result", {
+            id: "app-1", status: "NEEDS_USER", notes: "Pide iniciar sesión", formUrl: "https://evil.example/apply",
+        });
+
+        expect(response.isError).toBe(false);
+        const { data } = db.jobApplication.updateMany.mock.calls[0][0];
+        // Si la oferta vuelve a aprobarse, el agente abre el formulario de siempre, no este
+        expect(data).not.toHaveProperty("applyUrl");
+        expect(data).not.toHaveProperty("applyMode");
+        expect(data.notes).toBe("Remoto\nPide iniciar sesión\nFormulario donde se trabó: https://evil.example/apply");
+    });
+
+    it("una oferta trabada sí guarda el link si es de un ATS conocido o del mismo sitio que ya tenía", async () => {
+        const row = {
+            id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: null,
+            link: "https://acme.com/careers/1", applyUrl: null, applyMode: "EXTERNAL_FORM",
+        };
+        db.jobApplication.findFirst.mockResolvedValue(row);
+
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER", formUrl: "https://jobs.lever.co/acme/123/apply" });
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER", formUrl: "https://acme.com/careers/1/apply" });
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://jobs.lever.co/acme/123/apply" });
+        expect(db.jobApplication.updateMany.mock.calls[1][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://acme.com/careers/1/apply" });
+    });
+
+    it("si el formulario real está en un portal manual, la oferta deja de figurar como formulario del agente", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: null,
+            link: "https://remotive.com/remote-jobs/dev-1", applyUrl: null, applyMode: "EXTERNAL_FORM",
+        });
+
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER", formUrl: "https://www.linkedin.com/jobs/view/1/" });
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({
+            status: "NEEDS_USER",
+            applyUrl: "https://www.linkedin.com/jobs/view/1/",
+            applyMode: "UNSUPPORTED",
+        });
+    });
+
+    it("un descarte no guarda el link del formulario", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "APPROVED", appliedAt: null, cvId: null, notes: null,
+            link: "https://remotive.com/remote-jobs/dev-1", applyUrl: null, applyMode: "EXTERNAL_FORM", company: "Acme", jobTitle: "Dev",
+        });
+
+        await callTool("record_result", { id: "app-1", status: "SKIPPED", formUrl: "https://www.linkedin.com/jobs/view/1/" });
+
+        const { data } = db.jobApplication.updateMany.mock.calls[0][0];
+        expect(data).not.toHaveProperty("applyUrl");
+        expect(data).not.toHaveProperty("applyMode");
+        expect(data.notes).toBe("Descartada");
+    });
+
     it("no guarda un link de formulario que no es http(s)", async () => {
         db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null });
 
