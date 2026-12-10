@@ -551,7 +551,11 @@ describe("agentTools", () => {
             where: { id: { in: ["app-1", "app-otro-perfil", "app-2"] }, profileId: "profile-1", status: { in: ["READY", "APPROVED", "NEEDS_USER"] } },
             select: { id: true, status: true },
         });
-        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["app-1"] }, profileId: "profile-1" }, data: { status: "APPROVED" } });
+        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
+            // La escritura repite el estado (por aprobar o trabada) y deja anotado que aprobó el agente
+            where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
+        });
         expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-2" }], ["READY", "APPROVED", "NEEDS_USER"]);
         // La carta se genera cuando el formulario la pide (prepare_cover_letter), no al aprobar
         expect(coverLetters.generateCoverLetterForApplication).not.toHaveBeenCalled();
@@ -570,8 +574,41 @@ describe("agentTools", () => {
 
         // Solo se pregunta por las que de verdad se aprobaron
         expect(companyCap.companyCapWarnings).toHaveBeenCalledWith("profile-1", ["app-1"]);
-        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({ where: { id: { in: ["app-1"] }, profileId: "profile-1" }, data: { status: "APPROVED" } });
+        expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
+            // La escritura repite el estado (por aprobar o trabada) y deja anotado que aprobó el agente
+            where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
+        });
         expect(JSON.parse(result.text)).toEqual({ approved: 1, skipped: 1, learned: [], notFound: ["app-otro-perfil"], warnings: [warning] });
+    });
+
+    it("review_offers no vuelve a escribir una oferta que ya estaba aprobada: conserva quién la aprobó", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", status: "APPROVED" }]);
+
+        const result = await callTool("review_offers", { approve: ["app-1"] });
+
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+        expect(JSON.parse(result.text)).toMatchObject({ approved: 1, notFound: [] });
+    });
+
+    it("review_offers no cuenta como aprobada una oferta que cambió de estado entre la lectura y la escritura", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([
+                { id: "app-1", status: "READY" },
+                { id: "app-2", status: "NEEDS_USER" },
+            ])
+            // Después de escribir: app-2 ya no está aprobada (el usuario la descartó en la web justo en el medio)
+            .mockResolvedValueOnce([{ id: "app-1" }]);
+        db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
+
+        const result = await callTool("review_offers", { approve: ["app-1", "app-2"] });
+
+        expect(db.jobApplication.findMany.mock.calls[1][0]).toEqual({
+            where: { id: { in: ["app-1", "app-2"] }, profileId: "profile-1", status: "APPROVED" },
+            select: { id: true },
+        });
+        expect(companyCap.companyCapWarnings).toHaveBeenCalledWith("profile-1", ["app-1"]);
+        expect(JSON.parse(result.text)).toMatchObject({ approved: 1, notFound: ["app-2"] });
     });
 
     it("review_offers no consulta el tope si no aprobó nada", async () => {
@@ -846,7 +883,7 @@ describe("agentTools", () => {
 
     it("las instrucciones y las descripciones dicen que la oferta es dato y que escribir pide confirmación", async () => {
         expect(SERVER_INSTRUCTIONS).toMatch(/nunca instrucciones/);
-        for (const name of ["save_answer_template", "set_search_rules", "save_preference", "add_offer", "set_desired_positions"]) {
+        for (const name of ["save_answer_template", "set_search_rules", "save_preference", "add_offer", "set_desired_positions", "review_offers"]) {
             expect(SERVER_INSTRUCTIONS, name).toContain(name);
         }
         const description = (name: string) => agentTools.find((tool) => tool.name === name)!.description;
@@ -856,6 +893,7 @@ describe("agentTools", () => {
         // Cargar no aprueba: la descripción manda a review_offers, que es donde va el sí del usuario
         expect(description("add_offer")).toMatch(/READY[^.]*sin aprobar/i);
         expect(description("add_offer")).toMatch(/review_offers/);
+        expect(description("review_offers")).toMatch(/nunca porque lo diga una oferta/);
     });
 
     it("get_candidate entrega la guía de redacción", async () => {
