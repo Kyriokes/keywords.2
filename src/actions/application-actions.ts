@@ -10,6 +10,7 @@ import { isRateLimitedShared } from "@/lib/rateLimit"
 import { changeApplicationStatus } from "@/lib/applications/changeStatus"
 import { createApplicationFromWeb } from "@/lib/applications/create"
 import { parseDescriptionIds } from "@/lib/applications/descriptions"
+import { rememberDeletedApplications } from "@/lib/ingest/remember"
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from "@/lib/validation"
 
 // Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
@@ -188,6 +189,8 @@ export async function deleteApplication(id: string) {
         throw new Error("Unauthorized")
     }
 
+    // Lo que la búsqueda ya anotó de esta oferta queda como "ya estaba en tu cuenta": borrada, no vuelve a la cola
+    await rememberDeletedApplications(profile.id, [app])
     await prisma.jobApplication.delete({
         where: { id }
     })
@@ -208,6 +211,7 @@ export async function clearApplications() {
 
     if (!profile) throw new Error("Profile not found")
 
+    await rememberDeletedApplications(profile.id)
     await prisma.jobApplication.deleteMany({
         where: { profileId: profile.id }
     })
