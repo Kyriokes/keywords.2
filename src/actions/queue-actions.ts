@@ -25,6 +25,8 @@ export interface QueueItem {
   applyMode: string | null
   score: number | null
   status: string
+  /** Quién la aprobó (USER, AGENT o AUTO), si está aprobada y quedó anotado. */
+  approvedBy: string | null
   notes: string | null
   appliedAt: string | null
   coverLetter: string | null
@@ -34,7 +36,7 @@ export interface QueueItem {
 
 export interface QueueData {
   pending: QueueItem[]
-  /** Postulaciones que envió Claude (tienen fecha de envío o respuestas registradas). */
+  /** Postulaciones enviadas, por Claude o marcadas por el usuario (tienen fecha de envío o respuestas registradas). */
   submitted: QueueItem[]
 }
 
@@ -124,6 +126,7 @@ export async function getQueue(): Promise<QueueData> {
     applyMode: true,
     score: true,
     status: true,
+    approvedBy: true,
     notes: true,
     appliedAt: true,
     coverLetter: { select: { text: true } },
@@ -156,6 +159,7 @@ export async function getQueue(): Promise<QueueData> {
     applyMode: app.applyMode,
     score: app.score,
     status: app.status,
+    approvedBy: app.approvedBy,
     notes: app.notes,
     appliedAt: app.appliedAt?.toISOString() ?? null,
     coverLetter: app.coverLetter?.text ?? null,

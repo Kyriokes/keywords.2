@@ -22,6 +22,7 @@ import {
 } from '@/actions/queue-actions'
 import { bulkApprovalDescription, selectBulkApproval } from '@/lib/applications/bulkSelection'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
+import { approvalNote } from '@/lib/applications/status'
 import { canTransition } from '@/lib/applications/transitions'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
 import type { ApplicationStatusValue } from '@/lib/validation'
@@ -207,6 +208,8 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
     const isPending = variant === 'pending'
     const hasRecord = item.answers.length > 0 || !!item.cvVariantName || (!isPending && !!item.coverLetter)
     const actions = STATUSES_WITH_ACTIONS[variant].includes(item.status) ? ACTIONS[item.status] : undefined
+    // Una aprobada que no aprobó el usuario lo dice: así se distingue de las que él revisó
+    const approval = approvalNote(item.status, item.approvedBy)
 
     const act = (action: StatusAction) => {
         // Descartar pregunta el motivo antes; el resto cambia el estado directo
@@ -228,6 +231,7 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
                     {!isPending && RESULT_BADGES[item.status] && <Badge>{RESULT_BADGES[item.status]}</Badge>}
                     {item.score !== null && <Badge variant="secondary">Match {item.score}%</Badge>}
                     {item.applyMode && <Badge variant="outline">{APPLY_MODE_LABELS[item.applyMode] ?? item.applyMode}</Badge>}
+                    {approval && <Badge variant="outline">{approval}</Badge>}
                 </div>
             </div>
 
@@ -396,10 +400,12 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
         try {
             const result = await updateApplicationStatus(item.id, status)
             if (!result.ok) return void toast.error(result.message)
-            // Lo que sale de los estados de la cola desaparece de esta vista
+            // Lo que sale de los estados de la cola desaparece de esta vista. Lo que el usuario aprueba acá queda
+            // aprobado por él, y lo que devuelve a la cola ya no tiene quién lo aprobó (igual que en el servidor)
+            const approvedBy = status === 'APPROVED' ? 'USER' : null
             setPending((current) =>
                 ['READY', 'APPROVED', 'NEEDS_USER'].includes(status)
-                    ? current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry))
+                    ? current.map((entry) => (entry.id === item.id ? { ...entry, status, approvedBy } : entry))
                     : current.filter((entry) => entry.id !== item.id)
             )
             // "Ya la envié yo": el servidor le puso fecha de envío, así que pasa a la lista de enviadas
@@ -428,7 +434,9 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
     const markApproved = async (ids: string[], approved: number) => {
         if (approved === ids.length) {
             const approvedIds = new Set(ids)
-            return setPending((current) => current.map((entry) => (approvedIds.has(entry.id) ? { ...entry, status: 'APPROVED' } : entry)))
+            return setPending((current) =>
+                current.map((entry) => (approvedIds.has(entry.id) ? { ...entry, status: 'APPROVED', approvedBy: 'USER' } : entry))
+            )
         }
         try {
             const fresh = await getQueue()
@@ -450,7 +458,7 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
                 <TabsTrigger value="ready">Por aprobar ({ready.length})</TabsTrigger>
                 <TabsTrigger value="approved">Aprobadas ({approved.length})</TabsTrigger>
                 <TabsTrigger value="needs-user">Requieren acción ({needsUser.length})</TabsTrigger>
-                <TabsTrigger value="submitted">Enviadas por Claude ({submitted.length})</TabsTrigger>
+                <TabsTrigger value="submitted">Enviadas ({submitted.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="ready">
                 <BulkApprove ready={ready} onApproved={markApproved} />
@@ -472,7 +480,7 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
                     items={submitted}
                     variant="submitted"
                     onStatus={changeSubmittedStatus}
-                    empty="Claude todavía no envió ninguna postulación."
+                    empty="Todavía no hay postulaciones enviadas."
                 />
             </TabsContent>
         </Tabs>

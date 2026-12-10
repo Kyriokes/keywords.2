@@ -36,6 +36,18 @@ export const APPROVAL_ORIGINS = ["USER", "AGENT", "AUTO"] as const;
 
 export type ApprovalOrigin = (typeof APPROVAL_ORIGINS)[number];
 
+/** Lo que la cola muestra en una oferta aprobada que no aprobó el usuario; lo demás no lleva aviso. */
+const APPROVAL_NOTES: Partial<Record<ApprovalOrigin, string>> = {
+    AGENT: "Aprobada por el agente",
+    AUTO: "Aprobada automáticamente",
+};
+
+/** Aviso de quién aprobó una oferta, o null si no está aprobada, la aprobó el usuario o no quedó anotado. */
+export function approvalNote(status: string, approvedBy: string | null): string | null {
+    if (status !== "APPROVED" || !approvedBy || !Object.hasOwn(APPROVAL_NOTES, approvedBy)) return null;
+    return APPROVAL_NOTES[approvedBy as ApprovalOrigin] ?? null;
+}
+
 export function isApplicationStatus(value: unknown): value is ApplicationStatusValue {
     return typeof value === "string" && Object.hasOwn(STATUS_LABELS, value);
 }
