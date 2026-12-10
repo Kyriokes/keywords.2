@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { getApplicationDescriptions } from '@/actions/application-actions';
+import { fetchDescriptionsInBatches } from '@/lib/applications/descriptions';
 import { useApplicationStore } from '@/store/applicationStore';
 import { useCvStore } from '@/store/cvStore';
 import { Button } from '@/components/ui/button';
@@ -134,10 +135,11 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
       }
 
       setIsLoading(true);
-      // La lista del panel no trae las descripciones: se piden solo para el archivo
+      // La lista del panel no trae las descripciones: se piden solo para el archivo, de a lotes
+      const withoutDescription = applications.filter((app) => app.jobDescription === undefined).map((app) => app.id);
       const [{ exportToExcel }, descriptions] = await Promise.all([
         import('@/lib/excel'),
-        applications.length ? getApplicationDescriptions() : Promise.resolve({} as Record<string, string>)
+        fetchDescriptionsInBatches(withoutDescription, getApplicationDescriptions)
       ]);
       exportToExcel(
         applications.map((app) => ({ ...app, jobDescription: app.jobDescription ?? descriptions[app.id] ?? '' })),

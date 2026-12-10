@@ -9,7 +9,8 @@ import { deleteOrphanKeywords, keywordName } from "@/lib/keywords/dictionary"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import { changeApplicationStatus } from "@/lib/applications/changeStatus"
 import { createApplicationFromWeb } from "@/lib/applications/create"
-import type { ActionResult, ApplicationStatusValue } from "@/lib/validation"
+import { parseDescriptionIds } from "@/lib/applications/descriptions"
+import { LIMITS, type ActionResult, type ApplicationStatusValue } from "@/lib/validation"
 
 // Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
 // pero frena a quien dispara pedidos en paralelo para llenar la base o el diccionario
@@ -132,6 +133,8 @@ export async function getApplications() {
       select: {
         applications: {
             orderBy: { date: 'desc' },
+            // El tope de postulaciones por perfil, puesto también en la lectura
+            take: LIMITS.applicationsPerProfile,
             select: listSelect
         }
       }
@@ -150,10 +153,19 @@ export async function getApplicationDescription(id: string): Promise<string | nu
   return app?.jobDescription ?? null
 }
 
-/** Descripciones de todas las postulaciones del usuario, por id: solo para exportar el Excel. */
-export async function getApplicationDescriptions(): Promise<Record<string, string>> {
+/**
+ * Descripciones de un lote de postulaciones del usuario, por id: para exportar el Excel. El navegador las pide
+ * de a lotes (src/lib/applications/descriptions.ts); todo el historial en una sola respuesta pesaba varios MB.
+ */
+export async function getApplicationDescriptions(ids: string[]): Promise<Record<string, string>> {
   const profileId = await requireProfileId()
-  const apps = await prisma.jobApplication.findMany({ where: { profileId }, select: { id: true, jobDescription: true } })
+  const batch = parseDescriptionIds(ids)
+  if (!batch) throw new Error("Invalid input")
+  if (batch.length === 0) return {}
+  const apps = await prisma.jobApplication.findMany({
+    where: { profileId, id: { in: batch } },
+    select: { id: true, jobDescription: true }
+  })
   return Object.fromEntries(apps.map((app) => [app.id, app.jobDescription]))
 }
 
