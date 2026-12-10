@@ -1,7 +1,7 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
-import { applyModeForUrl } from "@/lib/applications/applyMode";
+import { applyDestination, applyModeForUrl } from "@/lib/applications/applyMode";
 import { createApplicationForProfile } from "@/lib/applications/create";
 import { appendNote } from "@/lib/applications/notes";
 import { computeMatchScore } from "@/lib/applications/prepare";
@@ -54,7 +54,7 @@ export interface SearchSettingsInput {
     workModes: string[];
     seniorityPolicy: string;
     minRelocationSalaryUsd: number | null;
-    /** Match desde el que una oferta sin advertencias y con formulario externo entra aprobada; null = nunca. */
+    /** Match desde el que una oferta sin advertencias y con el formulario en un ATS conocido entra aprobada; null = nunca. */
     autoApproveMinScore?: number | null;
     /** Sueldo mínimo (USD por mes): una oferta que publica menos se descarta; null = no mirar. */
     minSalaryUsdMonthly?: number | null;
@@ -494,10 +494,15 @@ export async function runJobSearch(
         }
 
         const applyMode = applyModeForUrl(job.applyUrl ?? job.url);
+        // Sin revisión solo entra lo que tiene un destino conocido: la oferta llegó del ATS de la empresa o el portal
+        // dio el formulario aparte y está en un ATS de la lista. En el resto, a dónde lleva el aviso lo decide quien
+        // lo publicó (o el link ni siquiera se pudo leer): eso pasa por la cola.
+        const knownDestination = isAtsSource(job.source) || (!!job.applyUrl && applyDestination(job.applyUrl).knownAts);
         const autoApprove =
             settings.autoApproveMinScore != null &&
             score >= settings.autoApproveMinScore &&
             applyMode === "EXTERNAL_FORM" &&
+            knownDestination &&
             eligibility.warnings.length === 0;
         const passes = { status: "PASSES" as const, reason: null, score, summary: eligibility.summary, autoApproved: autoApprove };
 
@@ -520,7 +525,7 @@ export async function runJobSearch(
             .filter((keyword) => STACK_CATEGORIES.has(keyword.category) && !cvKeywordSet.has(keyword.id))
             .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
             .map((keyword) => keyword.name);
-        const created = await createApplicationForProfile(profileId, {
+        const input = {
             jobTitle: job.title,
             jobDescription: description,
             link: job.url,
@@ -535,7 +540,11 @@ export async function runJobSearch(
             notes: buildNotes({ summary: eligibility.summary, publishedAt: job.publishedAt, score, missing, warnings: eligibility.warnings }, now),
             positionTitle: roleName,
             detectedWords: [],
-        });
+        };
+        // La aprobación automática queda anotada como tal: no la dio el usuario ni el agente
+        const created = autoApprove
+            ? await createApplicationForProfile(profileId, input, { approvedBy: "AUTO" })
+            : await createApplicationForProfile(profileId, input);
         if (!created.ok) {
             // Sin lugar (por cantidad o por espacio) no tiene sentido seguir probando con el resto
             if (created.code === "LIMIT_REACHED" || created.code === "STORAGE_FULL") {

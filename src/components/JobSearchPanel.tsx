@@ -492,8 +492,9 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                                 onChange={(event) => setAutoApprove(event.target.value)}
                             />
                             <p className="text-xs text-muted-foreground">
-                                Las ofertas con ese match o más, sin advertencias y con un formulario que Claude puede completar, entran directo en
-                                &quot;Aprobadas&quot;. Cada envío sigue necesitando tu sí.
+                                Las ofertas con ese match o más, sin advertencias y con el formulario en el sistema de selección de la empresa
+                                (Greenhouse, Lever, Ashby y similares), entran directo en &quot;Aprobadas&quot;. Las demás pasan por la cola. Cada
+                                envío sigue necesitando tu sí.
                             </p>
                         </div>
                         <div className="space-y-2">

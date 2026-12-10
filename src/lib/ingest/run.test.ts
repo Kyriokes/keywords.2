@@ -278,23 +278,57 @@ describe("runJobSearch", () => {
         expect(result.offers).toEqual([]);
     });
 
-    it("aprueba solas las de match alto sin advertencias y con formulario que Claude puede completar", async () => {
+    it("aprueba solas las de match alto sin advertencias cuyo formulario está en un ATS conocido", async () => {
+        fetchAggregator.mockResolvedValue([
+            // Viene del ATS de la empresa
+            job("acme:1", { source: "greenhouse", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/1", location: "Remote" }),
+            // Un portal que da el formulario aparte, y está en un ATS conocido
+            job("2", { applyUrl: "https://jobs.lever.co/beta/2/apply" }),
+            // Un portal sin formulario aparte: a dónde lleva el aviso lo decide quien lo publicó
+            job("3", {}),
+            // El formulario está en un sitio que no se conoce
+            job("4", { applyUrl: "https://empleos.example.com/postular/4" }),
+            // Workday pide cuenta: lo envía el usuario
+            job("5", { applyUrl: "https://acme.wd5.myworkdayjobs.com/job/5" }),
+        ]);
+
         const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
 
-        // La 1 es remota, match 100 y formulario externo; la 4 está en Workday
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:1", status: "APPROVED" }));
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:4", status: "READY" }));
-        expect(result.autoApproved).toBe(1);
-        expect(result.decisions[0]).toMatchObject({ status: "QUEUED", autoApproved: true });
-        expect(result.summary).toBe("4 ofertas revisadas, 4 de tus puestos, 2 descartadas por los filtros, 2 nuevas en la cola (1 aprobada sola).");
+        // Las aprobadas solas quedan anotadas como tales; las demás entran a la cola como siempre
+        expect(create.mock.calls.map(([, input, opts]) => [input.externalId, input.status, opts])).toEqual([
+            ["greenhouse:acme:1", "APPROVED", { approvedBy: "AUTO" }],
+            ["remotive:2", "APPROVED", { approvedBy: "AUTO" }],
+            ["remotive:3", "READY", undefined],
+            ["remotive:4", "READY", undefined],
+            ["remotive:5", "READY", undefined],
+        ]);
+        expect(result.autoApproved).toBe(2);
+        expect(result.decisions.map((decision) => decision.autoApproved)).toEqual([true, true, false, false, false]);
+        expect(result.summary).toBe("5 ofertas revisadas, 5 de tus puestos, 0 descartadas por los filtros, 5 nuevas en la cola (2 aprobadas solas).");
     });
 
-    it("una advertencia frena la aprobación automática", async () => {
-        fetchAggregator.mockResolvedValue([job("8", { description: "REACT NODE. Remote, est business hours required." })]);
+    it("una oferta de un ATS con el formulario en un portal manual no se aprueba sola", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("acme:1", { source: "lever", company: "acme", url: "https://jobs.lever.co/acme/1", applyUrl: "https://acme.wd5.myworkdayjobs.com/job/1" }),
+        ]);
 
         await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
 
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:8", status: "READY" }));
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "lever:acme:1", status: "READY", applyMode: "UNSUPPORTED" }));
+    });
+
+    it("una advertencia frena la aprobación automática", async () => {
+        const ats = { source: "greenhouse", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/8", location: "Remote" };
+        fetchAggregator.mockResolvedValue([
+            job("acme:8", { ...ats, description: "REACT NODE. Remote, est business hours required." }),
+            job("acme:9", { ...ats, title: "Full Stack Developer II", url: "https://boards.greenhouse.io/acme/jobs/9" }),
+        ]);
+
+        await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "greenhouse:acme:8", status: "READY" }));
+        // La misma oferta sin la advertencia sí entra aprobada
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "greenhouse:acme:9", status: "APPROVED" }), { approvedBy: "AUTO" });
     });
 
     it("las notas dicen cuándo se publicó, qué falta y las advertencias", async () => {
