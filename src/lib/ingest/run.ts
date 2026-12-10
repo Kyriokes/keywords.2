@@ -1,7 +1,7 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
-import { applyDestination, applyModeForUrl } from "@/lib/applications/applyMode";
+import { applyDestination, applyModeForUrl, isManualOffer } from "@/lib/applications/applyMode";
 import { createApplicationForProfile } from "@/lib/applications/create";
 import { appendNote } from "@/lib/applications/notes";
 import { computeMatchScore } from "@/lib/applications/prepare";
@@ -562,7 +562,10 @@ export async function runJobSearch(
             continue;
         }
 
-        const applyMode = applyModeForUrl(job.applyUrl ?? job.url);
+        // Quién la envía sale de la misma regla que usa la creación (isManualOffer): alcanza con que la publicación
+        // o el formulario estén en un portal manual. Mirando un solo link, una oferta publicada en un portal manual
+        // con el formulario en otro dominio entraba aprobada y se guardaba como "la envía el usuario".
+        const applyMode = isManualOffer(job.url, job.applyUrl) ? "UNSUPPORTED" : applyModeForUrl(job.applyUrl ?? job.url);
         // Sin revisión solo entra lo que tiene un destino conocido: la oferta llegó del ATS de la empresa o el portal
         // dio el formulario aparte y está en un ATS de la lista. En el resto, a dónde lleva el aviso lo decide quien
         // lo publicó (o el link ni siquiera se pudo leer): eso pasa por la cola.

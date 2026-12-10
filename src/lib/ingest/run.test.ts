@@ -387,6 +387,24 @@ describe("runJobSearch", () => {
         expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "lever:acme:1", status: "READY", applyMode: "UNSUPPORTED" }));
     });
 
+    it("una oferta publicada en un portal manual no se aprueba sola aunque su formulario esté en un ATS conocido", async () => {
+        // La creación la deja como manual por la publicación: la aprobación automática tiene que mirar los dos links
+        const manualPosting = job("9", { url: "https://ar.computrabajo.com/ofertas-de-trabajo/9", applyUrl: "https://jobs.lever.co/beta/9/apply" });
+        fetchAggregator.mockResolvedValue([manualPosting]);
+
+        const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create.mock.calls.map(([, input, opts]) => [input.externalId, input.status, input.applyMode, opts])).toEqual([
+            ["remotive:9", "READY", "UNSUPPORTED", undefined],
+        ]);
+        expect(result).toMatchObject({ created: 1, autoApproved: 0 });
+        expect(result.decisions[0]).toMatchObject({ status: "QUEUED", autoApproved: false });
+
+        // "Probar filtros" dice lo mismo: no figura como que entraría aprobada
+        const preview = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 }, new Map(), { dryRun: true });
+        expect(preview.decisions[0]).toMatchObject({ status: "PASSES", autoApproved: false });
+    });
+
     it("una advertencia frena la aprobación automática", async () => {
         const ats = { source: "greenhouse", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/8", location: "Remote" };
         fetchAggregator.mockResolvedValue([
