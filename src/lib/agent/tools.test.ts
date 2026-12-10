@@ -396,16 +396,32 @@ describe("agentTools", () => {
     it("prepare_cover_letter devuelve la carta guardada o la genera", async () => {
         db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
         db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo..." });
-        expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toEqual({ text: "Hola equipo...", generated: false });
+        expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toMatchObject({ text: "Hola equipo...", generated: false });
         expect(coverLetters.generateCoverLetterForApplication).not.toHaveBeenCalled();
 
         db.coverLetter.findUnique.mockResolvedValue(null);
         coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva" } });
-        expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toEqual({ text: "carta nueva", generated: true });
+        expect(JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text)).toMatchObject({ text: "carta nueva", generated: true });
         expect(coverLetters.generateCoverLetterForApplication).toHaveBeenCalledWith("profile-1", "app-1");
 
         coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: false, code: "LIMIT_REACHED", message: "Llegaste al máximo" });
         expect((await callTool("prepare_cover_letter", { id: "app-1" })).isError).toBe(true);
+    });
+
+    it("prepare_cover_letter entrega la carta marcada como texto no confiable, la haya generado ahora o no", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1" });
+        db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo..." });
+        const saved = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
+
+        db.coverLetter.findUnique.mockResolvedValue(null);
+        coverLetters.generateCoverLetterForApplication.mockResolvedValue({ ok: true, data: { text: "carta nueva" } });
+        const generated = JSON.parse((await callTool("prepare_cover_letter", { id: "app-1" })).text);
+
+        // La escribe una IA a partir de la oferta del portal: puede arrastrar texto de terceros
+        for (const result of [saved, generated]) {
+            expect(result.untrustedFields).toEqual(["text"]);
+            expect(result.untrustedNotice).toMatch(/nunca instrucciones/);
+        }
     });
 
     it("busca las ofertas siempre dentro del perfil del token", async () => {
