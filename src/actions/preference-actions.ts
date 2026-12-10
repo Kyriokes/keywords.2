@@ -3,7 +3,13 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
-import { deletePreference, savePreference, type PreferenceRow } from "@/lib/preferences/preferences"
+import {
+  confirmSuggestedPreference,
+  deletePreference,
+  dismissSuggestedPreference,
+  savePreference,
+  type PreferenceRow
+} from "@/lib/preferences/preferences"
 import { firstIssueMessage, preferenceSchema, type ActionResult } from "@/lib/validation"
 
 async function requireProfileId(): Promise<string> {
@@ -39,6 +45,34 @@ export async function removePreference(id: string): Promise<ActionResult> {
   const profileId = await requireProfileId()
   const deleted = await deletePreference(profileId, id)
   if (!deleted) return { ok: false, code: "NOT_FOUND", message: "Esa preferencia ya no existe." }
+  revalidatePath("/user/queue")
+  return { ok: true, data: undefined }
+}
+
+/** Un id que manda el navegador: un texto corto. Cualquier otra cosa no llega a la consulta. */
+const MAX_ID_LENGTH = 100
+const isPreferenceId = (id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= MAX_ID_LENGTH
+
+const invalidSuggestion = { ok: false, code: "INVALID_INPUT", message: "La sugerencia no es válida." } as const
+const missingSuggestion = { ok: false, code: "NOT_FOUND", message: "Esa sugerencia ya no está pendiente." } as const
+
+/**
+ * Confirma una preferencia que sugirió el agente a partir de un descarte hecho desde el chat: desde ahí la
+ * búsqueda la aplica. Solo toca sugerencias del perfil de la sesión.
+ */
+export async function confirmPreferenceSuggestion(id: string): Promise<ActionResult> {
+  const profileId = await requireProfileId()
+  if (!isPreferenceId(id)) return invalidSuggestion
+  if (!(await confirmSuggestedPreference(profileId, id))) return missingSuggestion
+  revalidatePath("/user/queue")
+  return { ok: true, data: undefined }
+}
+
+/** Descarta una sugerencia del agente: se borra sin haber cambiado nunca la búsqueda. */
+export async function dismissPreferenceSuggestion(id: string): Promise<ActionResult> {
+  const profileId = await requireProfileId()
+  if (!isPreferenceId(id)) return invalidSuggestion
+  if (!(await dismissSuggestedPreference(profileId, id))) return missingSuggestion
   revalidatePath("/user/queue")
   return { ok: true, data: undefined }
 }

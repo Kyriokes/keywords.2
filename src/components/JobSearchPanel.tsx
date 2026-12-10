@@ -16,11 +16,11 @@ import {
     saveJobSearchSettings,
     type JobSearchSettingsData,
 } from '@/actions/job-search-actions'
-import { addPreference, removePreference } from '@/actions/preference-actions'
+import { addPreference, confirmPreferenceSuggestion, dismissPreferenceSuggestion, removePreference } from '@/actions/preference-actions'
 import { SENIORITY_POLICIES, SENIORITY_POLICY_LABELS, WORK_MODES, WORK_MODE_LABELS } from '@/lib/ingest/eligibility'
 import type { SearchDecision } from '@/lib/ingest/run'
 import { AGGREGATOR_SOURCES, SOURCE_LABELS } from '@/lib/ingest/sources'
-import { PREFERENCE_KINDS, PREFERENCE_KIND_LABELS, isPreferenceKind, type PreferenceKind } from '@/lib/preferences/kinds'
+import { PREFERENCE_KINDS, PREFERENCE_KIND_LABELS, isPreferenceKind, isSuggestedPreference, type PreferenceKind } from '@/lib/preferences/kinds'
 import type { PreferenceRow } from '@/lib/preferences/preferences'
 import { LIMITS } from '@/lib/validation'
 
@@ -29,12 +29,16 @@ const dateTimeFormatter = new Intl.DateTimeFormat('es', { dateStyle: 'medium', t
 /** Un número opcional del formulario: vacío es null. */
 const optionalNumber = (value: string) => (value.trim() ? Number(value) : null)
 
-/** Lo que KeyWords sabe que el usuario no quiere: lo cargó él o lo aprendió de un descarte. Se puede sumar y borrar. */
+/**
+ * Lo que KeyWords sabe que el usuario no quiere: lo cargó él o lo aprendió de un descarte. Se puede sumar y borrar.
+ * Lo que sugirió el agente desde el chat se muestra aparte y no cambia la búsqueda hasta que el usuario lo confirma.
+ */
 function PreferencesEditor({ initial }: { initial: PreferenceRow[] }) {
     const [preferences, setPreferences] = useState(initial)
     const [kind, setKind] = useState<PreferenceKind>('AVOID_TECH')
     const [value, setValue] = useState('')
     const [busy, setBusy] = useState(false)
+    const [resolving, setResolving] = useState<string | null>(null)
 
     const add = async () => {
         if (!value.trim()) return
@@ -42,7 +46,8 @@ function PreferencesEditor({ initial }: { initial: PreferenceRow[] }) {
         try {
             const result = await addPreference(kind, value)
             if (!result.ok) return void toast.error(result.message)
-            setPreferences((current) => [result.data, ...current])
+            // Si estaba sugerida, cargarla a mano la confirma: es la misma fila, no una nueva
+            setPreferences((current) => [result.data, ...current.filter((entry) => entry.id !== result.data.id)])
             setValue('')
         } catch {
             toast.error('No se pudo guardar la preferencia')
@@ -61,7 +66,35 @@ function PreferencesEditor({ initial }: { initial: PreferenceRow[] }) {
         }
     }
 
-    const groups = PREFERENCE_KINDS.map((group) => ({ kind: group, items: preferences.filter((preference) => preference.kind === group) }))
+    const confirmSuggestion = async (preference: PreferenceRow) => {
+        setResolving(preference.id)
+        try {
+            const result = await confirmPreferenceSuggestion(preference.id)
+            if (!result.ok) return void toast.error(result.message)
+            setPreferences((current) => current.map((entry) => (entry.id === preference.id ? { ...entry, origin: 'LEARNED' } : entry)))
+        } catch {
+            toast.error('No se pudo confirmar la sugerencia')
+        } finally {
+            setResolving(null)
+        }
+    }
+
+    const dismissSuggestion = async (preference: PreferenceRow) => {
+        setResolving(preference.id)
+        try {
+            const result = await dismissPreferenceSuggestion(preference.id)
+            if (!result.ok) return void toast.error(result.message)
+            setPreferences((current) => current.filter((entry) => entry.id !== preference.id))
+        } catch {
+            toast.error('No se pudo descartar la sugerencia')
+        } finally {
+            setResolving(null)
+        }
+    }
+
+    const suggested = preferences.filter(isSuggestedPreference)
+    const active = preferences.filter((preference) => !isSuggestedPreference(preference))
+    const groups = PREFERENCE_KINDS.map((group) => ({ kind: group, items: active.filter((preference) => preference.kind === group) }))
 
     return (
         <fieldset className="space-y-3">
@@ -70,7 +103,47 @@ function PreferencesEditor({ initial }: { initial: PreferenceRow[] }) {
                 Cuando descartás una oferta por una tecnología o una empresa, queda acá y la búsqueda deja de traerlas. También podés
                 cargar frases que descartan una oferta, como &quot;talent pool&quot;. Tocá la ✕ para olvidarlo.
             </p>
-            {preferences.length === 0 ? (
+            {suggested.length > 0 && (
+                <div className="space-y-2 rounded-md border border-dashed p-3">
+                    <p className="text-sm font-medium">Sugerencias desde el chat ({suggested.length})</p>
+                    <p className="text-xs text-muted-foreground">
+                        Salieron de ofertas que Claude descartó en el chat. Todavía no cambian la búsqueda: confirmá las que
+                        quieras y descartá el resto.
+                    </p>
+                    <ul className="space-y-2">
+                        {suggested.map((preference) => (
+                            <li key={preference.id} className="flex flex-wrap items-center gap-2 text-sm">
+                                <span>
+                                    <span className="text-muted-foreground">
+                                        {isPreferenceKind(preference.kind) ? PREFERENCE_KIND_LABELS[preference.kind] : preference.kind}:
+                                    </span>{' '}
+                                    {preference.value}
+                                </span>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    onClick={() => confirmSuggestion(preference)}
+                                    disabled={resolving === preference.id}
+                                >
+                                    Confirmar
+                                </Button>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => dismissSuggestion(preference)}
+                                    disabled={resolving === preference.id}
+                                >
+                                    Descartar
+                                </Button>
+                                {preference.note && <span className="basis-full text-xs text-muted-foreground">{preference.note}</span>}
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+            {active.length === 0 ? (
                 <p className="text-sm text-muted-foreground">Todavía nada. Se aprende solo de tus descartes.</p>
             ) : (
                 groups
