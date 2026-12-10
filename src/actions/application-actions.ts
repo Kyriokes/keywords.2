@@ -8,7 +8,7 @@ import { providerManager } from "@/lib/ia/providerManager"
 import { deleteOrphanKeywords, keywordName } from "@/lib/keywords/dictionary"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import { changeApplicationStatus } from "@/lib/applications/changeStatus"
-import { createApplicationForProfile } from "@/lib/applications/create"
+import { createApplicationFromWeb } from "@/lib/applications/create"
 import type { ActionResult, ApplicationStatusValue } from "@/lib/validation"
 
 // Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
@@ -29,7 +29,6 @@ export interface CreateApplicationData {
   status?: string
   company?: string
   applyUrl?: string
-  applyMode?: string
 }
 
 // Lo que muestra el panel: todo menos la descripción, que puede pesar decenas de KB por oferta
@@ -108,7 +107,8 @@ export async function createApplication(
     return { ok: false, code: "RATE_LIMITED", message: "Demasiadas postulaciones seguidas. Esperá un minuto y probá de nuevo." }
   }
 
-  const result = await createApplicationForProfile(profile.id, data)
+  // Solo se toman los campos del usuario: el match, quién envía el formulario y quién aprobó los decide el servidor
+  const result = await createApplicationFromWeb(profile.id, data)
   if (!result.ok) return result
   const { application, provider } = result.data
 

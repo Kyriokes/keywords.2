@@ -6,9 +6,10 @@ import { isProviderId, type ProviderId } from "@/lib/ia/providers/ids";
 import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
+import { applyModeForUrl } from "./applyMode";
 import { computeMatchScore } from "./prepare";
 import type { ApprovalOrigin } from "./status";
-import { LIMITS, createApplicationSchema, firstIssueMessage, type ActionResult } from "@/lib/validation";
+import { LIMITS, createApplicationSchema, firstIssueMessage, parseApplicationStatus, type ActionResult } from "@/lib/validation";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 
 export const applicationInclude = {
@@ -48,6 +49,10 @@ export async function createApplicationForProfile(
     }
     const input = parsed.data;
     const provider = isProviderId(input.provider) ? input.provider : undefined;
+    // El dominio del formulario manda en todos los ingresos (la app, el agente, la búsqueda): una oferta de
+    // un portal manual nunca queda como formulario que completa el agente, diga lo que diga el pedido
+    const formUrl = input.applyUrl ?? input.link;
+    const applyMode = input.applyMode && formUrl && applyModeForUrl(formUrl) === "UNSUPPORTED" ? "UNSUPPORTED" : input.applyMode;
 
     // Los controles y lo que hace falta para crearla no dependen entre sí: van en paralelo.
     // La búsqueda automática crea decenas por corrida y cada viaje a la base suma.
@@ -122,7 +127,7 @@ export async function createApplicationForProfile(
                 company: input.company,
                 source: input.source,
                 applyUrl: input.applyUrl,
-                applyMode: input.applyMode,
+                applyMode,
                 externalId: input.externalId,
                 score,
                 notes: input.notes,
@@ -146,4 +151,47 @@ export async function createApplicationForProfile(
     if ("ok" in application) return application;
 
     return { ok: true, data: { application, provider } };
+}
+
+/** Lo único que se toma de un pedido de la app web: lo que el usuario escribe o elige. */
+const WEB_FIELDS = [
+    "jobTitle",
+    "jobDescription",
+    "link",
+    "detectedWords",
+    "positionTitle",
+    "provider",
+    "reviewed",
+    // Fecha y estado originales: los manda la restauración de un respaldo, para no perder el historial
+    "date",
+    "status",
+    "company",
+    "applyUrl",
+] as const;
+
+/** Estados de la cola de postulación asistida: ahí hace falta saber quién envía el formulario. */
+const QUEUE_STATUSES: readonly string[] = ["READY", "APPROVED", "NEEDS_USER"];
+
+/**
+ * Crea una postulación con lo que manda la app web (cargar una oferta o restaurar un respaldo). El pedido lo
+ * arma el navegador del usuario, así que solo se toman los campos que son suyos. Lo que maneja el sistema no
+ * sale del pedido: el match se calcula con el CV, quién envía el formulario lo decide su dominio, la aprobación
+ * queda a nombre del usuario, y la fuente, el id externo, el nivel, las notas y la fecha de envío no se aceptan.
+ */
+export async function createApplicationFromWeb(
+    profileId: string,
+    data: unknown
+): Promise<ActionResult<{ application: ApplicationWithRelations; provider?: ProviderId }>> {
+    if (typeof data !== "object" || data === null) {
+        return { ok: false, code: "INVALID_INPUT", message: "Los datos de la postulación no son válidos." };
+    }
+    const sent = data as Record<string, unknown>;
+    const picked = Object.fromEntries(WEB_FIELDS.filter((field) => Object.hasOwn(sent, field)).map((field) => [field, sent[field]]));
+
+    // En la cola entra como formulario del agente salvo que el dominio diga otra cosa (createApplicationForProfile);
+    // en el historial no lleva modo, como hasta ahora
+    const status = parseApplicationStatus(picked.status);
+    const applyMode = status && QUEUE_STATUSES.includes(status) ? "EXTERNAL_FORM" : undefined;
+
+    return createApplicationForProfile(profileId, { ...picked, applyMode }, { approvedBy: "USER" });
 }

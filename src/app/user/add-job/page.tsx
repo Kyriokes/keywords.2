@@ -146,9 +146,9 @@ export default function AddJobPage() {
                     seniority: aiResponse.seniority,
                     link: link.trim(),
                     company: company.trim() || undefined,
-                    // Sin link propio del formulario, Claude usa el de la publicación
-                    applyUrl: intent === "CLAUDE" ? applyUrl.trim() || undefined : undefined,
-                    applyMode: intent === "CLAUDE" ? "EXTERNAL_FORM" : undefined
+                    // Sin link propio del formulario, Claude usa el de la publicación.
+                    // Quién la envía (Claude o vos) lo decide el servidor según el dominio del formulario
+                    applyUrl: intent === "CLAUDE" ? applyUrl.trim() || undefined : undefined
                 },
                 status: INTENTS[intent].status,
                 unverifiedWords: aiResponse.palabrasClave.filter(k => k.verificada === false).map(k => k.nombre),

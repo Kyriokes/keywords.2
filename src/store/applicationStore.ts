@@ -103,8 +103,7 @@ export const useApplicationStore = create<ApplicationState>((set, get) => ({
           date: appData.date,
           status: appData.status,
           company: appData.company,
-          applyUrl: appData.applyUrl,
-          applyMode: appData.applyMode
+          applyUrl: appData.applyUrl
       });
 
       // Los errores esperados llegan como valor: se relanzan acá con un mensaje para el usuario

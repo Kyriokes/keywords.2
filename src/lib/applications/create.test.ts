@@ -27,7 +27,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async () => ({ roleId: "role-fs", roleName: "Full Stack Developer", seniority: null, core: "full stack" }),
 }));
 
-import { createApplicationForProfile } from "./create";
+import { createApplicationForProfile, createApplicationFromWeb } from "./create";
 
 const base = { jobTitle: "Full Stack Developer", jobDescription: "React y Node", detectedWords: [] };
 
@@ -81,6 +81,22 @@ describe("createApplicationForProfile", () => {
         await createApplicationForProfile("profile-1", { ...base, status: "READY" }, { approvedBy: "AUTO" });
 
         expect(db.jobApplication.create.mock.calls[0][0].data.approvedBy).toBeNull();
+    });
+
+    it("el dominio del formulario manda en todos los ingresos: un portal manual nunca queda como formulario del agente", async () => {
+        await createApplicationForProfile("profile-1", {
+            ...base, status: "APPROVED", applyMode: "EXTERNAL_FORM", link: "https://acme.com/1", applyUrl: "https://www.linkedin.com/jobs/view/1/",
+        });
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EASY_APPLY_MANUAL", link: "https://ar.indeed.com/viewjob?jk=1" });
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EXTERNAL_FORM", link: "https://jobs.lever.co/acme/1" });
+
+        expect(db.jobApplication.create.mock.calls.map(([call]) => call.data.applyMode)).toEqual(["UNSUPPORTED", "UNSUPPORTED", "EXTERNAL_FORM"]);
+    });
+
+    it("una postulación del historial, sin modo, no se clasifica por el dominio", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "APPLIED", link: "https://www.linkedin.com/jobs/view/1/" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.applyMode).toBeUndefined();
     });
 
     it("hace los controles previos en paralelo, no uno detrás de otro", async () => {
@@ -168,6 +184,68 @@ describe("createApplicationForProfile", () => {
             ok: false,
             code: "DUPLICATE_LINK",
         });
+        expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+});
+
+describe("createApplicationFromWeb", () => {
+    const created = () => db.jobApplication.create.mock.calls[0][0].data;
+
+    it("no toma del pedido lo que maneja el sistema: match, fuente, id externo, nivel, notas, fecha de envío ni quién aprobó", async () => {
+        const result = await createApplicationFromWeb("profile-1", {
+            ...base,
+            status: "READY",
+            score: 100,
+            source: "greenhouse",
+            externalId: "greenhouse:acme:1",
+            seniority: "SENIOR",
+            notes: "Remoto · match 100%",
+            appliedAt: "2020-01-01T00:00:00.000Z",
+            approvedBy: "AUTO",
+        });
+
+        expect(result.ok).toBe(true);
+        // El match es el que calcula el servidor con el CV activo
+        expect(created().score).toBe(50);
+        expect(created()).toMatchObject({ status: "READY", approvedBy: null });
+        for (const field of ["source", "externalId", "notes", "seniority"]) expect(created()[field], field).toBeUndefined();
+        expect(created()).not.toHaveProperty("appliedAt");
+    });
+
+    it("lo que el usuario carga para que lo complete el agente queda aprobado por él, y quién la envía lo decide el dominio", async () => {
+        await createApplicationFromWeb("profile-1", {
+            ...base, status: "APPROVED", applyMode: "EXTERNAL_FORM", score: 100, link: "https://acme.com/1", applyUrl: "https://www.linkedin.com/jobs/view/1/",
+        });
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPROVED", applyMode: "UNSUPPORTED", link: "https://jobs.lever.co/acme/1" });
+
+        const [manual, form] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(manual).toMatchObject({ status: "APPROVED", approvedBy: "USER", applyMode: "UNSUPPORTED", score: 50 });
+        expect(form).toMatchObject({ status: "APPROVED", approvedBy: "USER", applyMode: "EXTERNAL_FORM" });
+    });
+
+    it("una postulación del historial no lleva modo de postulación aunque el pedido lo mande", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPLIED", applyMode: "EXTERNAL_FORM", link: "https://acme.com/1" });
+
+        expect(created().applyMode).toBeUndefined();
+        expect(created().approvedBy).toBeNull();
+    });
+
+    it("restaurar un respaldo conserva lo que es del usuario: fecha, estado, link, empresa y keywords", async () => {
+        resolveTerms.mockResolvedValue(["kw-zig"]);
+
+        await createApplicationFromWeb("profile-1", {
+            ...base, date: "2026-01-15", status: "INTERVIEW", link: "https://acme.com/1", company: "Acme", detectedWords: ["Zig"], positionTitle: "Backend",
+        });
+
+        expect(created()).toMatchObject({ status: "INTERVIEW", link: "https://acme.com/1", company: "Acme", originalPositionTitle: "Backend" });
+        expect(created().date.toISOString().slice(0, 10)).toBe("2026-01-15");
+        expect(resolveTerms).toHaveBeenCalledWith(["Zig"], { createdByProfileId: "profile-1" });
+    });
+
+    it("rechaza un pedido que no es un objeto", async () => {
+        for (const data of [null, "texto", 7, undefined]) {
+            await expect(createApplicationFromWeb("profile-1", data)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
         expect(db.jobApplication.create).not.toHaveBeenCalled();
     });
 });
