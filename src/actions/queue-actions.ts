@@ -7,6 +7,7 @@ import { approveReadyByScore } from "@/lib/applications/bulkApprove"
 import { QUEUE_PAGE_SIZE, parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
 import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
+import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
 import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
 
@@ -14,6 +15,10 @@ import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validatio
 const QUEUE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const
 
 const MAX_ITEMS = QUEUE_PAGE_SIZE
+
+// Guardados de carta por perfil y por minuto. Muy por encima de lo que hace una persona editando: frena a un
+// script que reescribe cartas sin parar (cada guardado es una escritura de hasta decenas de KB)
+const LETTER_SAVES_PER_MINUTE = 60
 
 export interface QueueItem {
   id: string
@@ -102,6 +107,9 @@ export async function generateApplicationCoverLetter(id: string): Promise<Action
 /** Guarda la carta editada por el usuario; es la que Claude va a usar al postular. La de una enviada no se toca. */
 export async function saveApplicationCoverLetter(id: string, text: string): Promise<ActionResult> {
   const profileId = await requireProfileId()
+  if (await isRateLimitedShared(`save-cover-letter:${profileId}`, LETTER_SAVES_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Guardaste la carta muchas veces seguidas. Esperá un minuto y probá de nuevo." }
+  }
   const result = await saveCoverLetterForApplication(profileId, id, text)
   if (result.ok) revalidatePath("/user/queue")
   return result

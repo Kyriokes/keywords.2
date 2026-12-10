@@ -17,6 +17,8 @@ vi.mock("@/lib/rateLimit", () => rateLimit);
 // El candado por perfil corre la función con una transacción: acá, con la misma base simulada
 const withProfileLock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/profileLock", () => ({ withProfileLock }));
+const hasStorageFor = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor }));
 
 import { generateCoverLetterForApplication, saveCoverLetterForApplication } from "./coverLetter";
 
@@ -56,6 +58,7 @@ beforeEach(() => {
     detectKeywords.mockImplementation(fakeDetect);
     rateLimit.isRateLimitedShared.mockResolvedValue(false);
     withProfileLock.mockImplementation(async (_profileId: string, fn: (tx: typeof db) => unknown) => fn(db));
+    hasStorageFor.mockResolvedValue(true);
 });
 
 const savedText = () => db.coverLetter.upsert.mock.calls[0][0].create.text;
@@ -261,6 +264,49 @@ describe("generateCoverLetterForApplication", () => {
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
     });
 
+    it("la carta generada se guarda con el candado del perfil y contando el espacio, también cuando no reemplaza a otra", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toMatchObject({ ok: true });
+        expect(withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
+        expect(hasStorageFor).toHaveBeenCalledWith(db, "profile-1", Buffer.byteLength(CLEAN, "utf8"));
+    });
+
+    it("no guarda la carta generada si la cuenta llegó al máximo de espacio", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        hasStorageFor.mockResolvedValue(false);
+
+        for (const opts of [{}, { overwrite: true }]) {
+            expect(await generateCoverLetterForApplication("profile-1", "app-1", opts)).toMatchObject({ ok: false, code: "STORAGE_FULL" });
+        }
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("al regenerar, del espacio solo se cuenta lo que la carta crece", async () => {
+        offer("React y Node para el equipo de pagos", { coverLetter: { text: "ñandú" } });
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+
+        await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        // "ñandú" ocupa 7 bytes en UTF-8
+        expect(hasStorageFor).toHaveBeenCalledWith(db, "profile-1", Buffer.byteLength(CLEAN, "utf8") - 7);
+        expect(savedText()).toBe(CLEAN);
+    });
+
+    it("si la oferta se borró mientras la IA escribía, no intenta guardar la carta", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        db.jobApplication.findFirst.mockResolvedValueOnce({
+            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React y Node", coverLetter: null, cvVariant: null,
+            status: "APPROVED", appliedAt: null, profile: { userId: "user-1", user: { name: "Sergio" } },
+        });
+        db.jobApplication.findFirst.mockResolvedValueOnce(null);
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toMatchObject({ ok: false, code: "NOT_FOUND" });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
     it("rechaza un id que no es un texto sin consultar la base (la acción web recibe lo que mande el navegador)", async () => {
         const result = await generateCoverLetterForApplication("profile-1", { not: "" } as unknown as string, { overwrite: true });
 
@@ -276,7 +322,8 @@ describe("generateCoverLetterForApplication", () => {
 });
 
 describe("saveCoverLetterForApplication", () => {
-    const current = (state: { status: string; appliedAt: Date | null } | null) => db.jobApplication.findFirst.mockResolvedValue(state);
+    const current = (state: { status: string; appliedAt: Date | null; coverLetter?: { text: string } | null } | null) =>
+        db.jobApplication.findFirst.mockResolvedValue(state);
 
     it("guarda la carta editada de una oferta que sigue en la cola, leyendo el estado con el candado del perfil", async () => {
         current({ status: "APPROVED", appliedAt: null });
@@ -305,6 +352,27 @@ describe("saveCoverLetterForApplication", () => {
 
         expect(result).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("no guarda la carta si la cuenta llegó al máximo de espacio", async () => {
+        current({ status: "APPROVED", appliedAt: null, coverLetter: null });
+        hasStorageFor.mockResolvedValue(false);
+
+        const result = await saveCoverLetterForApplication("profile-1", "app-1", "Hola equipo de Ñandú");
+
+        expect(result).toMatchObject({ ok: false, code: "STORAGE_FULL" });
+        // En bytes UTF-8 y con la transacción del candado: dos guardados simultáneos no leen el mismo uso
+        expect(hasStorageFor).toHaveBeenCalledWith(db, "profile-1", "Hola equipo de Ñandú".length + 2);
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("al reemplazar una carta solo cuenta lo que crece: acortarla siempre se puede", async () => {
+        current({ status: "APPROVED", appliedAt: null, coverLetter: { text: "Una carta bastante más larga que la nueva" } });
+
+        await saveCoverLetterForApplication("profile-1", "app-1", "Hola");
+
+        expect(hasStorageFor).toHaveBeenCalledWith(db, "profile-1", 4 - "Una carta bastante más larga que la nueva".length - 1);
+        expect(db.coverLetter.upsert).toHaveBeenCalledTimes(1);
     });
 
     it("no guarda sobre una oferta que no es del perfil", async () => {

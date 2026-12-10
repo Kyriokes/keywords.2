@@ -5,6 +5,7 @@ import { postToMcp } from "@/lib/ia/client";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
 import { isRateLimitedShared } from "@/lib/rateLimit";
+import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { detectLanguage, type LetterLanguage } from "./language";
 import { buildCoverLetterPrompt, cleanCoverLetter, pickTemplate } from "./prepare";
@@ -84,6 +85,14 @@ const notEditable = {
     code: "NOT_EDITABLE",
     message: "La carta solo se puede cambiar mientras la oferta está en la cola y sin enviar.",
 } as const;
+const notFound = { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." } as const;
+const storageFull = { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE } as const;
+
+/**
+ * Bytes que suma al perfil guardar `text` como carta de la oferta: lo que crece respecto de la que ya tenía.
+ * Si queda igual o más corta da cero o menos, y hasStorageFor la deja pasar: acortar una carta siempre se puede.
+ */
+const letterGrowth = (text: string, previous: { text: string } | null | undefined) => textBytes(text) - textBytes(previous?.text);
 
 /**
  * Genera con la IA gratuita el borrador de la carta de una postulación y lo guarda.
@@ -112,7 +121,7 @@ export async function generateCoverLetterForApplication(
             profile: { select: { userId: true, user: { select: { name: true } } } },
         },
     });
-    if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." };
+    if (!application) return notFound;
     // Antes de los topes y de la IA: una postulación cerrada no gasta un pedido
     if (opts.overwrite && !isDraft(application)) return notEditable;
     if (application.coverLetter && !opts.overwrite) {
@@ -151,6 +160,7 @@ export async function generateCoverLetterForApplication(
 /**
  * Guarda la carta que el usuario editó en la cola; es la que el agente va a usar al postular. El estado se lee
  * con el candado del perfil, el mismo con el que el agente registra un envío: no se pisa una carta recién enviada.
+ * Con ese mismo candado se mira el espacio del perfil: las cartas cuentan para el máximo como el resto de los textos.
  */
 export async function saveCoverLetterForApplication(profileId: string, applicationId: unknown, text: unknown): Promise<ActionResult> {
     if (typeof applicationId !== "string" || !applicationId || typeof text !== "string") {
@@ -163,10 +173,11 @@ export async function saveCoverLetterForApplication(profileId: string, applicati
     return withProfileLock(profileId, async (tx): Promise<ActionResult> => {
         const application = await tx.jobApplication.findFirst({
             where: { id: applicationId, profileId },
-            select: { status: true, appliedAt: true },
+            select: { status: true, appliedAt: true, coverLetter: { select: { text: true } } },
         });
-        if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." };
+        if (!application) return notFound;
         if (!isDraft(application)) return notEditable;
+        if (!(await hasStorageFor(tx, profileId, letterGrowth(trimmed, application.coverLetter)))) return storageFull;
 
         await tx.coverLetter.upsert({
             where: { applicationId },
@@ -185,7 +196,10 @@ type LetterApplication = {
     profile: { user: { name: string | null } };
 };
 
-/** Arma la carta con la IA, la revisa y la guarda. Con `onlyDraft` no la guarda si la oferta ya salió de la cola. */
+/**
+ * Arma la carta con la IA, la revisa y la guarda si el perfil tiene espacio.
+ * Con `onlyDraft` no la guarda si la oferta ya salió de la cola.
+ */
 async function writeLetter(
     profileId: string,
     applicationId: string,
@@ -253,30 +267,24 @@ async function writeLetter(
         }
     }
 
-    if (!opts.onlyDraft) {
-        await prisma.coverLetter.upsert({
-            where: { applicationId },
-            create: { profileId, applicationId, text },
-            update: { text },
-        });
-        return { ok: true, data: { text } };
-    }
-
-    // La IA tarda varios segundos: el estado se vuelve a leer con el candado del perfil, porque el agente pudo
-    // registrar el envío mientras tanto y esa carta es la que tiene que quedar
+    // Siempre con el candado del perfil. La IA tarda varios segundos: el estado se vuelve a leer porque el agente
+    // pudo registrar el envío mientras tanto y esa carta es la que tiene que quedar. Y el espacio del perfil se
+    // mira en la misma transacción que guarda, así dos cartas simultáneas no pasan las dos con el último lugar.
     const letter = text;
-    const saved = await withProfileLock(profileId, async (tx) => {
+    return withProfileLock(profileId, async (tx): Promise<ActionResult<{ text: string }>> => {
         const current = await tx.jobApplication.findFirst({
             where: { id: applicationId, profileId },
-            select: { status: true, appliedAt: true },
+            select: { status: true, appliedAt: true, coverLetter: { select: { text: true } } },
         });
-        if (!current || !isDraft(current)) return false;
+        if (!current) return notFound;
+        if (opts.onlyDraft && !isDraft(current)) return notEditable;
+        if (!(await hasStorageFor(tx, profileId, letterGrowth(letter, current.coverLetter)))) return storageFull;
+
         await tx.coverLetter.upsert({
             where: { applicationId },
             create: { profileId, applicationId, text: letter },
             update: { text: letter },
         });
-        return true;
+        return { ok: true, data: { text: letter } };
     });
-    return saved ? { ok: true, data: { text } } : notEditable;
 }

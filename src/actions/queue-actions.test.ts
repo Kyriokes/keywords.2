@@ -6,22 +6,30 @@ const mocks = vi.hoisted(() => ({
     revalidatePath: vi.fn(),
     approveReadyByScore: vi.fn(),
     skipApplications: vi.fn(),
+    saveCoverLetter: vi.fn(),
+    isRateLimitedShared: vi.fn(),
 }));
 
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findProfile } } }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.approveReadyByScore }));
-vi.mock("@/lib/applications/coverLetter", () => ({ generateCoverLetterForApplication: vi.fn(), saveCoverLetterForApplication: vi.fn() }));
+vi.mock("@/lib/applications/coverLetter", () => ({
+    generateCoverLetterForApplication: vi.fn(),
+    saveCoverLetterForApplication: mocks.saveCoverLetter,
+}));
+vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: mocks.isRateLimitedShared }));
 vi.mock("@/lib/applications/skip", () => ({ skipApplications: mocks.skipApplications }));
 
-import { approveQueueByScore, skipApplication } from "./queue-actions";
+import { approveQueueByScore, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
 
 beforeEach(() => {
     vi.clearAllMocks();
     mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
     mocks.findProfile.mockResolvedValue({ id: "profile-1" });
     mocks.approveReadyByScore.mockResolvedValue(2);
+    mocks.saveCoverLetter.mockResolvedValue({ ok: true, data: undefined });
+    mocks.isRateLimitedShared.mockResolvedValue(false);
 });
 
 describe("approveQueueByScore", () => {
@@ -65,5 +73,30 @@ describe("skipApplication", () => {
             expect(await skipApplication(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
         }
         expect(mocks.skipApplications).not.toHaveBeenCalled();
+    });
+});
+
+describe("saveApplicationCoverLetter", () => {
+    it("guarda la carta en el perfil de la sesión", async () => {
+        expect(await saveApplicationCoverLetter("app-1", "Hola equipo")).toEqual({ ok: true, data: undefined });
+
+        expect(mocks.saveCoverLetter).toHaveBeenCalledWith("profile-1", "app-1", "Hola equipo");
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+    });
+
+    it("frena los guardados en ráfaga con un límite por perfil compartido entre instancias", async () => {
+        mocks.isRateLimitedShared.mockResolvedValue(true);
+
+        expect(await saveApplicationCoverLetter("app-1", "Hola equipo")).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+
+        expect(mocks.isRateLimitedShared).toHaveBeenCalledWith("save-cover-letter:profile-1", 60, 60_000);
+        expect(mocks.saveCoverLetter).not.toHaveBeenCalled();
+    });
+
+    it("sin sesión no guarda nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(saveApplicationCoverLetter("app-1", "Hola equipo")).rejects.toThrow("Unauthorized");
+        expect(mocks.saveCoverLetter).not.toHaveBeenCalled();
     });
 });
