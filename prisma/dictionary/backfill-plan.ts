@@ -53,8 +53,8 @@ export function planKeywordBackfill(keywords: PlanKeyword[]): PlanStep[] {
 export const ORPHAN_GRACE_MS = 10 * 60 * 1000;
 
 /**
- * Keywords sin verificar que ya no usa ninguna postulación ni CV. Las bloqueadas son una decisión
- * del admin y no se borran; las recién creadas tampoco, porque su postulación puede estar guardándose.
+ * Keywords sin verificar que ya no usa ninguna postulación ni CV. Las bloqueadas y las desaprobadas
+ * son una decisión del admin y no se borran; las recién creadas tampoco, porque su postulación puede estar guardándose.
  */
 export function orphanKeywordWhere(now: Date) {
     return {
@@ -63,5 +63,8 @@ export function orphanKeywordWhere(now: Date) {
         createdAt: { lt: new Date(now.getTime() - ORPHAN_GRACE_MS) },
         jobApplications: { none: {} },
         cvs: { none: {} },
+        // Lo que un admin desaprobó es una decisión suya: no se borra. Con source null no alcanza
+        // con { not: "admin" }, porque en SQL una comparación con NULL nunca es verdadera
+        OR: [{ source: null }, { source: { not: "admin" } }],
     };
 }

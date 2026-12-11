@@ -89,6 +89,8 @@ describe("orphanKeywordWhere", () => {
             createdAt: { lt: new Date(now.getTime() - ORPHAN_GRACE_MS) },
             jobApplications: { none: {} },
             cvs: { none: {} },
+            // Lo que un admin desaprobó es una decisión suya: no se borra
+            OR: [{ source: null }, { source: { not: "admin" } }],
         });
         expect(ORPHAN_GRACE_MS).toBeGreaterThanOrEqual(10 * 60 * 1000);
     });

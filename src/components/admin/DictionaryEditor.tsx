@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import {
+  approveKeyword,
   blockKeyword,
   deleteKeywordAlias,
   getKeywordAliases,
@@ -47,7 +48,7 @@ export function DictionaryEditor() {
         <CardTitle>Entradas del diccionario</CardTitle>
         <CardDescription>
           Buscá una entrada para cambiarle el nombre, la categoría o los alias, para sacarla del diccionario o
-          bloquearla, o para desbloquear un término.
+          bloquearla, o para desbloquear un término o volver a aprobar uno que sacaste.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-4">
@@ -159,6 +160,45 @@ export function EntryRow({ entry, onChanged }: { entry: DictionaryEntry; onChang
     );
   }
 
+  // Desaprobada por un admin: fuera del diccionario, pero se puede volver a aprobar o bloquear desde acá
+  if (entry.unapproved) {
+    return (
+      <li className="flex flex-wrap items-center justify-between gap-3 py-3">
+        <div className="min-w-0">
+          <div className="flex items-center gap-2 font-medium">
+            <span className="truncate">{entry.name}</span>
+            <Badge variant="outline" className="shrink-0 font-normal text-muted-foreground">Desaprobada</Badge>
+          </div>
+          <p className="text-xs text-muted-foreground">{usage}</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() => run(
+              approveKeyword({ id: entry.id, displayName: entry.name, category: entry.category, ...(entry.exact ? { exact: true } : {}) }),
+              `${entry.name} volvió al diccionario`
+            )}
+          >
+            Volver a aprobar
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            className="text-muted-foreground"
+            disabled={busy}
+            onClick={() => run(blockKeyword(entry.id), `${entry.name} dejó de contar en las métricas`)}
+          >
+            Bloquear
+          </Button>
+        </div>
+      </li>
+    );
+  }
+
   return (
     <li className="space-y-2 py-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -213,7 +253,7 @@ export function EntryRow({ entry, onChanged }: { entry: DictionaryEntry; onChang
             variant="ghost"
             className="text-muted-foreground"
             disabled={busy}
-            onClick={() => run(unapproveKeyword(entry.id), `${entry.name} salió del diccionario y vuelve a revisión`)}
+            onClick={() => run(unapproveKeyword(entry.id), `${entry.name} salió del diccionario`)}
           >
             Desaprobar
           </Button>

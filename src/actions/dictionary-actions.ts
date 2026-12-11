@@ -265,7 +265,8 @@ export async function blockKeyword(id: string): Promise<ActionResult> {
 
 /**
  * Deshace una aprobación: la entrada sale del diccionario verificado y vuelve a ser un término
- * pendiente (aparece en la cola si alguna postulación la pide). Conserva nombre, categoría y alias.
+ * pendiente (aparece en la cola si alguna postulación la pide, y siempre en el buscador del editor,
+ * desde donde se vuelve a aprobar o se bloquea). Conserva nombre, categoría y alias.
  */
 export async function unapproveKeyword(id: string): Promise<ActionResult> {
   await requireAdmin()
@@ -332,6 +333,8 @@ export interface DictionaryEntry {
   name: string
   category: KeywordCategory
   blocked: boolean
+  /** Un admin la sacó del diccionario (Desaprobar): se puede volver a aprobar o bloquear. */
+  unapproved: boolean
   /** El alias de su nombre exige la escritura exacta en texto libre. */
   exact: boolean
   /** Postulaciones que la piden, sumando las de todos los usuarios. */
@@ -339,7 +342,11 @@ export interface DictionaryEntry {
   aliases: number
 }
 
-/** Busca entradas del diccionario, aprobadas o bloqueadas, por nombre o por alias. */
+/**
+ * Busca entradas del diccionario por nombre o por alias: las aprobadas, las bloqueadas y las que un
+ * admin desaprobó (si ninguna postulación las pide no están en la cola, y este es el único lugar
+ * desde el que se pueden volver a aprobar).
+ */
 export async function searchDictionaryEntries(query: string): Promise<DictionaryEntry[]> {
   await requireAdmin()
 
@@ -350,7 +357,7 @@ export async function searchDictionaryEntries(query: string): Promise<Dictionary
   const entries = await prisma.keyword.findMany({
     where: {
       AND: [
-        { OR: [{ isApproved: true }, { isBlocked: true }] },
+        { OR: [{ isApproved: true }, { isBlocked: true }, { isApproved: false, isBlocked: false, source: "admin" }] },
         {
           OR: [
             { displayName: { contains: text, mode: 'insensitive' } },
@@ -365,6 +372,7 @@ export async function searchDictionaryEntries(query: string): Promise<Dictionary
       displayName: true,
       canonicalText: true,
       category: true,
+      isApproved: true,
       isBlocked: true,
       aliases: { select: { aliasText: true, exactText: true } },
       _count: { select: { jobApplications: true } }
@@ -381,6 +389,7 @@ export async function searchDictionaryEntries(query: string): Promise<Dictionary
       name,
       category: toKeywordCategory(entry.category),
       blocked: entry.isBlocked,
+      unapproved: !entry.isApproved && !entry.isBlocked,
       exact: entry.aliases.some((alias) => alias.aliasText === nameKey && alias.exactText !== null),
       applications: entry._count.jobApplications,
       aliases: entry.aliases.length

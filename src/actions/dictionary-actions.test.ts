@@ -35,6 +35,7 @@ const db = vi.hoisted(() => {
 
     const client = {
         keyword: {
+            findMany: vi.fn(async (): Promise<unknown[]> => []),
             findUnique: vi.fn(async ({ where }: { where: Where }) => store.keywords.find((row) => matches({ ...row }, where)) ?? null),
             update: vi.fn(async ({ where, data }: { where: Where; data: Partial<KeywordRow> }) => {
                 Object.assign(store.keywords.find((row) => matches({ ...row }, where))!, data);
@@ -98,6 +99,7 @@ import {
     deleteKeywordAlias,
     getKeywordAliases,
     mergeKeyword,
+    searchDictionaryEntries,
     unapproveKeyword,
     unblockKeyword,
     updateKeyword,
@@ -181,6 +183,39 @@ describe("deshacer una aprobación", () => {
         await expect(unapproveKeyword("")).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
         await expect(unapproveKeyword({ id: "k-make" } as unknown as string)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
         expect(keyword("k-make")?.isApproved).toBe(true);
+    });
+});
+
+describe("entradas desaprobadas en el buscador del editor", () => {
+    it("la búsqueda incluye las que un admin desaprobó y las marca para poder volver a aprobarlas", async () => {
+        db.keyword.findMany.mockResolvedValueOnce([
+            {
+                id: "k-make", displayName: "Make", canonicalText: "make", category: "HERRAMIENTA",
+                isApproved: false, isBlocked: false, source: "admin",
+                aliases: [{ aliasText: "make", exactText: null }], _count: { jobApplications: 0 },
+            },
+            {
+                id: "k-react", displayName: "React", canonicalText: "react", category: "FRAMEWORK",
+                isApproved: true, isBlocked: false, source: "seed",
+                aliases: [{ aliasText: "react", exactText: null }], _count: { jobApplications: 3 },
+            },
+        ]);
+
+        const entries = await searchDictionaryEntries("ma");
+
+        const [args] = db.keyword.findMany.mock.calls[0] as unknown as [{ where: { AND: Array<{ OR: unknown[] }> } }];
+        const { where } = args;
+        expect(where.AND[0].OR).toContainEqual({ isApproved: false, isBlocked: false, source: "admin" });
+        expect(entries.map((entry) => [entry.id, entry.unapproved, entry.blocked])).toEqual([
+            ["k-make", true, false],
+            ["k-react", false, false],
+        ]);
+    });
+
+    it("una entrada desaprobada se puede volver a aprobar", async () => {
+        await unapproveKeyword("k-make");
+        await expect(approveKeyword({ id: "k-make", displayName: "Make", category: "HERRAMIENTA" })).resolves.toEqual({ ok: true, data: undefined });
+        expect(keyword("k-make")).toMatchObject({ isApproved: true, source: "admin" });
     });
 });
 
