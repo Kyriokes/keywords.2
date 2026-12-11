@@ -158,6 +158,26 @@ describe("alias exactos cortos: iniciales y siglas con &", () => {
         // Una lista con un ítem por renglón no es un nombre con inicial
         expect(ids("Lenguajes\nC.\nPython\nR.\nSQL")).toEqual({ c: 1, r: 1 });
     });
+
+    it("un & pegado a un nombre que no es una letra suelta no arma una sigla", () => {
+        expect(ids("C&C++")).toEqual({ c: 1, cpp: 1 });
+        expect(ids("Lenguajes: C&C++ y Go")).toEqual({ c: 1, cpp: 1, go: 1 });
+        expect(ids("R&D")).toEqual({});
+        expect(ids("Seguros P&C")).toEqual({});
+        expect(ids("AT&T")).toEqual({});
+    });
+
+    it("C o R al cerrar una oración técnica siguen siendo el lenguaje", () => {
+        expect(ids("Proficiency in Embedded C. Familiarity with RTOS")).toEqual({ c: 1 });
+        expect(ids("Advanced R. Knowledge of SQL")).toEqual({ r: 1 });
+        expect(ids("Sabe ANSI C. Trabaja en equipo")).toEqual({ c: 1 });
+        expect(ids("Programador C. Junior")).toEqual({ c: 1 });
+        expect(ids("Java C. Python")).toEqual({ c: 1 });
+        // Los nombres con inicial siguen sin contar
+        expect(ids("Juan C. Pérez")).toEqual({});
+        expect(ids("JUAN C. PÉREZ - Desarrollador")).toEqual({});
+        expect(ids("Contacto: Ana R. Gómez")).toEqual({});
+    });
 });
 
 describe("textMentions", () => {

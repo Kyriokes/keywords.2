@@ -71,20 +71,34 @@ const STARTS_UPPERCASE = /^\p{Lu}/u;
 const SAME_LINE_SPACE = /^[^\S\r\n]+$/;
 
 /**
- * Marca los tokens unidos por un "&". Pegado ("R&D", "P&C") siempre es una sigla; con espacios
- * solo si del otro lado hay una letra suelta ("R & D"): "C & C++" son dos lenguajes.
+ * Marca los tokens unidos por un "&". Pegado ("R&D", "P&C") es una sigla, salvo que del otro lado
+ * haya una palabra y no una letra suelta ("C&C++" son dos lenguajes); con espacios, solo si del
+ * otro lado hay una letra suelta ("R & D"): "C & C++" también son dos lenguajes.
  */
 function markAmpersand(before: TextToken | undefined, gap: string, after: TextToken | undefined) {
     if (!gap.includes('&')) return;
 
+    // "&" solo entre dos tokens (pegado o con espacios): sigla si del otro lado hay una letra suelta,
+    // o nada ("área R&" al final). Con otra puntuación al lado ("R&, D") se marca como antes.
     const alone = gap.trim() === '&';
-    if (before && (gap.startsWith('&') || (alone && !!after && SINGLE_LETTER.test(after.raw)))) {
-        before.embedded = true;
-    }
-    if (after && (gap.endsWith('&') || (alone && !!before && SINGLE_LETTER.test(before.raw)))) {
-        after.embedded = true;
-    }
+    const glued = gap === '&';
+    const isLetter = (token: TextToken | undefined) => !!token && SINGLE_LETTER.test(token.raw);
+    const marks = (side: boolean, other: TextToken | undefined) =>
+        alone ? isLetter(other) || (glued && !other) : side;
+    if (before && marks(gap.startsWith('&'), after)) before.embedded = true;
+    if (after && marks(gap.endsWith('&'), before)) after.embedded = true;
 }
+
+/**
+ * Palabras que en un texto técnico van antes del lenguaje C o R y no son un nombre de pila:
+ * "Embedded C. Familiarity", "Advanced R. Knowledge", "Programador C. Junior".
+ */
+const LANGUAGE_CONTEXT = new Set([
+    'embedded', 'ansi', 'iso', 'advanced', 'basic', 'modern', 'native', 'standard', 'programming',
+    'language', 'lenguaje', 'programacion', 'programador', 'programadora', 'programmer', 'developer',
+    'desarrollador', 'desarrolladora', 'java', 'python', 'sql', 'objective', 'base', 'avanzado',
+    'basico', 'embebido',
+]);
 
 /**
  * Parte un texto en tokens conservando la escritura original de cada uno.
@@ -132,6 +146,7 @@ export function tokenizeText(text: string): TextToken[] {
         possibleInitial =
             before && afterSpace && SINGLE_UPPERCASE_LETTER.test(raw) && match[0] === `${raw}.` &&
             STARTS_UPPERCASE.test(before.raw) &&
+            !LANGUAGE_CONTEXT.has(before.key) &&
             // La palabra anterior no cierra una oración, salvo que sea otra inicial ("J. C. Pérez")
             (!previousEndedSentence || SINGLE_LETTER.test(before.raw))
                 ? token
