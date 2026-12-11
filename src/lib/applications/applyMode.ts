@@ -30,8 +30,8 @@ const MANUAL_DOMAINS = [
 
 /**
  * ATS cuyo formulario se completa sin crear una cuenta: si el link es de uno de estos, el destino de los
- * datos es la herramienta de selección de la empresa. Cualquier otro dominio es un portal o un sitio
- * que eligió quien publicó el aviso.
+ * datos es una herramienta de selección conocida. No garantiza que la cuenta sea de la empresa del aviso: en
+ * varios cualquiera abre una. Cualquier otro dominio es un portal o un sitio que eligió quien publicó el aviso.
  */
 const KNOWN_ATS_DOMAINS = [
     "greenhouse.io",
