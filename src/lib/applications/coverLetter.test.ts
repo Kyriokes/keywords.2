@@ -409,6 +409,101 @@ describe("generateCoverLetterForApplication", () => {
         expect(postToMcp).not.toHaveBeenCalled();
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
     });
+
+    // Al pedirla no tenía carta; cuando la IA termina, la que está guardada es otra
+    const changedWhileWriting = (current: Record<string, unknown>) => {
+        db.jobApplication.findFirst.mockResolvedValueOnce({
+            jobTitle: "Full Stack Developer", company: "Acme", jobDescription: "React y Node", coverLetter: null, cvVariant: null,
+            status: "APPROVED", appliedAt: null, profile: { userId: "user-1", user: { name: "Sergio" } },
+        });
+        db.jobApplication.findFirst.mockResolvedValueOnce(current);
+    };
+
+    it("sin regenerar, si el usuario guardó su carta mientras la IA escribía, no la pisa y devuelve la suya", async () => {
+        postToMcp.mockResolvedValue({ text: CLAIMS_GO, providerId: "groq" });
+        changedWhileWriting({ status: "APPROVED", appliedAt: null, coverLetter: { text: CLEAN } });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("sin regenerar, si se registró el envío mientras la IA escribía, la carta enviada queda como estaba", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        changedWhileWriting({ status: "APPLIED", appliedAt: new Date("2026-12-10T15:00:00.000Z"), coverLetter: { text: "La carta enviada" } });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toMatchObject({ ok: true, data: { text: "La carta enviada" } });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("sin regenerar, si la oferta salió de la cola mientras la IA escribía, no le agrega una carta que nunca se mandó", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        changedWhileWriting({ status: "SKIPPED", appliedAt: null, coverLetter: null });
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
+        expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["enviada", { status: "APPLIED", appliedAt: new Date("2026-12-01T10:00:00.000Z") }],
+        ["descartada", { status: "SKIPPED", appliedAt: null }],
+    ])("sin regenerar, una postulación %s sin carta no genera una ni gasta un pedido a la IA", async (_label, state) => {
+        offer("React y Node", state);
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toMatchObject({ ok: false, code: "NOT_EDITABLE" });
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+    });
+
+    it("con la cuenta llena no llama a la IA ni registra el pedido", async () => {
+        hasStorageFor.mockResolvedValue(false);
+
+        for (const opts of [{}, { overwrite: true }]) {
+            expect(await generateCoverLetterForApplication("profile-1", "app-1", opts)).toMatchObject({ ok: false, code: "STORAGE_FULL" });
+        }
+        expect(hasStorageFor).toHaveBeenCalledWith(db, "profile-1", 20_000 * 3);
+        expect(postToMcp).not.toHaveBeenCalled();
+        expect(db.usageLog.create).not.toHaveBeenCalled();
+    });
+
+    it("al regenerar, el chequeo previo de espacio descuenta la carta que se reemplaza", async () => {
+        offer("React y Node", { coverLetter: { text: "ñandú" } });
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+
+        await generateCoverLetterForApplication("profile-1", "app-1", { overwrite: true });
+
+        expect(hasStorageFor).toHaveBeenNthCalledWith(1, db, "profile-1", 20_000 * 3 - 7);
+    });
+
+    it("si la cuenta se llenó mientras la IA escribía, el pedido no cuenta para el tope", async () => {
+        postToMcp.mockResolvedValue({ text: CLEAN, providerId: "groq" });
+        hasStorageFor.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+
+        expect(await generateCoverLetterForApplication("profile-1", "app-1")).toMatchObject({ ok: false, code: "STORAGE_FULL" });
+        expect(db.usageLog.delete).toHaveBeenCalledWith({ where: { id: "use-1" } });
+    });
+
+    it("si el modelo copia el marcador del saludo, lo completa con el nombre de la empresa en vez de descartar la carta", async () => {
+        const copied = CLEAN.replace("Hola equipo de Acme,", "Hola equipo de <nombre de la empresa>,");
+        postToMcp.mockResolvedValue({ text: copied, providerId: "groq" });
+
+        const result = await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(result).toEqual({ ok: true, data: { text: CLEAN, warnings: [] } });
+        expect(savedText()).toBe(CLEAN);
+    });
+
+    it("también completa el marcador del saludo en el reintento", async () => {
+        const copied = CLEAN.replace("Hola equipo de Acme,", "Hi <Nombre de la empresa> team,");
+        postToMcp.mockResolvedValueOnce({ text: CLAIMS_GO, providerId: "groq" }).mockResolvedValueOnce({ text: copied, providerId: "gemini" });
+
+        await generateCoverLetterForApplication("profile-1", "app-1");
+
+        expect(savedText()).toBe(CLEAN.replace("Hola equipo de Acme,", "Hi Acme team,"));
+    });
 });
 
 describe("reviewCoverLetterForApplication", () => {

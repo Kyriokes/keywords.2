@@ -174,8 +174,8 @@ const letterGrowth = (text: string, previous: { text: string } | null | undefine
 
 /**
  * Genera con la IA gratuita el borrador de la carta de una postulación y lo guarda.
- * Sin `overwrite` no toca una carta que ya existe (puede ser la que el usuario editó o la que se envió).
- * Con `overwrite` solo regenera el borrador de una oferta que sigue en la cola.
+ * Sin `overwrite` no toca una carta que ya existe (puede ser la que el usuario editó o la que se envió), tampoco
+ * la que aparezca mientras la IA escribe: devuelve esa. Generar o regenerar solo se puede con la oferta en la cola.
  *
  * `warnings` es lo que la revisión encontró en la carta que se devuelve (ver reviewWarnings). La carta se guarda
  * igual, para que el usuario tenga un borrador que corregir, pero quien la pidió sabe que no está lista para enviar.
@@ -203,12 +203,18 @@ export async function generateCoverLetterForApplication(
         },
     });
     if (!application) return notFound;
-    // Antes de los topes y de la IA: una postulación cerrada no gasta un pedido
-    if (opts.overwrite && !isDraft(application)) return notEditable;
     if (application.coverLetter && !opts.overwrite) {
         const { text } = application.coverLetter;
         return { ok: true, data: { text, warnings: await letterWarnings(profileId, application, text) } };
     }
+    // Antes de los topes y de la IA: una postulación cerrada no gasta un pedido, ni con una carta nueva
+    // (quedaría en el historial un texto que nunca se mandó) ni regenerando la que recibió la empresa
+    if (!isDraft(application)) return notEditable;
+    // Y con la cuenta llena tampoco: la carta se generaría para descartarla al guardar. Se cuenta lo más que
+    // puede ocupar una carta (en UTF-8, hasta 3 bytes por carácter) menos la que reemplaza; el chequeo que
+    // vale es el del guardado, con el candado
+    const maxGrowth = Math.max(1, LIMITS.coverLetter * 3 - textBytes(application.coverLetter?.text));
+    if (!(await hasStorageFor(prisma, profileId, maxGrowth))) return storageFull;
 
     // Acá adentro y no en quien llama: cubre tanto la cola como la tool del agente
     if (await isRateLimitedShared(`cover-letter:${profileId}`, LETTER_ATTEMPTS_PER_HOUR, HOUR_MS)) {
@@ -237,8 +243,9 @@ export async function generateCoverLetterForApplication(
 
     const result = await writeLetter(profileId, applicationId, application, { onlyDraft: !!opts.overwrite });
     // Si la IA respondió y la carta no sirvió (AI_INVALID) el pedido cuenta igual: la oferta la puede
-    // armar un tercero para que falle siempre
-    if (!result.ok && NOT_ANSWERED_CODES.includes(result.code)) await releaseUsage();
+    // armar un tercero para que falle siempre. La cuenta que se llenó mientras la IA escribía no: el chequeo
+    // previo ya frena los pedidos de una cuenta llena
+    if (!result.ok && (NOT_ANSWERED_CODES.includes(result.code) || result.code === "STORAGE_FULL")) await releaseUsage();
     return result;
 }
 
@@ -300,7 +307,8 @@ type LetterApplication = ReviewedApplication & { profile: { user: { name: string
 
 /**
  * Arma la carta con la IA, la revisa y la guarda si el perfil tiene espacio, junto con lo que la revisión
- * encontró en la versión que queda. Con `onlyDraft` no la guarda si la oferta ya salió de la cola.
+ * encontró en la versión que queda. Nunca la guarda si la oferta ya salió de la cola. Sin `onlyDraft` (generar,
+ * no regenerar) tampoco reemplaza una carta que apareció mientras la IA escribía: devuelve esa.
  */
 async function writeLetter(
     profileId: string,
@@ -325,10 +333,16 @@ async function writeLetter(
         missingSkills: skills?.missing,
     };
 
+    // El pedido nombra la empresa con un marcador para no copiar el dato del portal entre las reglas; si el
+    // modelo lo copia tal cual se completa acá, antes de que cleanCoverLetter descarte la carta por tenerlo
+    const { company } = application;
+    const clean = (raw: string) =>
+        cleanCoverLetter(company ? raw.replace(/<nombre de la empresa>/gi, () => company) : raw, LIMITS.coverLetter);
+
     let text: string | null = null;
     try {
         const { text: raw } = await postToMcp(buildCoverLetterPrompt(input));
-        text = cleanCoverLetter(raw, LIMITS.coverLetter);
+        text = clean(raw);
     } catch (error) {
         console.error("Cover letter generation failed:", error);
         return { ok: false, code: "AI_SERVICE_UNAVAILABLE", message: "La IA no respondió. Probá de nuevo en un rato." };
@@ -352,7 +366,7 @@ async function writeLetter(
                     foreignContacts: review.contacts.length > 0,
                 })
             );
-            const retry = cleanCoverLetter(raw, LIMITS.coverLetter);
+            const retry = clean(raw);
             const retryReview = retry === null ? null : await reviewLetter(retry, context);
             if (retry !== null && retryReview !== null && isBetter(retryReview, review)) {
                 text = retry;
@@ -365,24 +379,34 @@ async function writeLetter(
     // La revisión de la versión que queda, antes de guardarla: es lo que se le avisa a quien pidió la carta
     const warnings = reviewWarnings(review, language);
 
-    // Siempre con el candado del perfil. La IA tarda varios segundos: el estado se vuelve a leer porque el agente
-    // pudo registrar el envío mientras tanto y esa carta es la que tiene que quedar. Y el espacio del perfil se
-    // mira en la misma transacción que guarda, así dos cartas simultáneas no pasan las dos con el último lugar.
+    // Siempre con el candado del perfil. La IA tarda varios segundos: el estado se vuelve a leer porque mientras
+    // tanto el usuario pudo guardar su carta o el agente registrar el envío, y esa carta es la que tiene que
+    // quedar. Y el espacio del perfil se mira en la misma transacción que guarda, así dos cartas simultáneas no
+    // pasan las dos con el último lugar.
     const letter = text;
-    return withProfileLock(profileId, async (tx): Promise<ActionResult<{ text: string; warnings: string[] }>> => {
-        const current = await tx.jobApplication.findFirst({
-            where: { id: applicationId, profileId },
-            select: { status: true, appliedAt: true, coverLetter: { select: { text: true } } },
-        });
-        if (!current) return notFound;
-        if (opts.onlyDraft && !isDraft(current)) return notEditable;
-        if (!(await hasStorageFor(tx, profileId, letterGrowth(letter, current.coverLetter)))) return storageFull;
+    const saved = await withProfileLock(
+        profileId,
+        async (tx): Promise<ActionResult<{ text: string; warnings: string[] }> | { existing: string }> => {
+            const current = await tx.jobApplication.findFirst({
+                where: { id: applicationId, profileId },
+                select: { status: true, appliedAt: true, coverLetter: { select: { text: true } } },
+            });
+            if (!current) return notFound;
+            // Sin regenerar no se toca una carta que apareció mientras tanto: se devuelve esa
+            if (!opts.onlyDraft && current.coverLetter) return { existing: current.coverLetter.text };
+            if (!isDraft(current)) return notEditable;
+            if (!(await hasStorageFor(tx, profileId, letterGrowth(letter, current.coverLetter)))) return storageFull;
 
-        await tx.coverLetter.upsert({
-            where: { applicationId },
-            create: { profileId, applicationId, text: letter },
-            update: { text: letter },
-        });
-        return { ok: true, data: { text: letter, warnings } };
-    });
+            await tx.coverLetter.upsert({
+                where: { applicationId },
+                create: { profileId, applicationId, text: letter },
+                update: { text: letter },
+            });
+            return { ok: true, data: { text: letter, warnings } };
+        }
+    );
+    if (!("existing" in saved)) return saved;
+    // Las advertencias de la carta que quedó se calculan fuera del candado: hacen consultas que no tienen por
+    // qué frenar las otras escrituras del perfil
+    return { ok: true, data: { text: saved.existing, warnings: await letterWarnings(profileId, application, saved.existing) } };
 }
