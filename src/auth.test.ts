@@ -3,7 +3,7 @@ import type { NextAuthConfig } from "next-auth";
 
 const db = vi.hoisted(() => ({
     account: { findUnique: vi.fn() },
-    user: { findUnique: vi.fn(), create: vi.fn() },
+    user: { findUnique: vi.fn(), create: vi.fn(), deleteMany: vi.fn() },
     profile: { upsert: vi.fn() },
 }));
 const FIVE_MINUTES = 5 * 60 * 1000;
@@ -155,12 +155,53 @@ describe("callback signIn", () => {
         expect(db.user.findUnique).not.toHaveBeenCalled();
     });
 
+    // Dueño del email tal como lo lee el callback
+    const emailOwner = (overrides: Record<string, unknown> = {}) => ({
+        id: "user-1",
+        passwordHash: null,
+        role: "HUNTER",
+        createdAt: new Date(Date.now() - 60 * 60 * 1000),
+        _count: { accounts: 1 },
+        ...overrides,
+    });
+
     it("si el email ya es de otro usuario no se vincula la cuenta: se avisa", async () => {
-        db.user.findUnique.mockResolvedValue({ id: "user-1" });
+        db.user.findUnique.mockResolvedValue(emailOwner());
 
         expect(await signIn({ account: linkedinAccount, profile: linkedinProfile({ email_verified: true }) })).toBe(
             "/login/oauth-error?reason=oauth_email_in_use"
         );
+        expect(db.user.deleteMany).not.toHaveBeenCalled();
+    });
+
+    it("un usuario que quedó sin cuenta vinculada por un alta fallida se borra y el alta sigue", async () => {
+        db.user.findUnique.mockResolvedValue(emailOwner({ _count: { accounts: 0 } }));
+        db.user.deleteMany.mockResolvedValue({ count: 1 });
+
+        expect(await signIn({ profile: googleProfile() })).toBe(true);
+        // La escritura repite las condiciones: si mientras tanto se vinculó una cuenta, no borra nada
+        expect(db.user.deleteMany.mock.calls[0][0].where).toMatchObject({
+            id: "user-1",
+            accounts: { none: {} },
+            passwordHash: null,
+            role: { not: "ADMIN" },
+        });
+    });
+
+    it("si el borrado del huérfano no ocurre (se vinculó una cuenta en el medio) se avisa como antes", async () => {
+        db.user.findUnique.mockResolvedValue(emailOwner({ _count: { accounts: 0 } }));
+        db.user.deleteMany.mockResolvedValue({ count: 0 });
+
+        expect(await signIn({ profile: googleProfile() })).toBe("/login/oauth-error?reason=oauth_email_in_use");
+    });
+
+    it("un usuario sin cuenta no se borra si el email no viene verificado", async () => {
+        db.user.findUnique.mockResolvedValue(emailOwner({ _count: { accounts: 0 } }));
+
+        expect(await signIn({ account: linkedinAccount, profile: linkedinProfile() })).toBe(
+            "/login/oauth-error?reason=oauth_email_unverified"
+        );
+        expect(db.user.deleteMany).not.toHaveBeenCalled();
     });
 
     it("el email se compara en minúsculas y sin espacios", async () => {

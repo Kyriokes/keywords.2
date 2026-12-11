@@ -3,7 +3,14 @@ import type { Adapter, AdapterUser } from "next-auth/adapters"
 import { PrismaAdapter } from "@auth/prisma-adapter"
 import prisma from "@/lib/prisma"
 import authConfig from "./auth.config"
-import { decideSignIn, normalizeEmail, signInDenialPath } from "@/lib/auth/signInPolicy"
+import {
+  ORPHAN_GRACE_MS,
+  decideSignIn,
+  isReplaceableOrphan,
+  normalizeEmail,
+  signInDenialPath,
+  type SignInFacts,
+} from "@/lib/auth/signInPolicy"
 import { refreshTokenRole } from "@/lib/auth/tokenRefresh"
 
 /**
@@ -72,17 +79,52 @@ const config: NextAuthConfig = {
       // Con la cuenta ya vinculada el email no decide nada: se evita la consulta
       const emailOwner =
         !linkedAccount && email
-          ? await prisma.user.findUnique({ where: { email }, select: { id: true } })
+          ? await prisma.user.findUnique({
+              where: { email },
+              select: { id: true, passwordHash: true, role: true, createdAt: true, _count: { select: { accounts: true } } },
+            })
           : null
 
-      const decision = decideSignIn({
+      const facts: SignInFacts = {
         accountType: account?.type,
         emailVerified: profile?.email_verified,
         email,
         accountOwnerId: linkedAccount?.userId ?? null,
         sessionUserId: await currentSessionUserId(),
         emailOwnerId: emailOwner?.id ?? null,
-      })
+      }
+
+      // Un alta anterior creó el usuario pero falló al vincularle la cuenta: sin cuenta nunca tuvo sesión
+      // ni datos. Se borra (con su perfil) para que Auth.js lo cree de nuevo; si no, quedaría afuera para siempre.
+      const now = new Date()
+      if (
+        emailOwner &&
+        isReplaceableOrphan(
+          facts,
+          {
+            id: emailOwner.id,
+            accounts: emailOwner._count.accounts,
+            hasPassword: emailOwner.passwordHash !== null,
+            role: emailOwner.role,
+            createdAt: emailOwner.createdAt,
+          },
+          now
+        )
+      ) {
+        // Las mismas condiciones en la escritura: si entre la lectura y acá se vinculó una cuenta, no se borra
+        const { count } = await prisma.user.deleteMany({
+          where: {
+            id: emailOwner.id,
+            accounts: { none: {} },
+            passwordHash: null,
+            role: { not: "ADMIN" },
+            createdAt: { lte: new Date(now.getTime() - ORPHAN_GRACE_MS) },
+          },
+        })
+        if (count === 1) facts.emailOwnerId = null
+      }
+
+      const decision = decideSignIn(facts)
       if (!decision.allowed) return signInDenialPath(decision.reason)
 
       // Una cuenta que quedó sin perfil por una falla vieja lo recupera acá. Si no se puede,

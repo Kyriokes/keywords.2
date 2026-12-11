@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { decideSignIn, isVerifiedEmailClaim, normalizeEmail, type SignInFacts } from "./signInPolicy";
+import {
+    ORPHAN_GRACE_MS,
+    decideSignIn,
+    isReplaceableOrphan,
+    isVerifiedEmailClaim,
+    normalizeEmail,
+    type EmailOwnerFacts,
+    type SignInFacts,
+} from "./signInPolicy";
 
 /** Cuenta nueva de un proveedor OIDC con email verificado y sin nada previo en la base. */
 const facts = (overrides: Partial<SignInFacts> = {}): SignInFacts => ({
@@ -103,5 +111,53 @@ describe("normalizeEmail", () => {
         expect(normalizeEmail("   ")).toBeNull();
         expect(normalizeEmail(undefined)).toBeNull();
         expect(normalizeEmail(42)).toBeNull();
+    });
+});
+
+describe("isReplaceableOrphan", () => {
+    const now = new Date("2026-06-01T12:00:00.000Z");
+    // Usuario que quedó con ese email y sin cuenta vinculada porque falló linkAccount
+    const owner = (overrides: Partial<EmailOwnerFacts> = {}): EmailOwnerFacts => ({
+        id: "u-huerfano",
+        accounts: 0,
+        hasPassword: false,
+        role: "HUNTER",
+        createdAt: new Date(now.getTime() - 10 * 60 * 1000),
+        ...overrides,
+    });
+    const orphanFacts = (overrides: Partial<SignInFacts> = {}) => facts({ emailOwnerId: "u-huerfano", ...overrides });
+
+    it("un usuario sin cuenta vinculada se reemplaza si el proveedor confirma el email", () => {
+        expect(isReplaceableOrphan(orphanFacts(), owner(), now)).toBe(true);
+        expect(isReplaceableOrphan(orphanFacts({ emailVerified: "true" }), owner(), now)).toBe(true);
+    });
+
+    it("nunca con un email que el proveedor no confirma", () => {
+        for (const emailVerified of [false, undefined, null, "false", "yes"]) {
+            expect(isReplaceableOrphan(orphanFacts({ emailVerified }), owner(), now), String(emailVerified)).toBe(false);
+        }
+    });
+
+    it("no toca a un usuario que tiene alguna cuenta vinculada, contraseña o rol de admin", () => {
+        expect(isReplaceableOrphan(orphanFacts(), owner({ accounts: 1 }), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts(), owner({ hasPassword: true }), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts(), owner({ role: "ADMIN" }), now)).toBe(false);
+    });
+
+    it("no toca a un usuario recién creado: puede ser un alta que todavía está vinculando su cuenta", () => {
+        expect(isReplaceableOrphan(orphanFacts(), owner({ createdAt: new Date(now.getTime() - 5_000) }), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts(), owner({ createdAt: new Date(now.getTime() - ORPHAN_GRACE_MS) }), now)).toBe(true);
+    });
+
+    it("solo en un alta: no con la cuenta ya vinculada, con una sesión abierta, con otro tipo de cuenta o con otro dueño", () => {
+        expect(isReplaceableOrphan(orphanFacts({ accountOwnerId: "u-otro" }), owner(), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts({ sessionUserId: "u-otro" }), owner(), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts({ accountType: "email" }), owner(), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts({ emailOwnerId: "u-otro" }), owner(), now)).toBe(false);
+        expect(isReplaceableOrphan(orphanFacts({ email: null }), owner(), now)).toBe(false);
+    });
+
+    it("una vez reemplazado, decideSignIn deja crear el usuario de nuevo", () => {
+        expect(decideSignIn(orphanFacts({ emailOwnerId: null }))).toEqual({ allowed: true });
     });
 });

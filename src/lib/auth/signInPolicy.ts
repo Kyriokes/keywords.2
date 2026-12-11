@@ -59,5 +59,36 @@ export function decideSignIn(facts: SignInFacts): SignInDecision {
     return { allowed: true };
 }
 
+/** Lo que se sabe del usuario que ya tiene el email de un alta nueva. */
+export type EmailOwnerFacts = {
+    id: string;
+    /** Cuentas de proveedores vinculadas. */
+    accounts: number;
+    hasPassword: boolean;
+    role: string;
+    createdAt: Date;
+};
+
+/**
+ * Margen antes de considerar huérfano a un usuario sin cuenta: Auth.js crea el usuario y vincula la
+ * cuenta en dos escrituras seguidas, y un alta en curso no se tiene que borrar.
+ */
+export const ORPHAN_GRACE_MS = 60 * 1000;
+
+/**
+ * true si el dueño del email es un usuario huérfano que se puede borrar para que el alta siga: Auth.js
+ * lo creó pero falló al vincularle la cuenta, así que nunca tuvo sesión ni datos. Solo con un email que
+ * el proveedor confirma (no se vincula ni se reemplaza nada por un email sin verificar), sin ninguna
+ * cuenta vinculada, sin contraseña, sin rol de admin y fuera del margen de un alta en curso.
+ */
+export function isReplaceableOrphan(facts: SignInFacts, owner: EmailOwnerFacts, now: Date): boolean {
+    if (facts.accountType !== "oidc" && facts.accountType !== "oauth") return false;
+    if (facts.sessionUserId || facts.accountOwnerId) return false;
+    if (!facts.email || !isVerifiedEmailClaim(facts.emailVerified)) return false;
+    if (!facts.emailOwnerId || facts.emailOwnerId !== owner.id) return false;
+    if (owner.accounts > 0 || owner.hasPassword || owner.role === "ADMIN") return false;
+    return now.getTime() - owner.createdAt.getTime() >= ORPHAN_GRACE_MS;
+}
+
 /** Página a la que se manda al usuario cuando el ingreso se rechaza. */
 export const signInDenialPath = (reason: SignInDenial) => `/login/oauth-error?reason=${reason}`;
