@@ -10,7 +10,7 @@ describe("linkKey", () => {
         for (const variant of [
             "https://boards.greenhouse.io/acme/jobs/123/",
             "http://boards.greenhouse.io/acme/jobs/123",
-            "HTTPS://Boards.Greenhouse.io/Acme/Jobs/123",
+            "HTTPS://Boards.Greenhouse.io/acme/jobs/123",
             "boards.greenhouse.io/acme/jobs/123",
             "  https://boards.greenhouse.io/acme/jobs/123  ",
             "https://boards.greenhouse.io/acme/jobs/123?",
@@ -33,6 +33,24 @@ describe("linkKey", () => {
         // gh_jid es el id de la oferta en las páginas de empleo que embeben Greenhouse; gh_src solo el origen
         different("https://acme.com/careers?gh_jid=1", "https://acme.com/careers?gh_jid=2");
         different("https://acme.com/jobs/1?a=1&b=2", "https://acme.com/jobs/1?a=1");
+    });
+
+    it("saca el seguimiento de LinkedIn, Indeed y Ashby, y el paso del formulario de Lever y Ashby", () => {
+        same("https://www.linkedin.com/jobs/view/999/?trackingId=abc&refId=xyz", "https://www.linkedin.com/jobs/view/999/");
+        same("https://ar.indeed.com/viewjob?jk=1&from=serp", "https://ar.indeed.com/viewjob?jk=1");
+        same("https://jobs.ashbyhq.com/acme/uuid?src=LinkedIn", "https://jobs.ashbyhq.com/acme/uuid");
+        same("https://jobs.lever.co/acme/uuid/apply", "https://jobs.lever.co/acme/uuid");
+        same("https://jobs.ashbyhq.com/acme/uuid/application", "https://jobs.ashbyhq.com/acme/uuid");
+        // En otros sitios /apply puede ser la página general de postulación, no un paso de la oferta
+        different("https://acme.com/careers/apply", "https://acme.com/careers");
+        // ref y source en general pueden ser parte de la oferta
+        different("https://acme.com/jobs?ref=1", "https://acme.com/jobs?ref=2");
+    });
+
+    it("solo el dominio no distingue mayúsculas: en la ruta y en los parámetros pueden ser otra oferta", () => {
+        different("https://bit.ly/3AbCdEf", "https://bit.ly/3abcdef");
+        different("https://site.com/job?id=AaBb", "https://site.com/job?id=aabb");
+        same("https://ACME.com/jobs/Senior-Dev", "https://acme.com/jobs/Senior-Dev");
     });
 
     it("ofertas distintas no comparten clave", () => {
