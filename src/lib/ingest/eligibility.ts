@@ -130,6 +130,12 @@ const AI_TASKS_BODY = /\b(paid per task|pay(ment)? per task|per[- ]task (basis|p
 const AI_TRAINING_BODY = /\b(train(ing)? (ai|llm|language) models?|rlhf|data (annotation|labeling|labelling))\b/;
 const AI_ML_ROLE =
     /\b(ai|ia|ml|llm|nlp|genai|mlops|machine learning|deep learning|computer vision|data scien(ce|tist)|inteligencia artificial|aprendizaje automatico)\b/;
+/**
+ * Lo mismo en el título, sin "AI" o "IA" sueltas: los avisos tipo Remotasks las ponen en cualquier título ("Python
+ * Developer - AI", "Coding Expert for AI"). Sí cuentan cuando nombran el puesto ("AI Engineer").
+ */
+const AI_ML_TITLE =
+    /\b(ml|llm|nlp|genai|mlops|machine learning|deep learning|computer vision|data scien(ce|tist)|inteligencia artificial|aprendizaje automatico|(ai|ia) (engineer|researcher|scientist))\b/;
 /** Convocatorias sin una vacante concreta: se guarda el CV "para más adelante". */
 const NOT_A_JOB =
     /\b(talent pool|talent community|always recruiting|evergreen (role|posting|requisition|position)|general application|open application|spontaneous application|banco de talentos?|base de talentos?|pool de talentos?|comunidad de talento|candidatura espontanea|postulacion espontanea)\b/;
@@ -423,7 +429,7 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     const intro = normalize(offer.description.slice(0, Math.min(DESCRIPTION_HEAD, Math.ceil(offer.description.length / 2))));
     if (NOT_A_JOB.test(title) || NOT_A_JOB.test(intro)) blockers.push("No es una vacante concreta");
     if (UNPAID_TITLE.test(title) || UNPAID_BODY.test(body)) blockers.push("Sin sueldo");
-    const aiRole = AI_ML_ROLE.test(title) || AI_ML_ROLE.test(normalize(offer.roleName ?? ""));
+    const aiRole = AI_ML_TITLE.test(title) || AI_ML_ROLE.test(normalize(offer.roleName ?? ""));
     if (AI_TASKS.test(title) || AI_TASKS_BODY.test(body) || (!aiRole && AI_TRAINING_BODY.test(body))) blockers.push("Tareas para entrenar IA");
 
     if (rules.minSalaryUsdMonthly != null && salaryMax !== null && salaryMax < rules.minSalaryUsdMonthly) {

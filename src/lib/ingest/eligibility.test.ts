@@ -321,6 +321,12 @@ describe("ofertas que no son empleos de desarrollo", () => {
         expect(
             checkEligibility(offer({ title: "AI/ML Engineer", description: "Train AI models from home. You will be paid per task completed." }), rules).blockers
         ).toEqual(["Tareas para entrenar IA"]);
+        // La palabra "AI" sola en el título no hace de IA al puesto (el rol del clasificador sí)
+        const remotasks = "Remotasks style: train AI models, earn money, flexible hours.";
+        expect(
+            checkEligibility(offer({ title: "Python Developer - AI", roleName: "Backend Developer", description: remotasks }), rules).blockers
+        ).toEqual(["Tareas para entrenar IA"]);
+        expect(checkEligibility(offer({ title: "Coding Expert for AI", description: remotasks }), rules).blockers).toEqual(["Tareas para entrenar IA"]);
         // Y en un puesto que no es de IA, entrenar modelos sigue siendo la señal
         expect(checkEligibility(offer({ description: training }), rules).blockers).toEqual(["Tareas para entrenar IA"]);
     });
