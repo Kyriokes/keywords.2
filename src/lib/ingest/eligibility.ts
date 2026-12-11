@@ -179,7 +179,11 @@ const AMBIGUOUS_LANGUAGE_WORDS = new Set(["polish"]);
 const SENTENCE_BREAK = /[.!?:;•·*–—-]$/;
 /** Lo que sigue al idioma cuando de verdad se habla de un idioma: "Polish speaker", "Polish (C1)", "Polish and English". */
 const LANGUAGE_CONSTRUCTION =
-    /^[\s-]*(?:speak(?:er|ers|ing)\b|language\b|(?:and|or|&|\/|,)\s*english\b|[(:,–-]?\s*(?:[abc][12]|native|fluent|advanced)\b|(?:is\s+)?(?:required|mandatory|essential)\b)/;
+    /^[\s-]*(?:speak(?:er|ers|ing)\b|language\b|(?:and|or|&|\/|,)\s*english\b|[(:,–-]?\s*(?:[abc][12]|native|fluent|advanced)\b|(?:is\s+)?(?:required|mandatory|essential)\b|is\s+a\s+must\b)/;
+/** El inglés (o castellano) nombrado cerca: una exigencia del otro lado de esa palabra se refiere a él. */
+const ENGLISH_WORD = /\b(english|ingles)\b/g;
+/** "German and English are required": el idioma va junto al inglés y la exigencia es de los dos. */
+const JOINED_WITH_ENGLISH = /^\s*(?:and|or|&|\/|,|y|o)\s*(?:english|ingles)\b/;
 
 /** Viajes obligatorios o periódicos: no bloquean, pero el usuario tiene que saberlo. */
 const TRAVEL =
@@ -199,7 +203,7 @@ const YEARS_PATTERNS = [
     /\bexperiencia\b[^.\n]{0,30}?(?<![\d.])(\d{1,2})\s?\+?\s?años?/gi,
 ];
 
-/** Una frase más corta que esto ("go", "a") no sirve de filtro: descartaría casi todas las ofertas. */
+/** Una frase nueva más corta que esto ("go", "a") no se deja guardar: descartaría demasiadas ofertas. */
 export const MIN_AVOID_PHRASE_LENGTH = 3;
 
 /**
@@ -262,6 +266,8 @@ export function inferSeniority(title: string, description: string): Seniority | 
  * comienzo de una oración o de una viñeta los dos la llevan, y ahí tiene que seguir una construcción de idioma.
  */
 function namesLanguage(cased: string, index: number, word: string): boolean {
+    // Todo en mayúsculas es el idioma resaltado ("Must speak POLISH"); en minúsculas es el verbo
+    if (/^[A-Z]+$/.test(word) && word.length > 2) return true;
     if (!/^[A-Z][a-z]+$/.test(word)) return false;
     const lead = cased.slice(Math.max(0, index - LANGUAGE_WINDOW), index);
     const previous = lead.trimEnd();
@@ -279,9 +285,15 @@ export function requiredLanguage(text: string): string | null {
     for (const [pattern, label] of REQUIRED_LANGUAGES) {
         for (const match of cased.matchAll(new RegExp(pattern.source, "gi"))) {
             if (AMBIGUOUS_LANGUAGE_WORDS.has(match[0].toLowerCase()) && !namesLanguage(cased, match.index, match[0])) continue;
-            const window = cased
-                .slice(Math.max(0, match.index - LANGUAGE_WINDOW), match.index + match[0].length + LANGUAGE_WINDOW)
-                .toLowerCase();
+            const end = match.index + match[0].length;
+            let before = cased.slice(Math.max(0, match.index - LANGUAGE_WINDOW), match.index).toLowerCase();
+            let after = cased.slice(end, end + LANGUAGE_WINDOW).toLowerCase();
+            // Lo que está del otro lado de "English" se refiere al inglés: "German client; English level required"
+            const lastEnglish = Array.from(before.matchAll(ENGLISH_WORD)).at(-1);
+            if (lastEnglish) before = before.slice(lastEnglish.index + lastEnglish[0].length);
+            const nextEnglish = JOINED_WITH_ENGLISH.test(after) ? null : after.search(ENGLISH_WORD);
+            if (nextEnglish !== null && nextEnglish >= 0) after = after.slice(0, nextEnglish);
+            const window = `${before}${match[0].toLowerCase()}${after}`;
             if (LANGUAGE_DEMAND.test(window) && !LANGUAGE_OPTIONAL.test(window)) return label;
         }
     }

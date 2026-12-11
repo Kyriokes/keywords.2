@@ -342,6 +342,14 @@ describe("idioma", () => {
         expect(checkEligibility(offer({ description: "We serve customers in Germany and France. React, Node." }), rules).blockers).toEqual([]);
     });
 
+    it("una exigencia que se refiere al inglés no hace exigido al idioma de al lado", () => {
+        expect(requiredLanguage("We work with a German client; English professional level required.")).toBeNull();
+        expect(requiredLanguage("Our French partners; English is required.")).toBeNull();
+        expect(requiredLanguage("German and English are required.")).toBe("alemán");
+        expect(requiredLanguage("Fluent English and German required.")).toBe("alemán");
+        expect(requiredLanguage("German: C1. English: B2.")).toBe("alemán");
+    });
+
     it("requiredLanguage devuelve el idioma en castellano", () => {
         expect(requiredLanguage("Must be a native French speaker.")).toBe("francés");
         expect(requiredLanguage("Nice to have: Italian.")).toBeNull();
@@ -366,6 +374,9 @@ describe("idioma", () => {
         expect(requiredLanguage("Polish and English are required.")).toBe("polaco");
         expect(requiredLanguage("Polaco avanzado excluyente.")).toBe("polaco");
         expect(requiredLanguage("Knowledge of Polish is a plus.")).toBeNull();
+        // Resaltado en mayúsculas, o al comienzo de una viñeta con "is a must"
+        expect(requiredLanguage("Must speak POLISH fluently.")).toBe("polaco");
+        expect(requiredLanguage("Requirements:\n- Polish is a must")).toBe("polaco");
         expect(checkEligibility(offer({ description: "Fluent Polish is required for this role. React, Node." }), rules).blockers).toEqual(["Pide polaco"]);
     });
 });
