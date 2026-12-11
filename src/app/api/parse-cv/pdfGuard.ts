@@ -34,9 +34,11 @@ const UNMEASURED_FILTER = new RegExp(
 const INDIRECT_FILTER = new RegExp(String.raw`/Filter${GAP}(?:\[${ARRAY_BODY}?)?\d+\s+\d+\s+R(?![A-Za-z0-9])`);
 const ASCII85_FILTER = /\/(?:ASCII85Decode|A85)(?![A-Za-z0-9])/;
 const ASCIIHEX_FILTER = /\/(?:ASCIIHexDecode|AHx)(?![A-Za-z0-9])/;
-// Palabra clave que abre los datos de un stream, como la lee pdf2json: una palabra entera (no el final de
-// "endstream" ni el principio de "streaming"), o sea seguida de un espacio o un delimitador de PDF
-const STREAM_KEYWORD = /(?<!end)stream(?=[\x00\t\n\f\r %()/<>[\]{}])/g;
+// Palabra clave que abre los datos de un stream, como la lee pdf2json: solo justo después del cierre de un
+// diccionario (">>", con espacios o comentarios en el medio) y como palabra entera, seguida de un espacio o un
+// delimitador de PDF. Así no se toma por stream "endstream", "streaming" ni una palabra que termina en
+// "stream" ("Mainstream)") dentro de un texto sin comprimir
+const STREAM_KEYWORD = />>(?:[\x00\t\n\f\r ]|%[^\r\n]*(?:\r\n|\r|\n))*stream(?=[\x00\t\n\f\r %()/<>[\]{}])/g;
 
 /**
  * Dónde empiezan los datos de un stream: pdf2json descarta lo que quede del renglón de la palabra "stream",

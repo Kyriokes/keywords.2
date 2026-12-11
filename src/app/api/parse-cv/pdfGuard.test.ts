@@ -136,6 +136,24 @@ describe("inspectPdf", () => {
         expect(inspectPdf(pdfWith({ dict: "", data: content }))).toEqual({ ok: true, streams: 0, totalBytes: 0 });
     });
 
+    it("no toma por stream una palabra que termina en 'stream' dentro de un texto sin comprimir", () => {
+        // pdf2json solo abre datos con un "stream" que sigue al cierre de un diccionario; sin esto, el renglón
+        // siguiente ("(S", "x^" parecen encabezados zlib) se rechazaba por dañado
+        for (const line of ["(Kafka, Mainstream) Tj\n(Senior Developer) Tj", "(Livestream) Tj\nx^ Tj", "(Downstream/ETL) Tj\n(Senior) Tj", "(Upstream ) Tj\nhC Tj"]) {
+            const content = Buffer.from(`BT /F1 12 Tf 72 700 Td 14 TL\n${line} ET\n`);
+            expect(inspectPdf(pdfWith({ dict: "", data: content })), line).toEqual({ ok: true, streams: 0, totalBytes: 0 });
+        }
+    });
+
+    it("mide el stream aunque haya espacios o un comentario entre el diccionario y 'stream'", () => {
+        for (const keyword of ["\n\nstream\n", " %comentario\r\nstream\n", "\r\n\tstream\r\n"]) {
+            expect(inspectPdf(pdfWith({ dict: "/Filter /FlateDecode", data: flate(BOMB), keyword })), JSON.stringify(keyword)).toEqual({
+                ok: false,
+                reason: "too-large",
+            });
+        }
+    });
+
     it("se mantiene acotado con miles de 'stream' en un renglón que nunca termina", () => {
         const repeated = Buffer.from("stream ".repeat(600_000));
         const start = performance.now();
@@ -145,8 +163,9 @@ describe("inspectPdf", () => {
     });
 
     it("se mantiene acotado con miles de streams superpuestos", () => {
-        // Muchos "stream" seguidos dentro de un mismo bloque: cada uno se leería hasta el final del archivo
-        const repeated = Buffer.from(`stream\n${"x".repeat(10)}`.repeat(200_000));
+        // Muchos "stream" seguidos dentro de un mismo bloque, cada uno después de un diccionario: cada uno se
+        // leería hasta el final del archivo
+        const repeated = Buffer.from(`>>stream\n${"x".repeat(10)}`.repeat(200_000));
         const start = performance.now();
         const result = inspectPdf(Buffer.concat([Buffer.from("%PDF-1.7\n<< /Filter /A85 >>\n"), repeated]));
         expect(result).toEqual({ ok: false, reason: "too-large" });
