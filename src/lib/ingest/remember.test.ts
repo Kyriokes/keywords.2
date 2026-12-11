@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
     jobApplication: { findMany: vi.fn() },
-    ingestedOffer: { updateMany: vi.fn() },
+    ingestedOffer: { updateMany: vi.fn(), findMany: vi.fn() },
 }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
@@ -23,6 +23,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     db.jobApplication.findMany.mockResolvedValue([]);
     db.ingestedOffer.updateMany.mockResolvedValue({ count: 1 });
+    db.ingestedOffer.findMany.mockResolvedValue([]);
 });
 
 describe("rememberDeletedApplications", () => {
@@ -55,12 +56,34 @@ describe("rememberDeletedApplications", () => {
         expect(db.ingestedOffer.updateMany.mock.calls).toEqual([[marked(["greenhouse:acme:9"], ["https://boards.greenhouse.io/acme/jobs/9"])]]);
     });
 
+    it("reconoce por la clave del link una oferta cargada con otra escritura del link", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([
+            { id: "offer-1", url: "https://himalayas.app/companies/acme/jobs/x" },
+            { id: "offer-2", url: "https://himalayas.app/companies/acme/jobs/y" },
+        ]);
+
+        await rememberDeletedApplications("profile-1", [
+            { externalId: null, link: "http://www.himalayas.app/companies/acme/jobs/x/?utm_source=li" },
+        ]);
+
+        // Lee solo las que todavía no se recuerdan y marca por id las que tienen la misma clave
+        expect(db.ingestedOffer.findMany).toHaveBeenCalledWith({
+            where: { profileId: "profile-1", decision: { notIn: ["QUEUED", "IN_ACCOUNT"] } },
+            select: { id: true, url: true },
+        });
+        expect(db.ingestedOffer.updateMany).toHaveBeenLastCalledWith({
+            where: { profileId: "profile-1", id: { in: ["offer-1"] } },
+            data: { decision: "IN_ACCOUNT", reason: null },
+        });
+    });
+
     it("sin ningún id ni link no consulta nada", async () => {
         await rememberDeletedApplications("profile-1", [{ externalId: null, link: null }]);
         await rememberDeletedApplications("profile-1", []);
         await rememberDeletedApplications("profile-1");
 
         expect(db.ingestedOffer.updateMany).not.toHaveBeenCalled();
+        expect(db.ingestedOffer.findMany).not.toHaveBeenCalled();
     });
 
     it("con muchas postulaciones consulta de a tandas", async () => {
