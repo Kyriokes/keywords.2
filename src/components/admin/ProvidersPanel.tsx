@@ -128,7 +128,7 @@ export function ProvidersPanel() {
           <div className="space-y-1.5">
             <CardTitle>Estado de Proveedores</CardTitle>
             <CardDescription>
-              En rotación: el router lo puede elegir. Un error real o un ping fallido lo pausa 5 minutos; un límite de pedidos (429), solo lo que pida el proveedor. Un ping exitoso lo reactiva.
+              En rotación: el router lo puede elegir. Un error real o un ping fallido (también por límite de pedidos) lo pausa 5 minutos; un límite de pedidos (429) durante el uso, solo lo que pida el proveedor. Un ping exitoso lo reactiva.
             </CardDescription>
           </div>
           <Button variant="ghost" size="sm" onClick={refresh} disabled={loadingStats}>
