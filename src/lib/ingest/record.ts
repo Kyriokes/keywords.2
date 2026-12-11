@@ -3,7 +3,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import type { SearchRunResult } from "./run";
-import { REMEMBERED_DECISIONS, type IngestedOfferInput, type RunTrigger } from "./stats";
+import { isRememberedOffer, type IngestedOfferInput, type RunTrigger } from "./stats";
 
 /** Las ofertas que no se vuelven a ver en este tiempo se borran: alcanza para comparar 90 días. */
 export const OFFER_RETENTION_DAYS = 90;
@@ -31,10 +31,10 @@ export async function upsertIngestedOffers(
 
     const existing = await prisma.ingestedOffer.findMany({
         where: { profileId, externalId: { in: offers.map((offer) => offer.externalId) } },
-        select: { externalId: true, decision: true },
+        select: { externalId: true, decision: true, reason: true },
     });
     const known = new Set(existing.map((offer) => offer.externalId));
-    const storedDecision = new Map(existing.map((offer) => [offer.externalId, offer.decision]));
+    const remembered = new Set(existing.filter(isRememberedOffer).map((offer) => offer.externalId));
 
     const fresh = offers.filter((offer) => !known.has(offer.externalId));
     let created = 0;
@@ -49,14 +49,19 @@ export async function upsertIngestedOffers(
     const seenAgain = { lastSeenAt: now, timesSeen: { increment: 1 } };
     const repeated = offers.filter((offer) => known.has(offer.externalId));
 
-    // Las que ya estaban en la cuenta no se vuelven a evaluar: conservan la decisión que tuvieron
-    const inAccount = repeated.filter((offer) => offer.decision === "IN_ACCOUNT").map((offer) => offer.externalId);
+    // Las que ya estaban en la cuenta no se vuelven a evaluar: conservan la decisión que tuvieron. Una repetida de otra
+    // (IN_ACCOUNT con motivo) no es memoria: si no había memoria se guarda con su motivo, como el resto; si la había
+    // (la postulación se borró), la memoria no se pisa.
+    const keepsDecision = (offer: IngestedOfferInput) =>
+        offer.decision === "IN_ACCOUNT" && (offer.reason === null || remembered.has(offer.externalId));
+    const inAccount = repeated.filter(keepsDecision).map((offer) => offer.externalId);
     if (inAccount.length) {
         await prisma.ingestedOffer.updateMany({ where: { profileId, externalId: { in: inAccount } }, data: seenAgain });
     }
-    // La excepción: una que la búsqueda había descartado o dejado para después y ahora está en la cuenta (cargada a
-    // mano o por el agente). Si quedara con la decisión vieja, al borrarse la postulación nada diría que ya pasó por acá.
-    const nowInAccount = inAccount.filter((id) => !(REMEMBERED_DECISIONS as readonly string[]).includes(storedDecision.get(id) ?? ""));
+    // La excepción: una que la búsqueda había descartado, dejado para después o tomado como repetida y ahora está en
+    // la cuenta (cargada a mano o por el agente). Si quedara con la decisión vieja, al borrarse la postulación nada
+    // diría que ya pasó por acá.
+    const nowInAccount = inAccount.filter((id) => !remembered.has(id));
     if (nowInAccount.length) {
         await prisma.ingestedOffer.updateMany({
             where: { profileId, externalId: { in: nowInAccount } },
@@ -67,7 +72,7 @@ export async function upsertIngestedOffers(
     // El resto puede cambiar si cambiaron los filtros o los puestos: una consulta por cada resultado distinto
     const groups = new Map<string, { decision: string; reason: string | null; score: number | null; ids: string[] }>();
     for (const offer of repeated) {
-        if (offer.decision === "IN_ACCOUNT") continue;
+        if (keepsDecision(offer)) continue;
         const key = JSON.stringify([offer.decision, offer.reason, offer.score]);
         const group = groups.get(key) ?? { decision: offer.decision, reason: offer.reason, score: offer.score, ids: [] };
         group.ids.push(offer.externalId);

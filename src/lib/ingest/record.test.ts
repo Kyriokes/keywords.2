@@ -77,6 +77,31 @@ describe("upsertIngestedOffers", () => {
         ]);
     });
 
+    it("una repetida no queda como memoria de la cuenta y una memoria no se pisa con una repetida", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([
+            { externalId: "remotive:1", decision: "REJECTED", reason: "Solo para USA" },
+            { externalId: "remotive:2", decision: "IN_ACCOUNT", reason: null },
+            { externalId: "remotive:3", decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Greenhouse" },
+        ]);
+        const repeated = { decision: "IN_ACCOUNT" as const, reason: "Repetida: ya está desde Greenhouse", score: null };
+
+        await upsertIngestedOffers("profile-1", [
+            offer("remotive:1", repeated),
+            offer("remotive:2", repeated),
+            // La repetida ahora está en la cuenta: pasa a ser memoria
+            offer("remotive:3", { decision: "IN_ACCOUNT", reason: null, score: null }),
+        ], NOW);
+
+        expect(db.ingestedOffer.updateMany.mock.calls).toEqual([
+            [{ where: { profileId: "profile-1", externalId: { in: ["remotive:2", "remotive:3"] } }, data: { lastSeenAt: NOW, timesSeen: { increment: 1 } } }],
+            [{ where: { profileId: "profile-1", externalId: { in: ["remotive:3"] } }, data: { decision: "IN_ACCOUNT", reason: null } }],
+            [{
+                where: { profileId: "profile-1", externalId: { in: ["remotive:1"] } },
+                data: { lastSeenAt: NOW, timesSeen: { increment: 1 }, decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Greenhouse", score: null },
+            }],
+        ]);
+    });
+
     it("sin ofertas no toca la base", async () => {
         expect(await upsertIngestedOffers("profile-1", [], NOW)).toEqual({ created: 0, updated: 0 });
         expect(db.ingestedOffer.findMany).not.toHaveBeenCalled();

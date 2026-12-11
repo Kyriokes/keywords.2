@@ -227,6 +227,8 @@ describe("runJobSearch", () => {
             where: {
                 profileId: "profile-1",
                 decision: { in: ["QUEUED", "IN_ACCOUNT"] },
+                // Una repetida no se recuerda: pasada la ventana de repetidas se vuelve a evaluar
+                AND: [{ OR: [{ reason: null }, { NOT: { reason: { startsWith: "Repetida" } } }] }],
                 OR: [
                     { externalId: { in: ["remotive:1", "remotive:2", "remotive:3", "remotive:4"] } },
                     { url: { in: ["https://remotive.com/1", "https://remotive.com/2", "https://remotive.com/3", "https://remotive.com/4"] } },

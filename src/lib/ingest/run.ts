@@ -42,6 +42,7 @@ import { saveFailedSearchRun, saveSearchRun } from "./record";
 import { requirementsSection } from "./stack";
 import {
     REMEMBERED_DECISIONS,
+    DUPLICATE_REASON_PREFIX,
     emptySourceStats,
     sourceLabel,
     sourceOf,
@@ -345,6 +346,9 @@ export async function runJobSearch(
             where: {
                 profileId,
                 decision: { in: [...REMEMBERED_DECISIONS] },
+                // Una repetida no se recuerda: pasada la ventana de repetidas se vuelve a evaluar. El reason null va
+                // aparte porque el NOT de Prisma deja afuera los null.
+                AND: [{ OR: [{ reason: null }, { NOT: { reason: { startsWith: DUPLICATE_REASON_PREFIX } } }] }],
                 OR: [{ externalId: { in: jobs.map(ingestKey) } }, { url: { in: jobs.map((job) => job.url) } }],
             },
             select: { externalId: true, url: true },
@@ -472,7 +476,7 @@ export async function runJobSearch(
                 roleName,
                 seniority: titleSeniority,
                 decision: "IN_ACCOUNT",
-                reason: `Repetida: ya está desde ${sourceLabel(duplicate.source)}`,
+                reason: `${DUPLICATE_REASON_PREFIX}: ya está desde ${sourceLabel(duplicate.source)}`,
                 score: null,
             });
             const canEnrich = (OPEN_STATUSES as readonly string[]).includes(duplicate.status) && !duplicate.applyUrl && isAtsSource(job.source) && job.applyUrl;
