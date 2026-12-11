@@ -1,13 +1,16 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+    HOST_CONCURRENCY,
     MAX_JSON_BYTES,
     MAX_TEXT_BYTES,
+    fetchAggregator,
     fetchAtsBoard,
     fetchGetOnBoard,
     getText,
     htmlToText,
     mapLimit,
     monthlyUsd,
+    monthlyUsdRange,
     parseAshby,
     parseAtsBoard,
     parseGetOnBoard,
@@ -64,6 +67,52 @@ describe("links de postulación", () => {
             "acme"
         );
         expect(jobs.map((job) => job.applyUrl)).toEqual([null, "https://jobs.lever.co/acme/b/apply"]);
+    });
+});
+
+describe("campos que escribe quien publica", () => {
+    const remotive = (fields: Record<string, unknown>) =>
+        parseRemotive({ jobs: [{ id: 1, url: "https://remotive.com/1", title: "React Dev", company_name: "Acme", description: "<p>React</p>", ...fields }] });
+
+    it("recorta el título, la empresa y la ubicación a lo que guarda una postulación", () => {
+        const [job] = remotive({ title: "T".repeat(5_000), company_name: "C".repeat(5_000), candidate_required_location: "L".repeat(5_000) });
+
+        expect(job.title).toBe("T".repeat(200));
+        expect(job.company).toBe("C".repeat(200));
+        expect(job.location).toBe("L".repeat(200));
+    });
+
+    it("una oferta con un link más largo que el que se puede guardar no entra", () => {
+        expect(remotive({ url: `https://remotive.com/${"a".repeat(2_100)}` })).toEqual([]);
+    });
+
+    it("un formulario con un link demasiado largo no se guarda y la oferta queda con su publicación", () => {
+        const [job] = parseRemoteOk([
+            { id: "9", position: "Backend", company: "Beta", url: "https://remoteok.com/9", apply_url: `https://remoteok.com/${"a".repeat(2_100)}`, description: "<b>Go</b>" },
+        ]);
+
+        expect(job).toMatchObject({ url: "https://remoteok.com/9", applyUrl: null });
+    });
+});
+
+describe("Computrabajo pasa por los mismos recortes que las demás fuentes", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("recorta el título y la empresa de una tarjeta", async () => {
+        const card =
+            `<article class="box_offer" data-id="ABC123"><a class="js-o-link fc_base" href="/ofertas-de-trabajo/oferta-ABC123">${"T".repeat(900)}</a>` +
+            `<a class="fc_base t_ellipsis">${"C".repeat(900)}</a><p class="fs13 fc_aux mt15">Hoy</p></article>`;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) => new Response(url.includes("/trabajo-de-") ? card : `<div div-link="oferta"><p>Programador React</p></div>`))
+        );
+
+        const jobs = await fetchAggregator("computrabajo", ["Full Stack Developer"]);
+
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0]).toMatchObject({ externalId: "ABC123", url: "https://ar.computrabajo.com/ofertas-de-trabajo/oferta-ABC123", description: "Programador React" });
+        expect(jobs[0].title).toHaveLength(200);
+        expect(jobs[0].company).toHaveLength(200);
     });
 });
 
@@ -284,6 +333,45 @@ describe("sueldo publicado", () => {
         expect(monthlyUsd(5000, null, "USD", "por proyecto")).toBeUndefined();
     });
 
+    it("lee el período como palabra entera y convierte los quincenales", () => {
+        expect(monthlyUsd(3000, 4000, "USD", "biweekly")).toBe(6500);
+        expect(monthlyUsd(3000, null, "USD", "bi-week-salary")).toBe(6500);
+        expect(monthlyUsd(3000, null, "USD", "semi-monthly")).toBe(6000);
+        expect(monthlyUsd(3000, null, "USD", "semi-month-salary")).toBe(6000);
+        expect(monthlyUsd(6000, null, "USD", "bi-month-salary")).toBe(3000);
+        expect(monthlyUsd(9000, null, "USD", "quarterly")).toBe(3000);
+        // "holidays" no es un sueldo por día
+        expect(monthlyUsd(100000, null, "USD", "per-year-salary (holidays incl.)")).toBe(8333);
+        expect(monthlyUsd(4000, null, "USD", "per-month-salary")).toBe(4000);
+        expect(monthlyUsd(25, null, "USD", "per-hour-wage")).toBe(4000);
+        expect(monthlyUsd(200, null, "USD", "per-day-wage")).toBe(4200);
+        expect(monthlyUsd(1000, null, "USD", "Weekly")).toBe(4333);
+    });
+
+    it("un período que no conoce o que se presta a dos lecturas no se convierte", () => {
+        // "bimonthly" es dos veces por mes o cada dos meses, según quién lo escriba
+        expect(monthlyUsd(3000, null, "USD", "bimonthly")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "bi-monthly")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "every two weeks")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "twice a month")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "one-time")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", "holidays")).toBeUndefined();
+        expect(monthlyUsd(3000, null, "USD", null)).toBeUndefined();
+    });
+
+    it("si solo se publica el máximo, no se lo toma como mínimo", () => {
+        expect(monthlyUsdRange(0, 90000, "USD", "year")).toEqual({ salaryUsdMonthly: undefined, salaryMaxUsdMonthly: 7500 });
+        expect(monthlyUsdRange(60000, 90000, "USD", "year")).toEqual({ salaryUsdMonthly: 5000, salaryMaxUsdMonthly: 7500 });
+        expect(monthlyUsdRange(60000, null, "USD", "year")).toEqual({ salaryUsdMonthly: 5000, salaryMaxUsdMonthly: 5000 });
+        // Remote OK manda salary_min 0 cuando el aviso solo dice "hasta"
+        const [remoteOk] = parseRemoteOk([
+            { legal: "x" },
+            { id: 1, position: "Dev", url: "https://remoteok.com/1", description: "<p>React</p>", salary_min: 0, salary_max: 90000 },
+        ]);
+        expect(remoteOk.salaryUsdMonthly).toBeUndefined();
+        expect(remoteOk.salaryMaxUsdMonthly).toBe(7500);
+    });
+
     it("cada portal informa el sueldo con sus propios campos", () => {
         const html = "<p>React</p>";
         expect(
@@ -439,9 +527,149 @@ describe("tamaño de las respuestas", () => {
         const board = { jobs: [{ id: 7, title: "Full Stack Developer", absolute_url: "https://boards.greenhouse.io/acme/jobs/7", content: "<p>React y Node</p>" }] };
         vi.stubGlobal("fetch", vi.fn(async () => Response.json(board)));
 
-        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toEqual([
-            expect.objectContaining({ externalId: "acme:7", description: "React y Node" }),
-        ]);
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({
+            jobs: [expect.objectContaining({ externalId: "acme:7", description: "React y Node" })],
+        });
+    });
+});
+
+describe("redirecciones de los portales", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location } });
+    const BOARD_URL = "https://boards-api.greenhouse.io/v1/boards/acme/jobs?content=true";
+    const board = { jobs: [{ id: 7, title: "Full Stack Developer", absolute_url: "https://boards.greenhouse.io/acme/jobs/7", content: "<p>React</p>" }] };
+    /** Responde cada pedido con la respuesta que sigue en la lista y anota a qué dirección fue. */
+    const stubFetch = (...responses: Response[]) => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(
+            async () => responses.shift() ?? new Response("sin respuesta", { status: 500 })
+        );
+        vi.stubGlobal("fetch", fetchMock);
+        return fetchMock;
+    };
+
+    it("no deja que fetch siga las redirecciones por su cuenta", async () => {
+        const fetchMock = stubFetch(Response.json(board));
+
+        await fetchAtsBoard("greenhouse", "acme");
+
+        expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+    });
+
+    it("sigue una redirección que queda en el mismo sitio y por https", async () => {
+        const fetchMock = stubFetch(redirect("/v2/boards/acme/jobs?content=true", 301), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ jobs: [expect.objectContaining({ externalId: "acme:7" })] });
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([BOARD_URL, "https://boards-api.greenhouse.io/v2/boards/acme/jobs?content=true"]);
+    });
+
+    it("acepta que el sitio pase a la dirección con www (o la deje)", async () => {
+        stubFetch(redirect("https://www.remoteok.example/api"), new Response("<p>ok</p>"));
+
+        await expect(getText("https://remoteok.example/api")).resolves.toBe("<p>ok</p>");
+    });
+
+    it("no sigue una redirección a otro sitio", async () => {
+        const fetchMock = stubFetch(redirect("https://169.254.169.254/latest/meta-data"), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("no sigue una redirección que parece del mismo sitio pero lleva a otro host", async () => {
+        const fetchMock = stubFetch(redirect("https://boards-api.greenhouse.io@otro.example/v1"), Response.json(board));
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("no sigue una redirección que deja https", async () => {
+        const fetchMock = stubFetch(redirect("http://ar.computrabajo.com/trabajo-de-programador"), new Response("<p>ok</p>"));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("una redirección sin destino es un error del pedido", async () => {
+        stubFetch(new Response(null, { status: 302 }));
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/Redirección/);
+    });
+
+    it("corta una cadena de redirecciones en vez de seguirla sin fin", async () => {
+        const fetchMock = vi.fn(async () => redirect("/otra-vez"));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(getText("https://ar.computrabajo.com/trabajo-de-programador")).rejects.toThrow(/redirecciones/);
+        // El pedido original y tres saltos
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+    });
+});
+
+describe("cortar una búsqueda", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Como fetch: con la señal ya cortada no sale ningún pedido, y uno en vuelo se cae cuando se corta. */
+    const abortable = (respond: (url: string) => Response | Promise<Response>) => {
+        const sent: string[] = [];
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string, init?: RequestInit) => {
+                const signal = init?.signal;
+                if (signal?.aborted) throw signal.reason;
+                sent.push(url);
+                return Promise.race([
+                    Promise.resolve(respond(url)),
+                    new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason), { once: true })),
+                ]);
+            })
+        );
+        return sent;
+    };
+
+    it("un pedido en vuelo se cae cuando se corta la búsqueda que lo hizo", async () => {
+        const controller = new AbortController();
+        abortable(() => new Promise<Response>(() => undefined));
+
+        const pending = fetchAtsBoard("greenhouse", "acme", controller.signal);
+        controller.abort(new Error("cortada"));
+
+        await expect(pending).rejects.toThrow("cortada");
+    });
+
+    it("después del corte no salen más pedidos de detalle", async () => {
+        const controller = new AbortController();
+        const sent = abortable(async (url) => {
+            if (url.includes("/postings?")) return Response.json({ content: Array.from({ length: 40 }, (_, index) => ({ id: String(index) })) });
+            if (url.endsWith("/postings/2")) controller.abort(new Error("cortada"));
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            return Response.json({});
+        });
+
+        await fetchAtsBoard("smartrecruiters", "endava", controller.signal).catch(() => undefined);
+
+        // La lista y los pocos detalles que ya habían salido juntos; los otros treinta y pico no se piden
+        expect(sent.length).toBeLessThanOrEqual(6);
+    });
+
+    it("las páginas de Computrabajo también dejan de pedirse", async () => {
+        const controller = new AbortController();
+        controller.abort(new Error("cortada"));
+        const sent = abortable(() => new Response("<p>ok</p>"));
+
+        await expect(fetchAggregator("computrabajo", ["Full Stack Developer"], controller.signal)).rejects.toThrow("cortada");
+        expect(sent).toEqual([]);
+    });
+
+    it("sin corte, el pedido sale con su propio tope de tiempo", async () => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => Response.json({ jobs: [] }));
+        vi.stubGlobal("fetch", fetchMock);
+
+        await fetchAtsBoard("greenhouse", "acme");
+
+        expect(fetchMock.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+        expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
     });
 });
 
@@ -460,6 +688,50 @@ describe("pedidos a la vez", () => {
 
         expect(results).toEqual([50, 10, 40, 20, 30, 0]);
         expect(peak).toBe(2);
+    });
+
+    it("al mismo sitio no salen más que unos pocos pedidos a la vez, los pida quien los pida", async () => {
+        const running = new Map<string, number>();
+        const peak = new Map<string, number>();
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async (url: string) => {
+                const host = new URL(url).hostname;
+                running.set(host, (running.get(host) ?? 0) + 1);
+                peak.set(host, Math.max(peak.get(host) ?? 0, running.get(host)!));
+                await new Promise((resolve) => setTimeout(resolve, 2));
+                running.set(host, running.get(host)! - 1);
+                return new Response("<p>ok</p>");
+            })
+        );
+
+        // Varias búsquedas corriendo juntas (los perfiles del cron, una prueba de filtros) le piden al mismo portal
+        const pages = await Promise.all([
+            ...Array.from({ length: HOST_CONCURRENCY * 3 }, (_, index) => getText(`https://ar.computrabajo.com/pagina-${index}`)),
+            ...Array.from({ length: 5 }, (_, index) => getText(`https://otro-portal.example/pagina-${index}`)),
+        ]);
+
+        expect(pages).toHaveLength(HOST_CONCURRENCY * 3 + 5);
+        expect(new Set(pages)).toEqual(new Set(["<p>ok</p>"]));
+        expect(peak.get("ar.computrabajo.com")).toBe(HOST_CONCURRENCY);
+        // Cada sitio tiene su propio tope: uno lento no frena a los demás
+        expect(peak.get("otro-portal.example")).toBe(5);
+    });
+
+    it("un pedido que falla le deja el lugar al que sigue", async () => {
+        const fetchMock = vi.fn(async (url: string) => {
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            if (url.includes("/falla-")) throw new Error("caído");
+            return new Response("<p>ok</p>");
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const failures = await Promise.allSettled(
+            Array.from({ length: HOST_CONCURRENCY * 2 }, (_, index) => getText(`https://ar.computrabajo.com/falla-${index}`))
+        );
+
+        expect(failures.every((outcome) => outcome.status === "rejected")).toBe(true);
+        await expect(getText("https://ar.computrabajo.com/pagina")).resolves.toBe("<p>ok</p>");
     });
 
     it("SmartRecruiters pide los detalles de a pocos, no los 40 juntos", async () => {
@@ -484,10 +756,108 @@ describe("pedidos a la vez", () => {
             })
         );
 
-        const jobs = await fetchAtsBoard("smartrecruiters", "endava");
+        const { jobs } = await fetchAtsBoard("smartrecruiters", "endava");
 
         expect(jobs.map((job) => job.externalId)).toEqual(Array.from({ length: 40 }, (_, index) => `endava:${index}`).filter((id) => id !== "endava:3"));
         expect(peak).toBeGreaterThan(1);
         expect(peak).toBeLessThanOrEqual(5);
+    });
+});
+
+describe("lo que publica hoy un board", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const respond = (body: unknown) => vi.stubGlobal("fetch", vi.fn(async () => Response.json(body)));
+    const greenhouseJob = (id: number, content: string | null) => ({
+        id, title: "Full Stack Developer", absolute_url: `https://boards.greenhouse.io/acme/jobs/${id}`, content,
+    });
+
+    it("una respuesta sin la forma esperada es un error del board, no una lista vacía", async () => {
+        for (const body of [{}, { error: "rate limited" }, { jobs: "no" }, null]) {
+            respond(body);
+            await expect(fetchAtsBoard("greenhouse", "acme")).rejects.toThrow("Respuesta inesperada de Greenhouse");
+            await expect(fetchAtsBoard("ashby", "acme")).rejects.toThrow("Respuesta inesperada de Ashby");
+            await expect(fetchAtsBoard("workable", "acme")).rejects.toThrow("Respuesta inesperada de Workable");
+            await expect(fetchAtsBoard("lever", "acme")).rejects.toThrow("Respuesta inesperada de Lever");
+            await expect(fetchAtsBoard("smartrecruiters", "acme")).rejects.toThrow("Respuesta inesperada de SmartRecruiters");
+        }
+    });
+
+    it("una lista vacía con la forma esperada es un board sin ofertas", async () => {
+        respond({ jobs: [], meta: { total: 0 } });
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toEqual({ jobs: [], openIds: [] });
+
+        respond([]);
+        await expect(fetchAtsBoard("lever", "acme")).resolves.toEqual({ jobs: [], openIds: [] });
+    });
+
+    it("informa todo lo que el ATS publica, también lo que no se pudo leer", async () => {
+        // La 8 no trae descripción: no sirve como oferta, pero sigue publicada
+        respond({ jobs: [greenhouseJob(7, "<p>React y Node</p>"), greenhouseJob(8, null)], meta: { total: 2 } });
+
+        const listing = await fetchAtsBoard("greenhouse", "acme");
+
+        expect(listing.jobs.map((job) => job.externalId)).toEqual(["acme:7"]);
+        expect(listing.openIds).toEqual(["acme:7", "acme:8"]);
+    });
+
+    it("cada ATS identifica sus publicaciones con su propio campo", async () => {
+        respond([{ id: "ab", text: "PM" }]);
+        expect((await fetchAtsBoard("lever", "beta")).openIds).toEqual(["beta:ab"]);
+
+        respond({ jobs: [{ id: "x1", title: "Eng" }] });
+        expect((await fetchAtsBoard("ashby", "c")).openIds).toEqual(["c:x1"]);
+
+        respond({ name: "Acme", jobs: [{ shortcode: "A1B2", title: "Eng" }] });
+        expect((await fetchAtsBoard("workable", "acme")).openIds).toEqual(["acme:A1B2"]);
+    });
+
+    it("si el ATS avisa que hay más publicaciones que las que mandó, la lista no vale como completa", async () => {
+        respond({ jobs: [greenhouseJob(7, "<p>React</p>")], meta: { total: 2 } });
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ jobs: [{ externalId: "acme:7" }], openIds: null });
+    });
+
+    it("una publicación sin id deja la lista como incompleta", async () => {
+        respond({ jobs: [greenhouseJob(7, "<p>React</p>"), { title: "Sin id" }] });
+
+        await expect(fetchAtsBoard("greenhouse", "acme")).resolves.toMatchObject({ openIds: null });
+    });
+
+    describe("SmartRecruiters", () => {
+        const posting = (id: string) => ({
+            id,
+            name: "Full Stack Developer",
+            postingUrl: `https://jobs.smartrecruiters.com/Endava/${id}`,
+            jobAd: { sections: { jobDescription: { text: "<p>React</p>" } } },
+        });
+        const stub = (list: unknown, failing: string[] = []) =>
+            vi.stubGlobal(
+                "fetch",
+                vi.fn(async (url: string) => {
+                    if (url.includes("/postings?")) return Response.json(list);
+                    const id = url.split("/").pop()!;
+                    return failing.includes(id) ? new Response("no", { status: 429 }) : Response.json(posting(id));
+                })
+            );
+        const content = (count: number) => Array.from({ length: count }, (_, index) => ({ id: String(index) }));
+
+        it("lo publicado es lo que dice la lista, aunque falle un detalle o haya más de 40", async () => {
+            stub({ content: content(60), totalFound: 60 }, ["3", "5"]);
+
+            const listing = await fetchAtsBoard("smartrecruiters", "endava");
+
+            expect(listing.jobs).toHaveLength(38);
+            expect(listing.openIds).toEqual(Array.from({ length: 60 }, (_, index) => `endava:${index}`));
+        });
+
+        it("si hay más publicaciones que las que entran en un pedido, la lista no vale como completa", async () => {
+            stub({ content: content(100), totalFound: 250 });
+            expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
+
+            // Sin el total, una página llena tampoco alcanza para saberlo
+            stub({ content: content(100) });
+            expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
+        });
     });
 });

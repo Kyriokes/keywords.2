@@ -1,4 +1,6 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 
 export class CerebrasProvider implements AiProvider {
@@ -12,11 +14,13 @@ export class CerebrasProvider implements AiProvider {
         this.client = new OpenAI({
             baseURL: 'https://api.cerebras.ai/v1',
             apiKey: apiKey,
+            maxRetries: 0,
+            timeout: PROVIDER_TIMEOUT_MS,
         });
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const completion = await this.client.chat.completions.create({
                 messages: [
@@ -24,11 +28,12 @@ export class CerebrasProvider implements AiProvider {
                 ],
                 model: this.model,
                 temperature: 0,
-                max_tokens: 1024,
+                max_tokens: MAX_OUTPUT_TOKENS,
                 stream: false
-            });
+            }, { signal: opts.signal });
 
-            return completion.choices[0]?.message?.content || "";
+            const choice = completion.choices[0];
+            return { text: choice?.message?.content || "", truncated: choice?.finish_reason === "length" };
         } catch (error) {
             console.error("Cerebras Provider Error:", error);
             throw error;
@@ -52,9 +57,9 @@ export class CerebrasProvider implements AiProvider {
                 if (e.message.includes("404")) {
                     return { ok: false, error: `Modelo no encontrado o URL incorrecta. Modelo actual: ${this.model}` };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

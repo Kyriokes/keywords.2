@@ -1,7 +1,7 @@
 'use client'
 
-import { useState } from 'react'
-import { Check, CheckCheck, ExternalLink, Loader2, PhoneCall, RotateCcw, Send, Sparkles, X } from 'lucide-react'
+import { useRef, useState } from 'react'
+import { Check, CheckCheck, ExternalLink, Loader2, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -14,12 +14,17 @@ import { updateApplicationStatus } from '@/actions/application-actions'
 import {
     approveQueueByScore,
     generateApplicationCoverLetter,
+    getQueue,
+    reviewApplicationCoverLetter,
     saveApplicationCoverLetter,
     skipApplication,
     type QueueData,
     type QueueItem,
 } from '@/actions/queue-actions'
+import { bulkApprovalDescription, selectBulkApproval } from '@/lib/applications/bulkSelection'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
+import { approvalNote } from '@/lib/applications/status'
+import { canTransition } from '@/lib/applications/transitions'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
 import type { ApplicationStatusValue } from '@/lib/validation'
 
@@ -38,7 +43,8 @@ interface StatusAction {
     variant?: 'default' | 'outline' | 'ghost'
 }
 
-const ACTIONS: Record<string, StatusAction[]> = {
+// Botones de cada estado. Qué cambios se permiten lo dice la tabla de transiciones, que es la que aplica el servidor
+const BUTTONS: Record<string, StatusAction[]> = {
     READY: [
         { status: 'APPROVED', label: 'Aprobar', icon: Check },
         { status: 'SKIPPED', label: 'Descartar', icon: X, variant: 'ghost' },
@@ -59,6 +65,11 @@ const ACTIONS: Record<string, StatusAction[]> = {
     ],
     INTERVIEW: [{ status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' }],
 }
+
+/** Lo que se ofrece: los botones cuyo cambio el servidor acepta desde ese estado. */
+const ACTIONS: Record<string, StatusAction[]> = Object.fromEntries(
+    Object.entries(BUTTONS).map(([from, buttons]) => [from, buttons.filter((button) => canTransition('USER', from, button.status))])
+)
 
 type QueueCardVariant = 'pending' | 'submitted'
 type OnStatus = (item: QueueItem, status: ApplicationStatusValue) => void
@@ -123,6 +134,20 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     const [saved, setSaved] = useState(item.coverLetter ?? '')
     const [text, setText] = useState(saved)
     const [busy, setBusy] = useState<'save' | 'generate' | null>(null)
+    // Lo que la revisión automática encontró en la carta guardada (otro idioma, tecnologías que el CV no respalda,
+    // links ajenos). No viaja con la cola: se pide al abrir la carta y se actualiza al generarla o guardarla.
+    const [warnings, setWarnings] = useState<string[]>([])
+    const reviewed = useRef(false)
+
+    const review = async () => {
+        reviewed.current = true
+        try {
+            const result = await reviewApplicationCoverLetter(item.id)
+            if (result.ok) setWarnings(result.data.warnings)
+        } catch {
+            // Sin la revisión la carta se puede seguir leyendo y editando
+        }
+    }
 
     const generate = async () => {
         if (saved) {
@@ -140,6 +165,8 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
             if (!result.ok) return void toast.error(result.message)
             setSaved(result.data.text)
             setText(result.data.text)
+            setWarnings(result.data.warnings)
+            reviewed.current = true
         } catch {
             toast.error('No se pudo generar la carta')
         } finally {
@@ -154,6 +181,8 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
             if (!result.ok) return void toast.error(result.message)
             setSaved(text.trim())
             toast.success('Carta guardada')
+            // La carta cambió: lo que se avisaba puede haberse corregido, o aparecer algo nuevo
+            void review()
         } catch {
             toast.error('No se pudo guardar la carta')
         } finally {
@@ -162,11 +191,29 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     }
 
     return (
-        <details className="text-sm">
+        <details
+            className="text-sm"
+            onToggle={(event) => {
+                if (event.currentTarget.open && saved && !reviewed.current) void review()
+            }}
+        >
             <summary className="cursor-pointer font-medium">
                 Carta de presentación {saved ? '' : '(sin generar)'}
             </summary>
             <div className="mt-3 space-y-2">
+                {warnings.length > 0 && (
+                    <div role="alert" className="flex gap-2 rounded bg-yellow-500/10 p-2 text-yellow-600">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" />
+                        <div>
+                            <p className="font-medium">Revisá la carta antes de enviarla:</p>
+                            <ul className="list-disc pl-4">
+                                {warnings.map((warning) => (
+                                    <li key={warning} className="break-words">{warning}</li>
+                                ))}
+                            </ul>
+                        </div>
+                    </div>
+                )}
                 {saved || text ? (
                     <Textarea value={text} onChange={(event) => setText(event.target.value)} className="min-h-48" />
                 ) : (
@@ -198,6 +245,8 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
     const isPending = variant === 'pending'
     const hasRecord = item.answers.length > 0 || !!item.cvVariantName || (!isPending && !!item.coverLetter)
     const actions = STATUSES_WITH_ACTIONS[variant].includes(item.status) ? ACTIONS[item.status] : undefined
+    // Una aprobada que no aprobó el usuario lo dice: así se distingue de las que él revisó
+    const approval = approvalNote(item.status, item.approvedBy)
 
     const act = (action: StatusAction) => {
         // Descartar pregunta el motivo antes; el resto cambia el estado directo
@@ -219,6 +268,7 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
                     {!isPending && RESULT_BADGES[item.status] && <Badge>{RESULT_BADGES[item.status]}</Badge>}
                     {item.score !== null && <Badge variant="secondary">Match {item.score}%</Badge>}
                     {item.applyMode && <Badge variant="outline">{APPLY_MODE_LABELS[item.applyMode] ?? item.applyMode}</Badge>}
+                    {approval && <Badge variant="outline">{approval}</Badge>}
                 </div>
             </div>
 
@@ -288,25 +338,29 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
 
 const DEFAULT_BULK_SCORE = 50
 
-/** Aprueba de una vez las ofertas por aprobar con match igual o mayor al elegido. */
-function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (minScore: number) => void }) {
+/** Aprueba de una vez las ofertas por aprobar, de las que se ven, con match igual o mayor al elegido. */
+function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (ids: string[], approved: number) => Promise<void> }) {
     const [minScore, setMinScore] = useState(DEFAULT_BULK_SCORE)
     const [busy, setBusy] = useState(false)
-    const count = ready.filter((item) => item.score !== null && item.score >= minScore).length
+    // Lo que se cuenta acá es lo que se manda a aprobar: el servidor no aprueba nada que no esté en esta lista
+    const selection = selectBulkApproval(ready, minScore)
+    const count = selection.ids.length
 
     const approve = async () => {
         const confirmed = await confirmAction({
             title: `¿Aprobar ${count} ofertas?`,
-            description: `Son las que tienen match de ${minScore}% o más. Claude va a postular a todas las aprobadas.`,
+            description: bulkApprovalDescription(minScore, selection),
             confirmLabel: `Aprobar ${count}`,
         })
         if (!confirmed) return
         setBusy(true)
         try {
-            const result = await approveQueueByScore(minScore)
+            const result = await approveQueueByScore(minScore, selection.ids)
             if (!result.ok) return void toast.error(result.message)
-            onApproved(minScore)
-            toast.success(`Aprobaste ${result.data.approved}.`)
+            const { approved } = result.data
+            await onApproved(selection.ids, approved)
+            if (approved === count) toast.success(`Aprobaste ${approved}.`)
+            else toast.message(`Aprobaste ${approved} de ${count}.`, { description: 'Las demás cambiaron de estado mientras tanto.' })
         } catch {
             toast.error('No se pudieron aprobar')
         } finally {
@@ -381,13 +435,21 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
 
     const changeStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
         try {
-            await updateApplicationStatus(item.id, status)
-            // Lo que sale de los estados de la cola desaparece de esta vista
+            const result = await updateApplicationStatus(item.id, status)
+            if (!result.ok) return void toast.error(result.message)
+            // Lo que sale de los estados de la cola desaparece de esta vista. Lo que el usuario aprueba acá queda
+            // aprobado por él, y lo que devuelve a la cola ya no tiene quién lo aprobó (igual que en el servidor)
+            const approvedBy = status === 'APPROVED' ? 'USER' : null
             setPending((current) =>
                 ['READY', 'APPROVED', 'NEEDS_USER'].includes(status)
-                    ? current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry))
+                    ? current.map((entry) => (entry.id === item.id ? { ...entry, status, approvedBy } : entry))
                     : current.filter((entry) => entry.id !== item.id)
             )
+            // "Ya la envié yo": el servidor le puso fecha de envío, así que pasa a la lista de enviadas
+            if (status === 'APPLIED') {
+                const sent = { ...item, status, appliedAt: item.appliedAt ?? new Date().toISOString() }
+                setSubmitted((current) => [sent, ...current.filter((entry) => entry.id !== item.id)])
+            }
         } catch {
             toast.error('No se pudo cambiar el estado')
         }
@@ -396,20 +458,31 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
     // Una enviada sigue en su lista: solo cambia la respuesta de la empresa
     const changeSubmittedStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
         try {
-            await updateApplicationStatus(item.id, status)
+            const result = await updateApplicationStatus(item.id, status)
+            if (!result.ok) return void toast.error(result.message)
             setSubmitted((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry)))
         } catch {
             toast.error('No se pudo cambiar el estado')
         }
     }
 
-    // Mismo criterio que el servidor: las por aprobar con match igual o mayor pasan a aprobadas
-    const markApproved = (minScore: number) =>
-        setPending((current) =>
-            current.map((entry) =>
-                entry.status === 'READY' && entry.score !== null && entry.score >= minScore ? { ...entry, status: 'APPROVED' } : entry
+    // Si el servidor aprobó todas las pedidas, se marcan acá. Si aprobó menos, alguna cambió de estado mientras
+    // tanto y no se sabe cuál: se vuelve a leer la cola para mostrar cómo quedó de verdad
+    const markApproved = async (ids: string[], approved: number) => {
+        if (approved === ids.length) {
+            const approvedIds = new Set(ids)
+            return setPending((current) =>
+                current.map((entry) => (approvedIds.has(entry.id) ? { ...entry, status: 'APPROVED', approvedBy: 'USER' } : entry))
             )
-        )
+        }
+        try {
+            const fresh = await getQueue()
+            setPending(fresh.pending)
+            setSubmitted(fresh.submitted)
+        } catch {
+            toast.message('Recargá la página para ver la cola al día.')
+        }
+    }
 
     const byStatus = (status: string) => pending.filter((item) => item.status === status)
     const ready = byStatus('READY')
@@ -422,7 +495,7 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
                 <TabsTrigger value="ready">Por aprobar ({ready.length})</TabsTrigger>
                 <TabsTrigger value="approved">Aprobadas ({approved.length})</TabsTrigger>
                 <TabsTrigger value="needs-user">Requieren acción ({needsUser.length})</TabsTrigger>
-                <TabsTrigger value="submitted">Enviadas por Claude ({submitted.length})</TabsTrigger>
+                <TabsTrigger value="submitted">Enviadas ({submitted.length})</TabsTrigger>
             </TabsList>
             <TabsContent value="ready">
                 <BulkApprove ready={ready} onApproved={markApproved} />
@@ -444,7 +517,7 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
                     items={submitted}
                     variant="submitted"
                     onStatus={changeSubmittedStatus}
-                    empty="Claude todavía no envió ninguna postulación."
+                    empty="Todavía no hay postulaciones enviadas."
                 />
             </TabsContent>
         </Tabs>

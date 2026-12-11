@@ -51,8 +51,12 @@ describe("authenticateAgent", () => {
         expect(await authenticateAgent(request())).toBeNull();
     });
 
-    it("rechaza un token sin uso en 90 días", async () => {
+    it("un token que hace mucho no se usa vale hasta su vencimiento, y anota el uso", async () => {
         db.agentToken.findUnique.mockResolvedValue(record({ lastUsedAt: daysFromNow(-91), createdAt: daysFromNow(-200) }));
+        expect(await authenticateAgent(request())).not.toBeNull();
+        expect(db.agentToken.update).toHaveBeenCalledTimes(1);
+
+        db.agentToken.findUnique.mockResolvedValue(record({ lastUsedAt: null, expiresAt: daysFromNow(-1) }));
         expect(await authenticateAgent(request())).toBeNull();
     });
 });

@@ -9,27 +9,29 @@ import { approveReadyByScore } from "./bulkApprove";
 beforeEach(() => vi.clearAllMocks());
 
 describe("approveReadyByScore", () => {
-    it("aprueba las ofertas por aprobar del perfil con match igual o mayor al pedido", async () => {
-        db.jobApplication.findMany.mockResolvedValue([{ id: "a" }, { id: "b" }]);
+    it("aprueba solo las ofertas indicadas que siguen por aprobar, son del perfil y llegan al match, a nombre del usuario", async () => {
+        db.jobApplication.updateMany.mockResolvedValue({ count: 2 });
 
-        const ids = await approveReadyByScore("profile-1", 55);
+        const approved = await approveReadyByScore("profile-1", 55, ["a", "b"]);
 
-        expect(db.jobApplication.findMany).toHaveBeenCalledWith({
-            where: { profileId: "profile-1", status: "READY", score: { gte: 55 } },
-            orderBy: { score: "desc" },
-            select: { id: true },
-        });
         expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
-            where: { id: { in: ["a", "b"] }, profileId: "profile-1", status: "READY" },
-            data: { status: "APPROVED" },
+            where: { id: { in: ["a", "b"] }, profileId: "profile-1", status: "READY", score: { gte: 55 } },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "USER" },
         });
-        expect(ids).toEqual(["a", "b"]);
+        // No hay una lectura previa cuyo resultado pueda quedar viejo
+        expect(db.jobApplication.findMany).not.toHaveBeenCalled();
+        expect(approved).toBe(2);
     });
 
-    it("no actualiza nada si ninguna llega al match", async () => {
-        db.jobApplication.findMany.mockResolvedValue([]);
+    it("devuelve las que de verdad aprobó, no las que se pidieron", async () => {
+        // Una de las tres cambió de estado desde que el usuario abrió la cola
+        db.jobApplication.updateMany.mockResolvedValue({ count: 2 });
 
-        expect(await approveReadyByScore("profile-1", 90)).toEqual([]);
+        expect(await approveReadyByScore("profile-1", 50, ["a", "b", "c"])).toBe(2);
+    });
+
+    it("sin ofertas indicadas no escribe nada", async () => {
+        expect(await approveReadyByScore("profile-1", 90, [])).toBe(0);
         expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
     });
 });

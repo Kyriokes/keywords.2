@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({ $queryRaw: vi.fn(), rateLimitBucket: { deleteMany: vi.fn() } }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
-import { isRateLimited, isRateLimitedShared, trackedKeys } from "./rateLimit";
+import { hasReachedLimit, isRateLimited, isRateLimitedShared, trackedKeys } from "./rateLimit";
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -41,6 +41,29 @@ describe("isRateLimited", () => {
         isRateLimited("nuevo", 5, 1_000);
 
         expect(trackedKeys().filter((key) => key.startsWith("viejo-"))).toEqual([]);
+    });
+});
+
+describe("hasReachedLimit", () => {
+    it("dice si la clave ya gastó su cupo sin anotar un pedido", () => {
+        expect(hasReachedLimit("solo-fallos", 2, 60_000)).toBe(false);
+        isRateLimited("solo-fallos", 2, 60_000);
+        expect(hasReachedLimit("solo-fallos", 2, 60_000)).toBe(false);
+        isRateLimited("solo-fallos", 2, 60_000);
+
+        // Consultar no gasta: se puede preguntar las veces que haga falta
+        for (let i = 0; i < 5; i++) expect(hasReachedLimit("solo-fallos", 2, 60_000)).toBe(true);
+        expect(hasReachedLimit("otra-clave", 2, 60_000)).toBe(false);
+    });
+
+    it("se libera cuando los pedidos anotados salen de la ventana", () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(1_000_000);
+        isRateLimited("ventana", 1, 60_000);
+        expect(hasReachedLimit("ventana", 1, 60_000)).toBe(true);
+
+        vi.setSystemTime(1_000_000 + 60_000);
+        expect(hasReachedLimit("ventana", 1, 60_000)).toBe(false);
     });
 });
 

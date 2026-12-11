@@ -3,6 +3,7 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { withProfileLock } from "@/lib/profileLock"
 import {
   AGENT_TOKEN_TTL_MS,
   agentTokenExpiry,
@@ -11,7 +12,11 @@ import {
   isAgentTokenExpired,
   tokenDisplayPrefix
 } from "@/lib/agent/tokens"
-import { LIMITS, type ActionResult } from "@/lib/validation"
+import { z } from "zod"
+import { LIMITS, isRecordId, type ActionResult } from "@/lib/validation"
+
+/** Nombre para reconocer el token en la lista: recortado, y con uno por defecto si viene vacío. */
+const tokenNameSchema = z.string().transform((value) => value.trim().slice(0, LIMITS.agentTokenName) || "Claude Code")
 
 export interface AgentTokenSummary {
   id: string
@@ -21,7 +26,7 @@ export interface AgentTokenSummary {
   lastUsedAt: string | null
   /** Cuándo deja de servir; pasado ese día hay que generar otro. */
   expiresAt: string
-  /** Ya venció o lleva 90 días sin usarse: el servidor MCP lo rechaza. */
+  /** Ya venció: el servidor MCP lo rechaza. */
   expired: boolean
 }
 
@@ -52,38 +57,45 @@ export async function listAgentTokens(): Promise<AgentTokenSummary[]> {
 export async function createAgentToken(name: string): Promise<ActionResult<{ token: string; summary: AgentTokenSummary }>> {
   const userId = await requireUserId()
 
-  const label = name.trim().slice(0, LIMITS.agentTokenName) || "Claude Code"
-  // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
+  const parsedName = tokenNameSchema.safeParse(name)
+  if (!parsedName.success) return { ok: false, code: "INVALID_INPUT", message: "El nombre del token no es válido." }
+  const label = parsedName.data
   const now = new Date()
-  const active = await prisma.agentToken.count({
-    where: {
-      userId,
-      revokedAt: null,
-      OR: [
-        { expiresAt: { gt: now } },
-        { expiresAt: null, createdAt: { gt: new Date(now.getTime() - AGENT_TOKEN_TTL_MS) } }
-      ]
-    }
+  const token = generateAgentToken()
+  // Contar y crear con un candado por usuario (el mismo mecanismo que el del perfil, con otra clave):
+  // sin él, varios pedidos simultáneos leen el mismo conteo y pasan todos el máximo
+  const created = await withProfileLock(`agent-tokens:${userId}`, async (tx) => {
+    // Los vencidos no ocupan lugar: si no, diez tokens viejos impedirían generar uno nuevo
+    const active = await tx.agentToken.count({
+      where: {
+        userId,
+        revokedAt: null,
+        OR: [
+          { expiresAt: { gt: now } },
+          { expiresAt: null, createdAt: { gt: new Date(now.getTime() - AGENT_TOKEN_TTL_MS) } }
+        ]
+      }
+    })
+    if (active >= LIMITS.agentTokens) return null
+
+    return tx.agentToken.create({
+      data: {
+        userId,
+        name: label,
+        tokenHash: hashAgentToken(token),
+        prefix: tokenDisplayPrefix(token),
+        expiresAt: new Date(now.getTime() + AGENT_TOKEN_TTL_MS)
+      },
+      select: { id: true, name: true, prefix: true, createdAt: true, expiresAt: true }
+    })
   })
-  if (active >= LIMITS.agentTokens) {
+  if (!created) {
     return {
       ok: false,
       code: "LIMIT_REACHED",
       message: `Podés tener hasta ${LIMITS.agentTokens} tokens activos. Revocá uno que no uses.`
     }
   }
-
-  const token = generateAgentToken()
-  const created = await prisma.agentToken.create({
-    data: {
-      userId,
-      name: label,
-      tokenHash: hashAgentToken(token),
-      prefix: tokenDisplayPrefix(token),
-      expiresAt: new Date(now.getTime() + AGENT_TOKEN_TTL_MS)
-    },
-    select: { id: true, name: true, prefix: true, createdAt: true, expiresAt: true }
-  })
 
   revalidatePath("/user/connect")
   return {
@@ -103,6 +115,8 @@ export async function createAgentToken(name: string): Promise<ActionResult<{ tok
 
 export async function revokeAgentToken(id: string): Promise<void> {
   const userId = await requireUserId()
+  // Sin un id de texto el filtro quedaría solo por usuario y revocaría todos sus tokens
+  if (!isRecordId(id)) throw new Error("Invalid input")
   // updateMany con userId: un id ajeno no revoca nada
   await prisma.agentToken.updateMany({
     where: { id, userId, revokedAt: null },

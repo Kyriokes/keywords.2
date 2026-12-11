@@ -10,6 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { processJobApplication } from "@/lib/ia/controller";
+import { analysisFields } from "@/lib/applications/pendingAnalysis";
 import { getMyQuotaStatus } from "@/actions/quota-actions";
 import { toast } from "sonner";
 import { Check, Loader2, Minus } from "lucide-react";
@@ -122,6 +123,14 @@ export default function AddJobPage() {
                     setQuota(prev => prev && { ...prev, used: result.usedToday, limit: result.limit });
                 } else if (result.code === "AI_SERVICE_UNAVAILABLE") {
                     toast.error("El servidor de IA no responde. Esperá un momento y volvé a intentar.");
+                } else if (result.code === "RATE_LIMITED") {
+                    toast.error("Hiciste muchos análisis seguidos. Esperá un minuto y volvé a intentar.");
+                } else if (result.code === "AI_TRUNCATED") {
+                    toast.error("La oferta nombra demasiadas tecnologías y la respuesta de la IA quedó cortada. Probá con un texto más corto; este análisis no se descontó.", { duration: 8000 });
+                } else if (result.code === "AI_INVALID") {
+                    toast.error("La IA devolvió una respuesta que no se pudo leer. Volvé a intentar.");
+                    // La IA respondió: el análisis se descontó aunque no haya servido
+                    setQuota(prev => prev && !prev.isAdmin ? { ...prev, used: prev.used + 1 } : prev);
                 } else if (result.code === "UNAUTHENTICATED") {
                     toast.error("Tu sesión expiró. Volvé a iniciar sesión.");
                 } else {
@@ -130,28 +139,24 @@ export default function AddJobPage() {
                 return;
             }
 
-            const aiResponse = result.data;
-            const rawJobTitle = aiResponse.puesto || "Oferta Laboral";
-            const provider = aiResponse.provider || "unknown";
-            
+            // Lo mismo que toma el reintento con otra IA (pendingAfterRetry)
+            const { unverifiedWords, provider, ...fromAnalysis } = analysisFields(result.data);
+
             logGeneration(provider);
 
             setPendingApplication({
                 data: {
-                    jobTitle: rawJobTitle,
+                    ...fromAnalysis,
                     jobDescription: rawText,
-                    detectedWords: aiResponse.palabrasClave.map(k => k.nombre),
                     positionId: undefined,
-                    role: aiResponse.rol,
-                    seniority: aiResponse.seniority,
                     link: link.trim(),
                     company: company.trim() || undefined,
-                    // Sin link propio del formulario, Claude usa el de la publicación
-                    applyUrl: intent === "CLAUDE" ? applyUrl.trim() || undefined : undefined,
-                    applyMode: intent === "CLAUDE" ? "EXTERNAL_FORM" : undefined
+                    // Sin link propio del formulario, Claude usa el de la publicación.
+                    // Quién la envía (Claude o vos) lo decide el servidor según el dominio del formulario
+                    applyUrl: intent === "CLAUDE" ? applyUrl.trim() || undefined : undefined
                 },
                 status: INTENTS[intent].status,
-                unverifiedWords: aiResponse.palabrasClave.filter(k => k.verificada === false).map(k => k.nombre),
+                unverifiedWords,
                 providerUsed: provider,
                 excludedProviders: []
             });

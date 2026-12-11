@@ -4,6 +4,8 @@ import {
     detectWorkMode,
     extractYearsRequired,
     inferSeniority,
+    isValidAvoidPhrase,
+    mentionsPhrase,
     requiredLanguage,
     type EligibilityRules,
     type OfferForEligibility,
@@ -236,6 +238,11 @@ describe("excepción de mudanza", () => {
         expect(checkEligibility(madrid, relocation).blockers).toEqual(["Pide mudanza sin sueldo publicado"]);
     });
 
+    it("con solo el máximo publicado no alcanza para aceptar la mudanza", () => {
+        // "Hasta 7.500" no dice cuánto se cobra: el máximo no se compara contra el mínimo para mudarse
+        expect(checkEligibility({ ...madrid, salaryMaxUsdMonthly: 7500 }, relocation).blockers).toEqual(["Pide mudanza sin sueldo publicado"]);
+    });
+
     it("sin mínimo configurado, la mudanza siempre descarta", () => {
         expect(checkEligibility({ ...madrid, salaryUsdMonthly: 9000 }, rules).blockers).toContain("Pide mudanza");
     });
@@ -291,6 +298,38 @@ describe("ofertas que no son empleos de desarrollo", () => {
         // La frase de cierre habitual no es un talent pool
         expect(checkEligibility(offer({ description: "React, Node. We will keep your CV for future opportunities." }), rules).blockers).toEqual([]);
     });
+
+    it("el pie que invita a la talent community no convierte una vacante en convocatoria", () => {
+        const footer = "Not the right fit? Join our Talent Community to hear about future roles.";
+        expect(checkEligibility(offer({ description: `React, Node and TypeScript. Remote in LATAM. ${footer}` }), rules).blockers).toEqual([]);
+        const long = `${"We build payments software with React, Node and TypeScript. ".repeat(20)}${footer}`;
+        expect(checkEligibility(offer({ description: long }), rules).blockers).toEqual([]);
+        // Al comienzo del aviso sí es una convocatoria, por largo que sea el resto
+        const pool = `This is an evergreen requisition for our talent pool. ${"React, Node and TypeScript. ".repeat(40)}`;
+        expect(checkEligibility(offer({ description: pool }), rules).blockers).toEqual(["No es una vacante concreta"]);
+    });
+
+    it("en un puesto de IA/ML, entrenar modelos o etiquetar datos es el trabajo y no una tarea a destajo", () => {
+        const training = "You will train LLM models and own our data labeling pipeline. Python, React.";
+        expect(checkEligibility(offer({ title: "AI/ML Engineer", description: training }), rules).blockers).toEqual([]);
+        expect(
+            checkEligibility(offer({ title: "Machine Learning Engineer", description: "You will fine-tune and train AI models in PyTorch." }), rules).blockers
+        ).toEqual([]);
+        // El rol que detectó el clasificador también cuenta, aunque el título no lo diga
+        expect(checkEligibility(offer({ title: "Engineer, Applied Research", roleName: "AI/ML Engineer", description: training }), rules).blockers).toEqual([]);
+        // Cobrar por tarea sigue descartando, sea cual sea el puesto
+        expect(
+            checkEligibility(offer({ title: "AI/ML Engineer", description: "Train AI models from home. You will be paid per task completed." }), rules).blockers
+        ).toEqual(["Tareas para entrenar IA"]);
+        // La palabra "AI" sola en el título no hace de IA al puesto (el rol del clasificador sí)
+        const remotasks = "Remotasks style: train AI models, earn money, flexible hours.";
+        expect(
+            checkEligibility(offer({ title: "Python Developer - AI", roleName: "Backend Developer", description: remotasks }), rules).blockers
+        ).toEqual(["Tareas para entrenar IA"]);
+        expect(checkEligibility(offer({ title: "Coding Expert for AI", description: remotasks }), rules).blockers).toEqual(["Tareas para entrenar IA"]);
+        // Y en un puesto que no es de IA, entrenar modelos sigue siendo la señal
+        expect(checkEligibility(offer({ description: training }), rules).blockers).toEqual(["Tareas para entrenar IA"]);
+    });
 });
 
 describe("idioma", () => {
@@ -309,9 +348,42 @@ describe("idioma", () => {
         expect(checkEligibility(offer({ description: "We serve customers in Germany and France. React, Node." }), rules).blockers).toEqual([]);
     });
 
+    it("una exigencia que se refiere al inglés no hace exigido al idioma de al lado", () => {
+        expect(requiredLanguage("We work with a German client; English professional level required.")).toBeNull();
+        expect(requiredLanguage("Our French partners; English is required.")).toBeNull();
+        expect(requiredLanguage("German and English are required.")).toBe("alemán");
+        expect(requiredLanguage("Fluent English and German required.")).toBe("alemán");
+        expect(requiredLanguage("German: C1. English: B2.")).toBe("alemán");
+    });
+
     it("requiredLanguage devuelve el idioma en castellano", () => {
         expect(requiredLanguage("Must be a native French speaker.")).toBe("francés");
         expect(requiredLanguage("Nice to have: Italian.")).toBeNull();
+    });
+
+    it("no confunde el verbo o el sustantivo «polish» con el idioma polaco", () => {
+        expect(requiredLanguage("You must polish interactions and ship professional-grade UI")).toBeNull();
+        expect(requiredLanguage("Attention to polish is a must")).toBeNull();
+        // Al comienzo de una oración o de una viñeta el verbo también va con mayúscula
+        expect(requiredLanguage("Polish and ship professional-grade UI. Must have React experience.")).toBeNull();
+        expect(requiredLanguage("What you will do:\n- Polish the product until it shines; advanced CSS is a must")).toBeNull();
+        expect(
+            checkEligibility(offer({ description: "You must polish interactions and ship professional-grade UI. React, Node." }), rules).blockers
+        ).toEqual([]);
+    });
+
+    it("sigue descartando las que piden polaco", () => {
+        expect(requiredLanguage("Fluent in Polish and English is required.")).toBe("polaco");
+        expect(requiredLanguage("We are looking for a native Polish speaker.")).toBe("polaco");
+        expect(requiredLanguage("Languages: Polish (C1), English (B2).")).toBe("polaco");
+        expect(requiredLanguage("Polish language is mandatory for this role.")).toBe("polaco");
+        expect(requiredLanguage("Polish and English are required.")).toBe("polaco");
+        expect(requiredLanguage("Polaco avanzado excluyente.")).toBe("polaco");
+        expect(requiredLanguage("Knowledge of Polish is a plus.")).toBeNull();
+        // Resaltado en mayúsculas, o al comienzo de una viñeta con "is a must"
+        expect(requiredLanguage("Must speak POLISH fluently.")).toBe("polaco");
+        expect(requiredLanguage("Requirements:\n- Polish is a must")).toBe("polaco");
+        expect(checkEligibility(offer({ description: "Fluent Polish is required for this role. React, Node." }), rules).blockers).toEqual(["Pide polaco"]);
     });
 });
 
@@ -364,10 +436,61 @@ describe("región, sueldo y preferencias", () => {
         expect(checkEligibility(offer({ source: "getonbrd" }), withMinimum).blockers).toEqual([]);
     });
 
+    it("con solo el máximo publicado, lo compara con tu mínimo y lo muestra como tope", () => {
+        const withMinimum: EligibilityRules = { ...rules, minSalaryUsdMonthly: 2500 };
+        expect(checkEligibility(offer({ source: "remoteok", salaryMaxUsdMonthly: 2000 }), withMinimum).blockers).toEqual([
+            "Sueldo publicado por debajo de tu mínimo (2.000 USD/mes)",
+        ]);
+        const result = checkEligibility(offer({ source: "remoteok", location: "LATAM", salaryMaxUsdMonthly: 7500 }), withMinimum);
+        expect(result.blockers).toEqual([]);
+        expect(result.summary).toBe("Remoto · hasta 7.500 USD/mes");
+    });
+
     it("descarta las que dicen una frase que el usuario pidió evitar", () => {
         const avoiding: EligibilityRules = { ...rules, avoidPhrases: ["time tracker", "Hubstaff"] };
         expect(checkEligibility(offer({ description: "React, Node. We use a time tracker during work hours." }), avoiding).blockers).toEqual(["Evitás: time tracker"]);
         expect(checkEligibility(offer({ description: "React, Node." }), avoiding).blockers).toEqual([]);
+    });
+
+    it("una frase a evitar no coincide adentro de otra palabra", () => {
+        const sap: EligibilityRules = { ...rules, avoidPhrases: ["sap"] };
+        expect(checkEligibility(offer({ description: "Reply asap via WhatsApp. React and TypeScript." }), sap).blockers).toEqual([]);
+        expect(checkEligibility(offer({ description: "React, Node. Experience with SAP is required." }), sap).blockers).toEqual(["Evitás: sap"]);
+        expect(checkEligibility(offer({ title: "SAP/ABAP Developer" }), sap).blockers).toEqual(["Evitás: sap"]);
+
+        const techs: EligibilityRules = { ...rules, avoidPhrases: ["java", "rust"] };
+        expect(checkEligibility(offer({ description: "JavaScript and TypeScript. We trust our team." }), techs).blockers).toEqual([]);
+        expect(checkEligibility(offer({ description: "Backend in Java, with Spring." }), techs).blockers).toEqual(["Evitás: java"]);
+    });
+
+    it("una frase corta ya guardada (las nuevas se frenan al guardar) sigue descartando como palabra entera", () => {
+        const short: EligibilityRules = { ...rules, avoidPhrases: ["QA", "C#", "UX", "  ", "--"] };
+        expect(checkEligibility(offer({ title: "QA Analyst", description: "Manual QA testing. React, Node." }), short).blockers).toEqual(["Evitás: QA"]);
+        expect(checkEligibility(offer({ description: "Experience with C# and .NET. React, Node." }), short).blockers).toEqual(["Evitás: C#"]);
+        // Como palabra entera: no adentro de otra ("aqua", "Linux"), y sin letras ni números no filtra
+        expect(checkEligibility(offer({ description: "Aqua team on Linux. React, Node." }), short).blockers).toEqual([]);
+        expect(mentionsPhrase("We use Go and Kubernetes", "go")).toBe(true);
+        expect(mentionsPhrase("Google Cloud", "go")).toBe(false);
+    });
+
+    it("mentionsPhrase ignora mayúsculas, acentos y espacios de más, y respeta los signos de la frase", () => {
+        expect(mentionsPhrase("Usamos un Time   Tracker todo el día", "time tracker")).toBe(true);
+        expect(mentionsPhrase("Pasantía de verano", "pasantia")).toBe(true);
+        expect(mentionsPhrase("Experience with C++ and Node.js", "c++")).toBe(true);
+        expect(mentionsPhrase("Experience with Node.js", "node.js")).toBe(true);
+        expect(mentionsPhrase("On call 24/7 (rotating)", "24/7")).toBe(true);
+        expect(mentionsPhrase("Experience with nodexjs", "node.js")).toBe(false);
+        expect(mentionsPhrase("Overtime trackers", "time tracker")).toBe(false);
+        expect(mentionsPhrase("anything at all", "")).toBe(false);
+    });
+
+    it("isValidAvoidPhrase pide al menos tres caracteres y alguna letra o número", () => {
+        expect(isValidAvoidPhrase("sap")).toBe(true);
+        expect(isValidAvoidPhrase("c++")).toBe(true);
+        expect(isValidAvoidPhrase("time tracker")).toBe(true);
+        expect(isValidAvoidPhrase("go")).toBe(false);
+        expect(isValidAvoidPhrase(" a ")).toBe(false);
+        expect(isValidAvoidPhrase("...")).toBe(false);
     });
 
     it("avisa sin bloquear: modalidad sin indicar, horario de EE.UU., viajes", () => {

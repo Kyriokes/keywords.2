@@ -7,6 +7,10 @@ import {
     mediaAssetSchema,
     parseApplicationDate,
     parseApplicationStatus,
+    preferenceSchema,
+    sanitizeKeywords,
+    sanitizeTerms,
+    templateQuestionKey,
     uploadCvSchema,
 } from "./validation";
 
@@ -164,6 +168,20 @@ describe("cvFileSchema", () => {
         expect(cvFileSchema.parse({ language: null, fileUrl: "", filePath: "  " })).toEqual({ language: null, fileUrl: null, filePath: null });
     });
 
+    it("la ruta local tiene que ser un documento: .pdf, .doc o .docx, sin importar mayúsculas", () => {
+        const withPath = (filePath: string) => cvFileSchema.safeParse({ language: "en", fileUrl: "", filePath });
+
+        for (const filePath of ["/home/vos/cv.pdf", "C:\\Users\\vos\\CV.PDF", "~/Documentos/cv final.docx", "D:\\cv.Doc"]) {
+            expect(withPath(filePath).success, filePath).toBe(true);
+        }
+        const rejected = ["C:\\Users\\vos\\.ssh\\id_ed25519", "/home/vos/.ssh/id_rsa", "/home/vos/.env", "cv.pdf.exe", "notas.txt", "cv.pdf/", ".pdf"];
+        for (const filePath of rejected) {
+            const result = withPath(filePath);
+            expect(result.success, filePath).toBe(false);
+            expect(result.error?.issues[0].message, filePath).toBe("La ruta tiene que ser la de un archivo .pdf, .doc o .docx.");
+        }
+    });
+
     it("rechaza idiomas desconocidos, links que no son web y rutas con saltos de línea", () => {
         expect(cvFileSchema.safeParse({ language: "fr", fileUrl: "", filePath: "" }).success).toBe(false);
         expect(cvFileSchema.safeParse({ language: "en", fileUrl: "javascript:alert(1)", filePath: "" }).success).toBe(false);
@@ -171,3 +189,67 @@ describe("cvFileSchema", () => {
     });
 });
 
+describe("preferenceSchema", () => {
+    it("una frase que descarta tiene que tener al menos tres caracteres", () => {
+        expect(preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: "sap" }).success).toBe(true);
+        const short = preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: " go " });
+        expect(short.success).toBe(false);
+        expect(short.error?.issues[0].message).toBe("La frase tiene que tener al menos 3 caracteres: una más corta aparece adentro de otras palabras.");
+        expect(preferenceSchema.safeParse({ kind: "AVOID_PHRASE", value: "..." }).success).toBe(false);
+    });
+
+    it("las tecnologías y las empresas pueden ser cortas", () => {
+        expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: "Go" }).success).toBe(true);
+        expect(preferenceSchema.safeParse({ kind: "AVOID_COMPANY", value: "EY" }).success).toBe(true);
+        expect(preferenceSchema.safeParse({ kind: "AVOID_TECH", value: " " }).success).toBe(false);
+    });
+});
+
+describe("sanitizeTerms", () => {
+    it("deja los términos sin emoji ni símbolos ajenos a un nombre técnico", () => {
+        expect(sanitizeTerms(["Svelte 💩💩", "B U N 🖕🖕🖕", "React (Hooks)", "💩"], 10)).toEqual(["Svelte", "B U N", "React Hooks"]);
+    });
+
+    it("conserva la escritura de los nombres técnicos", () => {
+        const terms = ["C#", "C++", ".NET", "Node.js", "CI/CD", "Inglés avanzado"];
+        expect(sanitizeTerms(terms, 10)).toEqual(terms);
+    });
+
+    it("sigue sacando vacíos, repetidos, términos largos y lo que no es texto", () => {
+        expect(sanitizeTerms([" React ", "react", "", 7, "x".repeat(81), "Go"], 10)).toEqual(["React", "Go"]);
+        expect(sanitizeTerms(["a", "b", "c"], 2)).toEqual(["a", "b"]);
+        expect(sanitizeTerms("React", 10)).toEqual([]);
+    });
+
+    it("dos términos que solo se distinguen por símbolos cuentan como uno", () => {
+        expect(sanitizeTerms(["Svelte", "Svelte 💩"], 10)).toEqual(["Svelte"]);
+    });
+});
+
+describe("sanitizeKeywords", () => {
+    it("no cambia: minúsculas, sin vacíos ni repetidos, con los símbolos que traiga", () => {
+        expect(sanitizeKeywords([" Sueldo $ ", "sueldo $", "C#", ""], 10)).toEqual(["sueldo $", "c#"]);
+    });
+});
+
+describe("templateQuestionKey", () => {
+    it("la misma pregunta con otra puntuación, acentos o espacios da la misma clave", () => {
+        const key = templateQuestionKey("Pretensión salarial");
+        for (const variant of [
+            "Pretensión salarial?",
+            "¿Pretensión salarial?",
+            "Pretension salarial",
+            "Pretensión  salarial",
+            "Pretensión salarial:",
+            "Pretensión salarial".normalize("NFD"),
+            "  PRETENSIÓN SALARIAL *  ",
+        ]) {
+            expect(templateQuestionKey(variant), variant).toBe(key);
+        }
+    });
+
+    it("preguntas distintas siguen siendo distintas", () => {
+        expect(templateQuestionKey("Pretensión salarial")).not.toBe(templateQuestionKey("Expectativa salarial"));
+        expect(templateQuestionKey("Años de experiencia en C")).not.toBe(templateQuestionKey("Años de experiencia en C++"));
+    });
+});

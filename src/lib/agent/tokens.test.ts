@@ -55,22 +55,23 @@ describe("vencimiento de los tokens", () => {
     it("respeta el vencimiento guardado", () => {
         const expiresAt = new Date(now.getTime() + DAY);
         expect(agentTokenExpiry({ expiresAt, createdAt: daysAgo(500) })).toEqual(expiresAt);
-        expect(isAgentTokenExpired({ expiresAt, createdAt: daysAgo(10), lastUsedAt: now }, now)).toBe(false);
-        expect(isAgentTokenExpired({ expiresAt: daysAgo(1), createdAt: daysAgo(10), lastUsedAt: now }, now)).toBe(true);
-        expect(isAgentTokenExpired({ expiresAt: now, createdAt: daysAgo(10), lastUsedAt: now }, now)).toBe(true);
+        expect(isAgentTokenExpired({ expiresAt, createdAt: daysAgo(10) }, now)).toBe(false);
+        expect(isAgentTokenExpired({ expiresAt: daysAgo(1), createdAt: daysAgo(10) }, now)).toBe(true);
+        expect(isAgentTokenExpired({ expiresAt: now, createdAt: daysAgo(10) }, now)).toBe(true);
     });
 
     it("un token anterior a los vencimientos vale hasta 90 días después de creado", () => {
-        expect(isAgentTokenExpired({ expiresAt: null, createdAt: daysAgo(89), lastUsedAt: now }, now)).toBe(false);
-        expect(isAgentTokenExpired({ expiresAt: null, createdAt: daysAgo(91), lastUsedAt: now }, now)).toBe(true);
+        expect(isAgentTokenExpired({ expiresAt: null, createdAt: daysAgo(89) }, now)).toBe(false);
+        expect(isAgentTokenExpired({ expiresAt: null, createdAt: daysAgo(91) }, now)).toBe(true);
     });
 
-    it("caduca por inactividad aunque el vencimiento sea posterior", () => {
+    it("lo único que lo vence es la fecha de vencimiento: no hay otra caducidad por falta de uso", () => {
         const expiresAt = new Date(now.getTime() + 30 * DAY);
-        expect(isAgentTokenExpired({ expiresAt, createdAt: daysAgo(200), lastUsedAt: daysAgo(91) }, now)).toBe(true);
-        expect(isAgentTokenExpired({ expiresAt, createdAt: daysAgo(200), lastUsedAt: daysAgo(89) }, now)).toBe(false);
-        // Sin usar nunca: la inactividad se mide desde que se creó
-        expect(isAgentTokenExpired({ expiresAt, createdAt: daysAgo(91), lastUsedAt: null }, now)).toBe(true);
+        // Usado hace mucho o nunca: vale igual hasta su vencimiento, que es lo que muestra la app
+        const usedLongAgo = { expiresAt, createdAt: daysAgo(200), lastUsedAt: daysAgo(91) };
+        const neverUsed = { expiresAt, createdAt: daysAgo(91), lastUsedAt: null };
+        expect(isAgentTokenExpired(usedLongAgo, now)).toBe(false);
+        expect(isAgentTokenExpired(neverUsed, now)).toBe(false);
     });
 });
 

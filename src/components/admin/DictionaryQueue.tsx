@@ -19,6 +19,7 @@ import {
   type PendingKeyword,
 } from "@/actions/dictionary-actions";
 import { CATEGORY_LABELS, KEYWORD_CATEGORIES, type KeywordCategory } from "@/lib/keywords/categories";
+import { exactSpelling } from "@/lib/keywords/core";
 import type { ActionResult } from "@/lib/validation";
 
 export function DictionaryQueue() {
@@ -150,6 +151,7 @@ interface PendingRowProps {
 export function PendingRow({ keyword, onResolve }: PendingRowProps) {
   const [displayName, setDisplayName] = useState(keyword.name);
   const [category, setCategory] = useState<KeywordCategory | "">("");
+  const [exact, setExact] = useState(false);
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<DictionaryTarget[]>([]);
   const [busy, setBusy] = useState(false);
@@ -169,8 +171,16 @@ export function PendingRow({ keyword, onResolve }: PendingRowProps) {
     }
   };
 
+  // La escritura exacta solo se puede pedir para un nombre de una sola palabra
+  const exactName = exactSpelling(displayName);
+  const useExact = exact && exactName !== null;
+
   const merge = (target: DictionaryTarget) =>
-    run(mergeKeyword({ sourceId: keyword.id, targetId: target.id }), `"${keyword.name}" ahora cuenta como ${target.name}`);
+    run(
+      // Con la escritura exacta marcada, el alias que deja el término queda escrito como en el campo de nombre
+      mergeKeyword({ sourceId: keyword.id, targetId: target.id, ...(useExact ? { exactText: exactName } : {}) }),
+      `"${keyword.name}" ahora cuenta como ${target.name}`
+    );
 
   // Las sugerencias automáticas primero; debajo, lo que el admin busque a mano
   const targets = query.trim() ? results : keyword.suggestions;
@@ -197,37 +207,49 @@ export function PendingRow({ keyword, onResolve }: PendingRowProps) {
           </Button>
         </div>
       ) : (
-        <div className="flex flex-wrap items-center gap-2">
-          <Input
-            value={displayName}
-            onChange={(event) => setDisplayName(event.target.value)}
-            aria-label={`Nombre visible de ${keyword.name}`}
-            className="h-8 w-40"
-            disabled={busy}
-          />
-          <Select value={category} onValueChange={(value) => setCategory(value as KeywordCategory)} disabled={busy}>
-            <SelectTrigger className="h-8 w-44" aria-label={`Categoría de ${keyword.name}`}>
-              <SelectValue placeholder="Categoría" />
-            </SelectTrigger>
-            <SelectContent>
-              {KEYWORD_CATEGORIES.map((item) => (
-                <SelectItem key={item} value={item}>
-                  {CATEGORY_LABELS[item]}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy || !category || !displayName.trim()}
-            onClick={() => category && run(
-              approveKeyword({ id: keyword.id, displayName, category }),
-              `${displayName.trim()} se agregó al diccionario`
-            )}
-          >
-            Aprobar
-          </Button>
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+              aria-label={`Nombre visible de ${keyword.name}`}
+              className="h-8 w-40"
+              disabled={busy}
+            />
+            <Select value={category} onValueChange={(value) => setCategory(value as KeywordCategory)} disabled={busy}>
+              <SelectTrigger className="h-8 w-44" aria-label={`Categoría de ${keyword.name}`}>
+                <SelectValue placeholder="Categoría" />
+              </SelectTrigger>
+              <SelectContent>
+                {KEYWORD_CATEGORIES.map((item) => (
+                  <SelectItem key={item} value={item}>
+                    {CATEGORY_LABELS[item]}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy || !category || !displayName.trim()}
+              onClick={() => category && run(
+                approveKeyword({ id: keyword.id, displayName, category, exact: useExact }),
+                `${displayName.trim()} se agregó al diccionario`
+              )}
+            >
+              Aprobar
+            </Button>
+          </div>
+          <label className={`flex items-center gap-2 text-xs text-muted-foreground ${exactName ? "cursor-pointer" : "opacity-60"}`}>
+            <input
+              type="checkbox"
+              className="size-4 accent-primary"
+              checked={useExact}
+              disabled={busy || !exactName}
+              onChange={(event) => setExact(event.target.checked)}
+            />
+            Solo cuenta escrito exactamente así (si también es una palabra común; vale al aprobar y al fusionar)
+          </label>
         </div>
       )}
 

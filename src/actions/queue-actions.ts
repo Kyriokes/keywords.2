@@ -4,15 +4,27 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { approveReadyByScore } from "@/lib/applications/bulkApprove"
-import { generateCoverLetterForApplication } from "@/lib/applications/coverLetter"
+import { QUEUE_PAGE_SIZE, parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
+import {
+  generateCoverLetterForApplication,
+  reviewCoverLetterForApplication,
+  saveCoverLetterForApplication
+} from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
+import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
-import { LIMITS, skipReasonSchema, type ActionResult } from "@/lib/validation"
+import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
 
 /** Estados que se ven en la cola de postulaciones asistidas. */
 const QUEUE_STATUSES = ["READY", "APPROVED", "NEEDS_USER"] as const
 
-const MAX_ITEMS = 200
+const MAX_ITEMS = QUEUE_PAGE_SIZE
+
+// Guardados de carta por perfil y por minuto. Muy por encima de lo que hace una persona editando: frena a un
+// script que reescribe cartas sin parar (cada guardado es una escritura de hasta decenas de KB)
+const LETTER_SAVES_PER_MINUTE = 60
+// Revisiones de carta por perfil y por minuto: la tarjeta pide una al abrir la carta y otra después de guardarla
+const LETTER_REVIEWS_PER_MINUTE = 60
 
 export interface QueueItem {
   id: string
@@ -24,6 +36,8 @@ export interface QueueItem {
   applyMode: string | null
   score: number | null
   status: string
+  /** Quién la aprobó (USER, AGENT o AUTO), si está aprobada y quedó anotado. */
+  approvedBy: string | null
   notes: string | null
   appliedAt: string | null
   coverLetter: string | null
@@ -33,7 +47,7 @@ export interface QueueItem {
 
 export interface QueueData {
   pending: QueueItem[]
-  /** Postulaciones que envió Claude (tienen fecha de envío o respuestas registradas). */
+  /** Postulaciones enviadas, por Claude o marcadas por el usuario (tienen fecha de envío o respuestas registradas). */
   submitted: QueueItem[]
 }
 
@@ -49,18 +63,22 @@ async function requireProfileId(): Promise<string> {
 }
 
 /**
- * Aprueba de una vez las ofertas por aprobar con match igual o mayor a `minScore`. La carta de cada
- * una se genera recién cuando el formulario la pide (o a mano desde la tarjeta).
+ * Aprueba de una vez las ofertas por aprobar con match igual o mayor a `minScore`, solo entre las que el
+ * usuario vio en la cola (`ids`): nunca aprueba una oferta que no estaba en pantalla. `approved` es la cantidad
+ * que de verdad se aprobó. La carta de cada una se genera recién cuando el formulario la pide (o a mano desde
+ * la tarjeta).
  */
-export async function approveQueueByScore(minScore: number): Promise<ActionResult<{ approved: number }>> {
+export async function approveQueueByScore(minScore: number, ids: string[]): Promise<ActionResult<{ approved: number }>> {
   const profileId = await requireProfileId()
   if (!Number.isInteger(minScore) || minScore < 0 || minScore > 100) {
     return { ok: false, code: "INVALID_INPUT", message: "El match tiene que ser un número entre 0 y 100." }
   }
+  const seen = parseBulkApprovalIds(ids)
+  if (!seen) return { ok: false, code: "INVALID_INPUT", message: "La lista de ofertas para aprobar no es válida." }
 
-  const ids = await approveReadyByScore(profileId, minScore)
+  const approved = await approveReadyByScore(profileId, minScore, seen)
   revalidatePath("/user/queue")
-  return { ok: true, data: { approved: ids.length } }
+  return { ok: true, data: { approved } }
 }
 
 /**
@@ -73,6 +91,7 @@ export async function skipApplication(
   detail?: string
 ): Promise<ActionResult<{ learned: Learned[] }>> {
   const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." }
   const parsed = skipReasonSchema.safeParse({ reason, detail })
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: "El motivo del descarte no es válido." }
 
@@ -83,33 +102,40 @@ export async function skipApplication(
   return { ok: true, data: { learned: result.learned } }
 }
 
-/** Genera (o regenera) con la IA el borrador de la carta de una oferta. */
-export async function generateApplicationCoverLetter(id: string): Promise<ActionResult<{ text: string }>> {
+/**
+ * Genera (o regenera) con la IA el borrador de la carta de una oferta de la cola; la de una enviada no se toca.
+ * `warnings` es lo que la revisión encontró en la carta y el usuario tiene que mirar antes de enviarla.
+ */
+export async function generateApplicationCoverLetter(id: string): Promise<ActionResult<{ text: string; warnings: string[] }>> {
   const profileId = await requireProfileId()
   const result = await generateCoverLetterForApplication(profileId, id, { overwrite: true })
   if (result.ok) revalidatePath("/user/queue")
   return result
 }
 
-/** Guarda la carta editada por el usuario; es la que Claude va a usar al postular. */
+/** Guarda la carta editada por el usuario; es la que Claude va a usar al postular. La de una enviada no se toca. */
 export async function saveApplicationCoverLetter(id: string, text: string): Promise<ActionResult> {
   const profileId = await requireProfileId()
-  const trimmed = text.trim()
-  if (!trimmed) return { ok: false, code: "INVALID_INPUT", message: "La carta no puede estar vacía." }
-  if (trimmed.length > LIMITS.coverLetter) {
-    return { ok: false, code: "INVALID_INPUT", message: "La carta es demasiado larga." }
+  if (await isRateLimitedShared(`save-cover-letter:${profileId}`, LETTER_SAVES_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Guardaste la carta muchas veces seguidas. Esperá un minuto y probá de nuevo." }
   }
+  const result = await saveCoverLetterForApplication(profileId, id, text)
+  if (result.ok) revalidatePath("/user/queue")
+  return result
+}
 
-  const application = await prisma.jobApplication.findFirst({ where: { id, profileId }, select: { id: true } })
-  if (!application) return { ok: false, code: "NOT_FOUND", message: "La oferta ya no existe." }
-
-  await prisma.coverLetter.upsert({
-    where: { applicationId: id },
-    create: { profileId, applicationId: id, text: trimmed },
-    update: { text: trimmed }
-  })
-  revalidatePath("/user/queue")
-  return { ok: true, data: undefined }
+/**
+ * Lo que la revisión automática encuentra en la carta guardada de una oferta: que no está en el idioma de la
+ * oferta, que nombra tecnologías que el CV no respalda o que trae links o contactos ajenos. Se calcula al
+ * pedirla (no viaja con la cola), así también vale para la carta que el usuario editó.
+ */
+export async function reviewApplicationCoverLetter(id: string): Promise<ActionResult<{ warnings: string[] }>> {
+  const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La oferta no es válida." }
+  if (await isRateLimitedShared(`review-cover-letter:${profileId}`, LETTER_REVIEWS_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Pediste muchas revisiones seguidas. Esperá un minuto y probá de nuevo." }
+  }
+  return reviewCoverLetterForApplication(profileId, id)
 }
 
 export async function getQueue(): Promise<QueueData> {
@@ -132,6 +158,7 @@ export async function getQueue(): Promise<QueueData> {
     applyMode: true,
     score: true,
     status: true,
+    approvedBy: true,
     notes: true,
     appliedAt: true,
     coverLetter: { select: { text: true } },
@@ -164,6 +191,7 @@ export async function getQueue(): Promise<QueueData> {
     applyMode: app.applyMode,
     score: app.score,
     status: app.status,
+    approvedBy: app.approvedBy,
     notes: app.notes,
     appliedAt: app.appliedAt?.toISOString() ?? null,
     coverLetter: app.coverLetter?.text ?? null,

@@ -201,6 +201,7 @@ model JobApplication {
   notes      String?   @db.Text
   skipReason String? // Por qué se descartó; valores en src/lib/applications/skipReasons.ts (SKIP_REASONS)
   skipDetail String? // Qué lo motivó: la tecnología, la empresa o la frase ("Go", "alemán")
+  approvedBy String? // Quién la aprobó: USER, AGENT o AUTO; valores en src/lib/applications/status.ts (APPROVAL_ORIGINS)
 
   // Versión del CV adaptada para esta oferta, si se usó una
   cvVariantId String?
@@ -280,6 +281,7 @@ model AnswerTemplate {
   tags      String[]
   language  String?
   mode      String   @default("VERBATIM") // VERBATIM se copia tal cual; ADAPT Claude la reescribe para la oferta. Valores en src/lib/validation.ts (ANSWER_MODES)
+  origin    String   @default("USER") // Quién la guardó: USER (el usuario en la app) o AGENT (el agente por MCP). El agente no pisa las del usuario
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -334,7 +336,7 @@ model JobSearchSettings {
   workModes              String[]  @default(["REMOTE", "REMOTE_US_HOURS", "HYBRID"]) // Modalidades aceptadas; valores en src/lib/ingest/eligibility.ts
   seniorityPolicy        String    @default("FLEXIBLE") // Hasta qué nivel postular; valores en src/lib/ingest/eligibility.ts
   minRelocationSalaryUsd Int? // Sueldo publicado (USD por mes) que tiene que superar una oferta para aceptar mudarse; null = nunca
-  autoApproveMinScore    Int? // Match desde el que una oferta sin advertencias y con formulario externo entra aprobada; null = nunca
+  autoApproveMinScore    Int? // Match desde el que una oferta sin advertencias y con el formulario en un ATS conocido entra aprobada; null = nunca
   minSalaryUsdMonthly    Int? // Sueldo mínimo en USD por mes: una oferta que publica menos se descarta
   minSalaryArsMonthly    Int? // Sueldo mínimo en ARS por mes para ofertas locales (lo usa el agente, no el filtro)
   maxPerCompanyPerMonth  Int       @default(2) // Postulaciones a la misma empresa en 30 días
@@ -353,7 +355,7 @@ model SearchPreference {
   kind      String // AVOID_TECH | AVOID_COMPANY | AVOID_PHRASE; valores en src/lib/preferences/kinds.ts
   value     String // Como se muestra: "PHP", "Fueled", "talent pool"
   valueKey  String // value en minúsculas y sin acentos, para no repetir
-  origin    String   @default("USER") // USER (lo cargó el usuario) o LEARNED (salió de un descarte)
+  origin    String   @default("USER") // USER (lo cargó el usuario), LEARNED (salió de un descarte suyo) o SUGGESTED (lo propuso el agente; no se aplica hasta que el usuario lo confirma)
   note      String? // "Descartaste Draftboard (Backend Engineer NestJS/Go) el 20/10/2026"
   createdAt DateTime @default(now())
 

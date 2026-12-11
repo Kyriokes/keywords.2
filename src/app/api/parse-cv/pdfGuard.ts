@@ -34,8 +34,24 @@ const UNMEASURED_FILTER = new RegExp(
 const INDIRECT_FILTER = new RegExp(String.raw`/Filter${GAP}(?:\[${ARRAY_BODY}?)?\d+\s+\d+\s+R(?![A-Za-z0-9])`);
 const ASCII85_FILTER = /\/(?:ASCII85Decode|A85)(?![A-Za-z0-9])/;
 const ASCIIHEX_FILTER = /\/(?:ASCIIHexDecode|AHx)(?![A-Za-z0-9])/;
-// Palabra clave que abre los datos de un stream; "endstream" se descarta aparte
-const STREAM_KEYWORD = /stream(?:\r\n|\n|\r)/g;
+// Palabra clave que abre los datos de un stream, como la lee pdf2json: solo justo después del cierre de un
+// diccionario (">>", con espacios o comentarios en el medio) y como palabra entera, seguida de un espacio o un
+// delimitador de PDF. Así no se toma por stream "endstream", "streaming" ni una palabra que termina en
+// "stream" ("Mainstream)") dentro de un texto sin comprimir
+const STREAM_KEYWORD = />>(?:[\x00\t\n\f\r ]|%[^\r\n]*(?:\r\n|\r|\n))*stream(?=[\x00\t\n\f\r %()/<>[\]{}])/g;
+
+/**
+ * Dónde empiezan los datos de un stream: pdf2json descarta lo que quede del renglón de la palabra "stream",
+ * sea lo que sea, y lee desde el renglón siguiente. Devuelve -1 si el archivo termina antes.
+ */
+function nextLineStart(text: string, from: number): number {
+    for (let i = from; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code === 0x0a) return i + 1;
+        if (code === 0x0d) return text.charCodeAt(i + 1) === 0x0a ? i + 2 : i + 1;
+    }
+    return -1;
+}
 
 /** Los nombres de PDF admiten escapes "#xx" ("/Fl#61teDecode"): pdf2json los resuelve, así que acá también. */
 function decodeNameEscapes(text: string): string {
@@ -178,10 +194,15 @@ export function inspectPdf(buffer: Buffer): PdfCheck {
 
     try {
         const text = buffer.toString("latin1");
+        let dataStart = 0;
         for (const match of text.matchAll(STREAM_KEYWORD)) {
-            const keyword = match.index ?? 0;
-            if (text.slice(Math.max(0, keyword - 3), keyword) === "end") continue;
-            if (measure(buffer.subarray(keyword + match[0].length), 0)) streams++;
+            const afterKeyword = (match.index ?? 0) + match[0].length;
+            // Otro "stream" en el mismo renglón abre los mismos datos, que ya se midieron
+            if (afterKeyword < dataStart) continue;
+            dataStart = nextLineStart(text, afterKeyword);
+            // Sin otro renglón no hay datos, ni para esta palabra ni para las que sigan
+            if (dataStart < 0) break;
+            if (measure(buffer.subarray(dataStart), 0)) streams++;
         }
     } catch (error) {
         if (error instanceof TooLarge) return TOO_LARGE;

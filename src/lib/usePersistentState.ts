@@ -27,6 +27,12 @@ function read(key: string): string | null {
   }
 }
 
+/** Olvida lo leído y escrito en esta sesión: las pantallas vuelven a leer del navegador (o al valor por defecto). */
+export function forgetPersistentState() {
+  memory.clear();
+  listeners.forEach((listener) => listener());
+}
+
 /** Interpreta lo guardado; cualquier cosa que no tenga la forma esperada vuelve al valor por defecto. */
 export function parseStored<T>(raw: string | null, fallback: T, isValid: (value: unknown) => value is T): T {
   if (raw === null) return fallback;

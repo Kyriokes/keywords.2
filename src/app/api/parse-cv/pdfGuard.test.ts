@@ -2,11 +2,11 @@ import zlib from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { inspectPdf, PDF_LIMITS } from "./pdfGuard";
 
-/** PDF mínimo con un stream por cada dato, con el diccionario que se le pase. */
-function pdfWith(...streams: Array<{ dict: string; data: Buffer }>): Buffer {
+/** PDF mínimo con un stream por cada dato, con el diccionario que se le pase (y, si hace falta, otra forma de abrir los datos). */
+function pdfWith(...streams: Array<{ dict: string; data: Buffer; keyword?: string }>): Buffer {
     const parts: Buffer[] = [Buffer.from("%PDF-1.7\n")];
-    streams.forEach(({ dict, data }, i) => {
-        parts.push(Buffer.from(`${i + 1} 0 obj\n<< /Length ${data.length} ${dict} >>\nstream\n`), data, Buffer.from("\nendstream\nendobj\n"));
+    streams.forEach(({ dict, data, keyword = "\nstream\n" }, i) => {
+        parts.push(Buffer.from(`${i + 1} 0 obj\n<< /Length ${data.length} ${dict} >>${keyword}`, "latin1"), data, Buffer.from("\nendstream\nendobj\n"));
     });
     parts.push(Buffer.from("trailer\n<< /Root 1 0 R >>\n%%EOF\n"));
     return Buffer.concat(parts);
@@ -102,9 +102,70 @@ describe("inspectPdf", () => {
         expect(inspectPdf(pdfWith({ dict: "/Filter /FlateDecode", data: broken }))).toEqual({ ok: false, reason: "invalid" });
     });
 
+    it("mide el stream aunque haya algo entre la palabra 'stream' y el salto de línea", () => {
+        // El lector de PDF descarta lo que quede de ese renglón, sea lo que sea, y los datos empiezan en el siguiente
+        const bomb = flate(BOMB);
+        for (const keyword of ["\nstream \n", "\nstream\t\r\n", "\nstream%comentario\n", "stream(texto\r", "\nstream\u0000\u00ff basura\n"]) {
+            expect(inspectPdf(pdfWith({ dict: "/Filter /FlateDecode", data: bomb, keyword })), JSON.stringify(keyword)).toEqual({
+                ok: false,
+                reason: "too-large",
+            });
+        }
+    });
+
+    it("cuenta un stream normal escrito con espacios después de 'stream'", () => {
+        const text = Buffer.from("BT /F1 12 Tf (Desarrollador React) Tj ET\n".repeat(50));
+        const result = inspectPdf(pdfWith({ dict: "/Filter /FlateDecode", data: flate(text), keyword: "\nstream  \r\n" }));
+        expect(result).toEqual({ ok: true, streams: 1, totalBytes: text.length });
+    });
+
+    it("un 'endstream' escrito antes en el mismo renglón no tapa al stream que sigue", () => {
+        const pdf = pdfWith({ dict: "/Nota (endstream) /Filter /FlateDecode", data: flate(BOMB), keyword: " stream\n" });
+        expect(inspectPdf(pdf)).toEqual({ ok: false, reason: "too-large" });
+    });
+
+    it("varios 'stream' en el mismo renglón son un solo stream", () => {
+        const text = Buffer.from("BT (Sergio) Tj ET\n".repeat(20));
+        const pdf = pdfWith({ dict: "/Nota (stream) /Filter /FlateDecode", data: flate(text), keyword: " stream stream\n" });
+        expect(inspectPdf(pdf)).toEqual({ ok: true, streams: 1, totalBytes: text.length });
+    });
+
+    it("no toma por stream una palabra más larga dentro de un texto sin comprimir", () => {
+        // "streaming" no abre datos; sin esto, el renglón siguiente ("(S" parece un encabezado zlib) se rechazaba por dañado
+        const content = Buffer.from("BT (Plataforma de streaming) Tj\n(Senior Developer) Tj ET\n");
+        expect(inspectPdf(pdfWith({ dict: "", data: content }))).toEqual({ ok: true, streams: 0, totalBytes: 0 });
+    });
+
+    it("no toma por stream una palabra que termina en 'stream' dentro de un texto sin comprimir", () => {
+        // pdf2json solo abre datos con un "stream" que sigue al cierre de un diccionario; sin esto, el renglón
+        // siguiente ("(S", "x^" parecen encabezados zlib) se rechazaba por dañado
+        for (const line of ["(Kafka, Mainstream) Tj\n(Senior Developer) Tj", "(Livestream) Tj\nx^ Tj", "(Downstream/ETL) Tj\n(Senior) Tj", "(Upstream ) Tj\nhC Tj"]) {
+            const content = Buffer.from(`BT /F1 12 Tf 72 700 Td 14 TL\n${line} ET\n`);
+            expect(inspectPdf(pdfWith({ dict: "", data: content })), line).toEqual({ ok: true, streams: 0, totalBytes: 0 });
+        }
+    });
+
+    it("mide el stream aunque haya espacios o un comentario entre el diccionario y 'stream'", () => {
+        for (const keyword of ["\n\nstream\n", " %comentario\r\nstream\n", "\r\n\tstream\r\n"]) {
+            expect(inspectPdf(pdfWith({ dict: "/Filter /FlateDecode", data: flate(BOMB), keyword })), JSON.stringify(keyword)).toEqual({
+                ok: false,
+                reason: "too-large",
+            });
+        }
+    });
+
+    it("se mantiene acotado con miles de 'stream' en un renglón que nunca termina", () => {
+        const repeated = Buffer.from("stream ".repeat(600_000));
+        const start = performance.now();
+        const result = inspectPdf(Buffer.concat([Buffer.from("%PDF-1.7\n"), repeated]));
+        expect(result).toEqual({ ok: true, streams: 0, totalBytes: 0 });
+        expect(performance.now() - start).toBeLessThan(2_000);
+    });
+
     it("se mantiene acotado con miles de streams superpuestos", () => {
-        // Muchos "stream" seguidos dentro de un mismo bloque: cada uno se leería hasta el final del archivo
-        const repeated = Buffer.from(`stream\n${"x".repeat(10)}`.repeat(200_000));
+        // Muchos "stream" seguidos dentro de un mismo bloque, cada uno después de un diccionario: cada uno se
+        // leería hasta el final del archivo
+        const repeated = Buffer.from(`>>stream\n${"x".repeat(10)}`.repeat(200_000));
         const start = performance.now();
         const result = inspectPdf(Buffer.concat([Buffer.from("%PDF-1.7\n<< /Filter /A85 >>\n"), repeated]));
         expect(result).toEqual({ ok: false, reason: "too-large" });

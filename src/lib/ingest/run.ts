@@ -1,21 +1,25 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
-import { applyModeForUrl } from "@/lib/applications/applyMode";
+import { applyDestination, applyModeForUrl, isManualOffer } from "@/lib/applications/applyMode";
 import { createApplicationForProfile } from "@/lib/applications/create";
+import { linkKey } from "@/lib/applications/linkKey";
 import { appendNote } from "@/lib/applications/notes";
 import { computeMatchScore } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
+import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
-import { normalizePreferenceKey } from "@/lib/preferences/kinds";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
+import { companyKey as companyKeyOf } from "./company";
+import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
     SENIORITY_POLICIES,
     WORK_MODES,
     checkEligibility,
+    mentionsPhrase,
     type EligibilityRules,
     type SeniorityPolicy,
     type WorkMode,
@@ -29,19 +33,31 @@ import {
     mapLimit,
     parseAtsBoard,
     type AggregatorSource,
+    type AtsListing,
     type AtsSource,
     type IngestedJob,
 } from "./sources";
-import { saveSearchRun } from "./record";
+import type { ListingStore } from "./listingStore";
+import { saveFailedSearchRun, saveSearchRun } from "./record";
 import { requirementsSection } from "./stack";
-import { emptySourceStats, sourceLabel, sourceOf, type IngestedOfferInput, type RunTrigger, type SourceStats } from "./stats";
+import {
+    REMEMBERED_DECISIONS,
+    DUPLICATE_REASON_PREFIX,
+    emptySourceStats,
+    sourceLabel,
+    sourceOf,
+    type IngestedOfferInput,
+    type RunTrigger,
+    type SourceStats,
+} from "./stats";
 import { buildNotes } from "./summary";
 
 /**
  * Pedidos compartidos entre los usuarios de una misma búsqueda: cada portal se consulta una
  * sola vez aunque lo usen muchos, para no castigar sus APIs ni el tiempo de la función.
+ * Los portales no dicen qué tienen publicado en total: su `openIds` va siempre en null.
  */
-export type FetchCache = Map<string, Promise<IngestedJob[]>>;
+export type FetchCache = Map<string, Promise<AtsListing>>;
 
 export interface SearchSettingsInput {
     sources: string[];
@@ -51,7 +67,7 @@ export interface SearchSettingsInput {
     workModes: string[];
     seniorityPolicy: string;
     minRelocationSalaryUsd: number | null;
-    /** Match desde el que una oferta sin advertencias y con formulario externo entra aprobada; null = nunca. */
+    /** Match desde el que una oferta sin advertencias y con el formulario en un ATS conocido entra aprobada; null = nunca. */
     autoApproveMinScore?: number | null;
     /** Sueldo mínimo (USD por mes): una oferta que publica menos se descarta; null = no mirar. */
     minSalaryUsdMonthly?: number | null;
@@ -86,6 +102,8 @@ export interface SearchRunResult {
     autoApproved: number;
     /** Pasan los filtros pero la cola ya estaba llena: entran en la próxima búsqueda. */
     deferred: number;
+    /** Pasaron los filtros pero no se pudieron guardar; el motivo queda en la oferta y en `errors`. */
+    failed: number;
     /** Ofertas de la cuenta que ya no están publicadas en su ATS y se descartaron. */
     closed: number;
     /** Ofertas de la cuenta a las que se les sumó el formulario directo porque llegaron de nuevo desde su ATS. */
@@ -101,6 +119,8 @@ export interface SearchRunResult {
 
 // Lo que se muestra en "Probar filtros"; más que esto no se llega a revisar a mano
 const MAX_DECISIONS = 200;
+/** Ofertas que no se pudieron guardar que se detallan en los errores de la corrida; las demás solo se cuentan. */
+const MAX_SAVE_ERRORS = 5;
 
 /** Categorías que forman el stack: si el título nombra alguna tecnología, al menos una tiene que estar en el CV. */
 const STACK_CATEGORIES = new Set<string>(["LENGUAJE", "FRAMEWORK", "DATOS", "CLOUD_DEVOPS"]);
@@ -110,18 +130,12 @@ const MIN_REQUIRED_STACK = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Ventana en la que una oferta de la misma empresa y el mismo título cuenta como repetida. */
 const DUPLICATE_WINDOW_DAYS = 45;
-/** Ventana del tope de ofertas por empresa. */
-const COMPANY_WINDOW_DAYS = 30;
-/** Estados que cuentan para el tope por empresa: lo que ya está en la cola o se envió. */
-const COUNTED_STATUSES = new Set(["READY", "APPROVED", "NEEDS_USER", "APPLIED", "INTERVIEW"]);
 /** Estados en los que una oferta repetida puede recibir el formulario directo, o darse por cerrada. */
 const OPEN_STATUSES = ["READY", "APPROVED"] as const;
-const DEFAULT_MAX_PER_COMPANY = 2;
 /** Empresas (ATS) que se consultan a la vez: un usuario puede seguir hasta 30 y cada una es un pedido o más. */
 const BOARD_CONCURRENCY = 5;
 
 const ingestKey = (job: IngestedJob) => `${job.source}:${job.externalId}`;
-const companyKeyOf = (company: string | null | undefined) => (company?.trim() ? normalizePreferenceKey(company) : null);
 const isAtsSource = (source: string): source is AtsSource => (ATS_SOURCES as readonly string[]).includes(source);
 
 /** Reglas de los filtros a partir de lo guardado; un valor desconocido vuelve al de por defecto. */
@@ -140,7 +154,7 @@ function toRules(settings: SearchSettingsInput, preferences: PreferenceRules): E
     };
 }
 
-function cached(cache: FetchCache, key: string, load: () => Promise<IngestedJob[]>): Promise<IngestedJob[]> {
+function cached(cache: FetchCache, key: string, load: () => Promise<AtsListing>): Promise<AtsListing> {
     let pending = cache.get(key);
     if (!pending) {
         pending = load();
@@ -153,15 +167,55 @@ function cached(cache: FetchCache, key: string, load: () => Promise<IngestedJob[
 interface RecentApplication {
     id: string;
     source: string | null;
+    externalId: string | null;
     status: string;
     applyUrl: string | null;
     company: string | null;
     jobTitle: string;
     date: Date;
+    appliedAt: Date | null;
 }
+
+/** Lo que hace falta de una postulación reciente para decidir si una oferta nueva es la misma búsqueda. */
+type RecentPosting = Pick<RecentApplication, "id" | "source" | "externalId" | "status" | "applyUrl">;
 
 /** La misma búsqueda publicada en dos portales: misma empresa y mismo título sin nivel ni ruido. */
 const duplicateKey = (companyKey: string, core: string) => `${companyKey}|${core}`;
+
+/** El board de un ATS dentro del id de una oferta: "greenhouse:acme:123" → "greenhouse:acme"; null si vino de un portal. */
+function atsBoardOf(externalId: string | null | undefined): string | null {
+    const [source, board, id] = (externalId ?? "").split(":");
+    return isAtsSource(source) && board && id ? `${source}:${board}` : null;
+}
+
+/**
+ * Dos publicaciones del mismo board de un ATS con ids distintos son dos vacantes (otro equipo, otra sede) aunque
+ * se llamen igual. Entre portales distintos no hay forma de saberlo y se toma como la misma búsqueda.
+ */
+function isOtherPosting(existing: RecentPosting, externalId: string): boolean {
+    const board = atsBoardOf(externalId);
+    return board !== null && board === atsBoardOf(existing.externalId) && existing.externalId !== externalId;
+}
+
+export interface SearchRunOptions {
+    dryRun?: boolean;
+    now?: Date;
+    /** Corta la corrida: deja de evaluar, de escribir en la cuenta y de empezar pedidos nuevos a las fuentes. */
+    signal?: AbortSignal;
+    /**
+     * Corta también los pedidos que estén en vuelo. Solo cuando `cache` es de esta corrida: si lo comparten otras
+     * (los perfiles del cron), cortar una les cortaría el pedido a las demás.
+     */
+    abortRequests?: boolean;
+    /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
+    listings?: Pick<ListingStore, "get" | "set">;
+    /**
+     * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse") y la clave del pedido
+     * ("greenhouse:acme"; la misma del caché). Si tira, esa fuente no se consulta y queda anotada como caída con ese
+     * mensaje; las demás siguen.
+     */
+    admit?: (source: string, key: string) => Promise<void>;
+}
 
 /**
  * Busca ofertas para un perfil y deja en la cola (READY) las que encajan con sus puestos y su CV
@@ -171,7 +225,7 @@ export async function runJobSearch(
     profileId: string,
     settings: SearchSettingsInput,
     cache: FetchCache = new Map(),
-    opts: { dryRun?: boolean; now?: Date; signal?: AbortSignal } = {}
+    opts: SearchRunOptions = {}
 ): Promise<SearchRunResult> {
     const now = opts.now ?? new Date();
     const result: SearchRunResult = {
@@ -182,6 +236,7 @@ export async function runJobSearch(
         created: 0,
         autoApproved: 0,
         deferred: 0,
+        failed: 0,
         closed: 0,
         enriched: 0,
         decisions: [],
@@ -208,27 +263,48 @@ export async function runJobSearch(
         (AGGREGATOR_SOURCES as readonly string[]).includes(source)
     );
     const boards = settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null);
+    const requestSignal = opts.abortRequests ? opts.signal : undefined;
+    /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
+    const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>
+        cached(cache, key, async () => {
+            const stored = opts.listings?.get(key);
+            if (stored) return stored;
+            await opts.admit?.(source, key);
+            const listing = await fetchListing();
+            // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
+            requestSignal?.throwIfAborted();
+            opts.listings?.set(key, listing);
+            return listing;
+        });
     const requests = [
         ...aggregators.map((source) => ({
             label: source,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
-                cached(cache, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, () =>
-                    fetchAggregator(source, terms)
-                ),
+                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
+                    jobs: await fetchAggregator(source, terms, requestSignal),
+                    openIds: null,
+                })),
         })),
         ...boards.map(({ source, board }) => ({
             label: `${source}:${board}`,
-            load: () => cached(cache, `${source}:${board}`, () => fetchAtsBoard(source, board)),
+            load: () => listingOf(source, `${source}:${board}`, () => fetchAtsBoard(source, board, requestSignal)),
         })),
     ];
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
     const sourceStats = (label: string) => (result.bySource[label] ??= emptySourceStats());
+    // Lo que cada board de ATS publica hoy, cuando su lista vino completa: contra eso se cierran las que ya no están
+    const published = new Map<string, string[]>();
     const loadRequest = async (request: (typeof requests)[number]) => {
         const stats = sourceStats(request.label);
         try {
-            return await request.load();
+            // Una corrida cortada no empieza consultas nuevas. Va antes de tocar el caché de la corrida: un pedido
+            // rechazado por este corte no tiene que quedarle a los otros perfiles que lo comparten
+            opts.signal?.throwIfAborted();
+            const { jobs, openIds } = await request.load();
+            if (openIds) published.set(request.label, openIds);
+            return jobs;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             stats.error = message;
@@ -252,37 +328,76 @@ export async function runJobSearch(
     result.fetched = unique.size;
 
     // 2. Lo que ya está en la cuenta (por id de la fuente o por link) y lo reciente, para detectar repetidas
-    //    entre portales y contar cuántas ofertas de cada empresa ya entraron
+    //    entre portales y contar cuántas ofertas de cada empresa ya entraron.
+    //    De la cuenta se leen, una sola vez por corrida, las mismas tres columnas cortas contra las que compara la
+    //    creación (como mucho LIMITS.applicationsPerProfile filas): así una repetida se reconoce por la clave del
+    //    link y no solo por el link exacto, sin una consulta por oferta.
     const jobs = Array.from(unique.values());
-    const [existing, recent] = await Promise.all([
+    const duplicateSince = new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS);
+    const companySince = companyWindowStart(now);
+    const [existing, remembered, recent] = await Promise.all([
         prisma.jobApplication.findMany({
+            where: { profileId },
+            select: { externalId: true, link: true, applyUrl: true },
+            take: LIMITS.applicationsPerProfile,
+        }),
+        // Lo que ya pasó por la cuenta según las búsquedas anteriores, siga estando o no: una postulación borrada
+        // (incluso ya enviada) volvía a entrar al día siguiente mientras la oferta siguiera publicada
+        prisma.ingestedOffer.findMany({
             where: {
                 profileId,
-                OR: [{ externalId: { in: jobs.map(ingestKey) } }, { link: { in: jobs.map((job) => job.url) } }],
+                decision: { in: [...REMEMBERED_DECISIONS] },
+                // Una repetida no se recuerda: pasada la ventana de repetidas se vuelve a evaluar. El reason null va
+                // aparte porque el NOT de Prisma deja afuera los null.
+                AND: [{ OR: [{ reason: null }, { NOT: { reason: { startsWith: DUPLICATE_REASON_PREFIX } } }] }],
+                OR: [{ externalId: { in: jobs.map(ingestKey) } }, { url: { in: jobs.map((job) => job.url) } }],
             },
-            select: { externalId: true, link: true },
+            select: { externalId: true, url: true },
         }),
         prisma.jobApplication.findMany({
-            where: { profileId, date: { gte: new Date(now.getTime() - DUPLICATE_WINDOW_DAYS * DAY_MS) } },
-            select: { id: true, source: true, status: true, applyUrl: true, company: true, jobTitle: true, date: true },
+            // Lo cargado hace poco y, para el tope por empresa, lo que se envió hace poco aunque se haya cargado antes
+            where: { profileId, OR: [{ date: { gte: duplicateSince } }, { appliedAt: { gte: companySince } }] },
+            select: {
+                id: true, source: true, externalId: true, status: true, applyUrl: true,
+                company: true, jobTitle: true, date: true, appliedAt: true,
+            },
         }),
     ]);
     const seen = new Set(existing.flatMap((app) => [app.externalId, app.link].filter(Boolean)));
+    // La misma regla que la creación (DUPLICATE_LINK): el link de la oferta nueva, por su clave, contra la
+    // publicación y el formulario de las que ya están. Otra escritura del mismo link (barra final, parámetros de
+    // seguimiento, http, www) pasaba este control, gastaba la evaluación y la creación la rechazaba igual.
+    const accountLinkKeys = new Set(
+        existing.flatMap((app) => [app.link, app.applyUrl].filter((url): url is string => !!url)).map(linkKey)
+    );
+    const passedThrough = new Set(remembered.flatMap((offer) => [offer.externalId, offer.url]));
 
     const companyCounts = new Map<string, number>();
-    const recentIndex = new Map<string, Pick<RecentApplication, "id" | "source" | "status" | "applyUrl">>();
-    const companySince = now.getTime() - COMPANY_WINDOW_DAYS * DAY_MS;
+    const recentIndex = new Map<string, RecentPosting[]>();
+    const indexPosting = (key: string, posting: RecentPosting) => {
+        const postings = recentIndex.get(key);
+        if (postings) postings.push(posting);
+        else recentIndex.set(key, [posting]);
+    };
     for (const app of recent as RecentApplication[]) {
         const companyKey = companyKeyOf(app.company);
         if (!companyKey || !app.jobTitle) continue;
-        if (COUNTED_STATUSES.has(app.status) && app.date && app.date.getTime() >= companySince) {
-            companyCounts.set(companyKey, (companyCounts.get(companyKey) ?? 0) + 1);
-        }
+        if (countsForCompanyCap(app, companySince)) companyCounts.set(companyKey, (companyCounts.get(companyKey) ?? 0) + 1);
+        // Una cargada antes de la ventana de repetidas está acá solo porque se envió hace poco
+        if (app.date && app.date.getTime() < duplicateSince.getTime()) continue;
         const { core } = await classifyJobTitle(app.jobTitle);
-        const key = duplicateKey(companyKey, core);
-        if (!recentIndex.has(key)) recentIndex.set(key, app);
+        indexPosting(duplicateKey(companyKey, core), app);
     }
     const maxPerCompany = settings.maxPerCompanyPerMonth ?? DEFAULT_MAX_PER_COMPANY;
+    // Las empresas a evitar se guardan como las escribió el usuario: se llevan a la misma clave que usa el tope,
+    // para que "Mercado Libre" también evite al board "mercadolibre"
+    const avoidCompanies = new Set(Array.from(preferences.avoidCompanyKeys, (company) => companyKeyOf(company)));
+    // Una tecnología a evitar que el diccionario no conoce ("Salesforce Apex") no tiene id que comparar:
+    // se busca como está escrita, como palabras enteras
+    const avoidTechPhrases: string[] = [];
+    for (const name of preferences.avoidTechNames) {
+        if ((await detectKeywords(name)).length === 0) avoidTechPhrases.push(name);
+    }
 
     const cvKeywordIds = (
         await prisma.cVKeyword.findMany({ where: { cvId: activeCv.id }, select: { keywordId: true } })
@@ -317,14 +432,10 @@ export async function runJobSearch(
         if (offer.decision === "REJECTED") stats.rejected++;
         if (offer.decision === "QUEUED" || offer.decision === "PASSES") stats.passed++;
     };
-    const decide = (
-        job: IngestedJob,
-        role: Pick<IngestedOfferInput, "roleName" | "seniority">,
-        decision: Pick<SearchDecision, "status" | "reason" | "score" | "summary" | "autoApproved">
-    ) => {
+    type Decision = Pick<SearchDecision, "status" | "reason" | "score" | "summary" | "autoApproved">;
+    /** Anota la oferta y la suma a la lista de decisiones, sin contarla: cada camino lleva su propio contador. */
+    const note = (job: IngestedJob, role: Pick<IngestedOfferInput, "roleName" | "seniority">, decision: Decision) => {
         record(job, { ...role, decision: decision.status, reason: decision.reason, score: decision.score });
-        if (decision.status === "REJECTED") result.filtered++;
-        else passed++;
         if (result.decisions.length < MAX_DECISIONS) {
             result.decisions.push({
                 externalId: ingestKey(job),
@@ -336,6 +447,13 @@ export async function runJobSearch(
             });
         }
     };
+    const decide = (job: IngestedJob, role: Pick<IngestedOfferInput, "roleName" | "seniority">, decision: Decision) => {
+        note(job, role, decision);
+        if (decision.status === "REJECTED") result.filtered++;
+        else passed++;
+    };
+    // Las que no se pudieron guardar van aparte de los pedidos que fallaron: el resumen nombra las fuentes caídas
+    const saveErrors: string[] = [];
 
     for (const job of jobs) {
         // Si la corrida se soltó por tardar demasiado, no sigue escribiendo en la cuenta
@@ -346,23 +464,26 @@ export async function runJobSearch(
             continue;
         }
 
-        const { roleName, seniority: titleSeniority, core } = await classifyJobTitle(job.title);
+        const { roleName, seniority: titleSeniority, highestSeniority, core } = await classifyJobTitle(job.title);
         const companyKey = companyKeyOf(job.company);
 
         // La misma búsqueda ya llegó por otro portal: no se duplica. Si la que está no tiene el formulario y
         // esta viene del ATS de la empresa, se le suma el link directo.
-        const duplicate = companyKey ? recentIndex.get(duplicateKey(companyKey, core)) : undefined;
+        const duplicate = companyKey
+            ? recentIndex.get(duplicateKey(companyKey, core))?.find((posting) => !isOtherPosting(posting, ingestKey(job)))
+            : undefined;
         if (duplicate) {
             record(job, {
                 roleName,
                 seniority: titleSeniority,
                 decision: "IN_ACCOUNT",
-                reason: `Repetida: ya está desde ${sourceLabel(duplicate.source)}`,
+                reason: `${DUPLICATE_REASON_PREFIX}: ya está desde ${sourceLabel(duplicate.source)}`,
                 score: null,
             });
             const canEnrich = (OPEN_STATUSES as readonly string[]).includes(duplicate.status) && !duplicate.applyUrl && isAtsSource(job.source) && job.applyUrl;
             if (canEnrich && !opts.dryRun) {
                 const current = await prisma.jobApplication.findUnique({ where: { id: duplicate.id }, select: { notes: true } });
+                opts.signal?.throwIfAborted();
                 await prisma.jobApplication.update({
                     where: { id: duplicate.id },
                     data: {
@@ -373,6 +494,14 @@ export async function runJobSearch(
                 duplicate.applyUrl = job.applyUrl;
                 result.enriched++;
             }
+            continue;
+        }
+
+        // Ya pasó por la cuenta y el usuario la borró, o está en la cuenta con el link escrito de otra forma (o como
+        // formulario de otra oferta): no entra. Va después de las repetidas para que una copia que llega del ATS
+        // siga sumándole el formulario directo a la que está en la cuenta.
+        if (passedThrough.has(ingestKey(job)) || passedThrough.has(job.url) || accountLinkKeys.has(linkKey(job.url))) {
+            record(job, { roleName, seniority: titleSeniority, decision: "IN_ACCOUNT", reason: null, score: null });
             continue;
         }
 
@@ -393,18 +522,22 @@ export async function runJobSearch(
                 title: job.title,
                 location: job.location,
                 description,
-                seniority: titleSeniority,
+                // Con un rango de niveles ("Sr/Ssr") el título no tiene nivel, pero los filtros miran el más alto
+                seniority: titleSeniority ?? highestSeniority,
                 seniorityHint: job.seniorityHint,
+                roleName,
                 salaryUsdMonthly: job.salaryUsdMonthly,
                 salaryMaxUsdMonthly: job.salaryMaxUsdMonthly,
             },
             rules
         );
-        const role = { roleName, seniority: eligibility.seniority ?? titleSeniority };
+        // El nivel que se guarda no es el más alto de un rango: ese título queda con el que diga el portal, o sin nivel
+        const rangeOnly = titleSeniority === null && highestSeniority !== null;
+        const role = { roleName, seniority: rangeOnly ? job.seniorityHint ?? null : eligibility.seniority ?? titleSeniority };
         const reject = (reason: string, score: number | null = null) =>
             decide(job, role, { status: "REJECTED", reason, score, summary: eligibility.summary });
 
-        if (companyKey && preferences.avoidCompanyKeys.has(companyKey)) {
+        if (companyKey && avoidCompanies.has(companyKey)) {
             reject(`Evitás ${job.company}`);
             continue;
         }
@@ -419,35 +552,47 @@ export async function runJobSearch(
             continue;
         }
 
-        // El stack del título no descarta por sí solo (con IA, un lenguaje nuevo no es un impedimento);
-        // solo cuenta para las tecnologías que el usuario evita
-        const titleStack = (await detectKeywords(job.title)).filter((keyword) => STACK_CATEGORIES.has(keyword.category));
-
-        // Lo que la sección de requisitos nombra es lo que de verdad piden: si ninguna está en el CV, es otro stack
-        const section = requirementsSection(description);
-        const requiredStack = section ? (await detectKeywords(section)).filter((keyword) => STACK_CATEGORIES.has(keyword.category)) : [];
-        const avoidedTech = [...titleStack, ...requiredStack].find((keyword) => preferences.avoidTechKeywordIds.has(keyword.id));
+        // Una tecnología que el usuario evita descarta la oferta la nombre donde la nombre, en el título o en
+        // cualquier parte de la descripción. Cuentan las tecnologías (también las herramientas), no las metodologías
+        // ni las habilidades blandas: casi todos los avisos nombran alguna.
+        const keywords = await detectKeywords(description);
+        const avoidedTech =
+            [...(await detectKeywords(job.title)), ...keywords].find(
+                (keyword) => isTechnologyCategory(keyword.category) && preferences.avoidTechKeywordIds.has(keyword.id)
+            )?.name ?? avoidTechPhrases.find((name) => mentionsPhrase(job.title, name) || mentionsPhrase(description, name));
         if (avoidedTech) {
-            reject(`Evitás ${avoidedTech.name}`);
+            reject(`Evitás ${avoidedTech}`);
             continue;
         }
+
+        // El stack del título no descarta por sí solo (con IA, un lenguaje nuevo no es un impedimento). Lo que la
+        // sección de requisitos nombra es lo que de verdad piden: si ninguna está en el CV, es otro stack
+        const section = requirementsSection(description);
+        const requiredStack = section ? (await detectKeywords(section)).filter((keyword) => STACK_CATEGORIES.has(keyword.category)) : [];
         if (requiredStack.length >= MIN_REQUIRED_STACK && !requiredStack.some((keyword) => cvKeywordSet.has(keyword.id))) {
             reject(`Los requisitos piden ${requiredStack.slice(0, 4).map((keyword) => keyword.name).join(", ")}`);
             continue;
         }
 
-        const keywords = await detectKeywords(description);
         const score = computeMatchScore(keywords, cvKeywordIds);
         if (score === null || score < eligibility.minScore) {
             reject(score === null ? "Sin keywords para comparar con el CV" : `Match ${score}% (mínimo ${eligibility.minScore}%)`, score);
             continue;
         }
 
-        const applyMode = applyModeForUrl(job.applyUrl ?? job.url);
+        // Quién la envía sale de la misma regla que usa la creación (isManualOffer): alcanza con que la publicación
+        // o el formulario estén en un portal manual. Mirando un solo link, una oferta publicada en un portal manual
+        // con el formulario en otro dominio entraba aprobada y se guardaba como "la envía el usuario".
+        const applyMode = isManualOffer(job.url, job.applyUrl) ? "UNSUPPORTED" : applyModeForUrl(job.applyUrl ?? job.url);
+        // Sin revisión solo entra lo que tiene un destino conocido: la oferta llegó del ATS de la empresa o el portal
+        // dio el formulario aparte y está en un ATS de la lista. En el resto, a dónde lleva el aviso lo decide quien
+        // lo publicó (o el link ni siquiera se pudo leer): eso pasa por la cola.
+        const knownDestination = isAtsSource(job.source) || (!!job.applyUrl && applyDestination(job.applyUrl).knownAts);
         const autoApprove =
             settings.autoApproveMinScore != null &&
             score >= settings.autoApproveMinScore &&
             applyMode === "EXTERNAL_FORM" &&
+            knownDestination &&
             eligibility.warnings.length === 0;
         const passes = { status: "PASSES" as const, reason: null, score, summary: eligibility.summary, autoApproved: autoApprove };
 
@@ -470,7 +615,7 @@ export async function runJobSearch(
             .filter((keyword) => STACK_CATEGORIES.has(keyword.category) && !cvKeywordSet.has(keyword.id))
             .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
             .map((keyword) => keyword.name);
-        const created = await createApplicationForProfile(profileId, {
+        const input = {
             jobTitle: job.title,
             jobDescription: description,
             link: job.url,
@@ -485,7 +630,13 @@ export async function runJobSearch(
             notes: buildNotes({ summary: eligibility.summary, publishedAt: job.publishedAt, score, missing, warnings: eligibility.warnings }, now),
             positionTitle: roleName,
             detectedWords: [],
-        });
+        };
+        // La aprobación automática queda anotada como tal: no la dio el usuario ni el agente. Lo de arriba espera
+        // al diccionario: si la corrida se soltó mientras tanto, no se crea.
+        opts.signal?.throwIfAborted();
+        const created = autoApprove
+            ? await createApplicationForProfile(profileId, input, { approvedBy: "AUTO" })
+            : await createApplicationForProfile(profileId, input);
         if (!created.ok) {
             // Sin lugar (por cantidad o por espacio) no tiene sentido seguir probando con el resto
             if (created.code === "LIMIT_REACHED" || created.code === "STORAGE_FULL") {
@@ -495,18 +646,40 @@ export async function runJobSearch(
                 decide(job, role, passes);
                 continue;
             }
-            // No se pudo crear: como no quedó en la cuenta, se vuelve a intentar en la próxima búsqueda
-            record(job, { ...role, decision: "PASSES", reason: null, score });
+            if (created.code === "DUPLICATE_LINK") {
+                // Ya está en la cuenta y la lectura del principio no la vio (se cargó mientras corría la búsqueda,
+                // por ejemplo). No es una falla ni un error para mostrar: no es nueva ni de las que había que
+                // evaluar, así que sale de esas cuentas y queda anotada como ya en la cuenta, que es lo que hace
+                // que la búsqueda siguiente no la vuelva a intentar
+                result.fresh--;
+                result.matchedRole--;
+                statsOf(job).fresh--;
+                statsOf(job).matchedRole--;
+                seen.add(job.url);
+                accountLinkKeys.add(linkKey(job.url));
+                record(job, { ...role, decision: "IN_ACCOUNT", reason: null, score: null });
+                continue;
+            }
+            // No se pudo guardar: queda dicho por qué, en la oferta y en los errores de la corrida. Antes figuraba
+            // como "pasa los filtros" para siempre, sin que ningún número lo contara.
+            result.failed++;
+            if (saveErrors.length < MAX_SAVE_ERRORS) saveErrors.push(`No se pudo guardar la oferta ${ingestKey(job)}: ${created.message}`);
+            note(job, role, { status: "REJECTED", reason: `No se pudo guardar: ${created.message}`, score, summary: eligibility.summary });
             continue;
         }
         result.created++;
+        // Si el mismo link llega con otro id (dos portales, la misma publicación), ya no se intenta crear de nuevo;
+        // tampoco si llega con otra escritura o si es el formulario de la que se acaba de crear
+        seen.add(job.url);
+        for (const url of [job.url, job.applyUrl]) if (url) accountLinkKeys.add(linkKey(url));
         if (autoApprove) result.autoApproved++;
         if (companyKey) {
             companyCounts.set(companyKey, perCompany + 1);
             // Si la misma búsqueda llega por otro portal en esta corrida, ya cuenta como repetida
-            recentIndex.set(duplicateKey(companyKey, core), {
+            indexPosting(duplicateKey(companyKey, core), {
                 id: created.data.application.id,
                 source: job.source,
+                externalId: ingestKey(job),
                 status: autoApprove ? "APPROVED" : "READY",
                 applyUrl: job.applyUrl,
             });
@@ -516,7 +689,11 @@ export async function runJobSearch(
 
     // 4. Las ofertas que seguíamos en un ATS y ya no aparecen en él están cerradas
     opts.signal?.throwIfAborted();
-    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, unique);
+    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, published, unique, opts.signal);
+
+    // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
+    const failedRequests = result.errors.map((error) => error.split(":")[0]);
+    result.errors.push(...saveErrors);
 
     const outcome = opts.dryRun ? `${passed} entrarían a la cola` : `${result.created} nuevas en la cola`;
     const autoApproved = result.autoApproved
@@ -524,44 +701,101 @@ export async function runJobSearch(
         : "";
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
-            (result.errors.length ? ` Fallaron: ${result.errors.map((error) => error.split(":")[0]).join(", ")}.` : "") +
+            (failedRequests.length ? ` Fallaron: ${failedRequests.join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
+            (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +
+            (result.failed > 1 ? ` ${result.failed} pasaron los filtros pero no se pudieron guardar.` : "") +
             (result.closed === 1 ? " 1 oferta que seguías ya no está publicada y se descartó." : "") +
             (result.closed > 1 ? ` ${result.closed} ofertas que seguías ya no están publicadas y se descartaron.` : "")
     );
 }
 
 /**
- * Descarta (CLOSED) las ofertas READY/APPROVED que vinieron de un ATS que respondió bien en esta búsqueda y ya
- * no las publica. Si el board falló, no se toca nada: no se sabe si la oferta sigue.
+ * Lo que la búsqueda anterior anotó de cada board, leído con cuidado: viene de una columna JSON. La anterior es la
+ * última que llegó a consultar alguna fuente: una corrida que se cortó o falló queda guardada sin fuentes y no dice
+ * nada de ningún board (si contara, un perfil que se corta seguido nunca llegaría a cerrar una oferta).
+ */
+async function previousBoardStats(profileId: string): Promise<Map<string, { fetched: number; missing: Set<string> }>> {
+    const previous = await prisma.searchRun.findFirst({
+        where: { profileId, NOT: { bySource: { equals: {} } } },
+        orderBy: { startedAt: "desc" },
+        select: { bySource: true },
+    });
+    const boards = new Map<string, { fetched: number; missing: Set<string> }>();
+    const bySource = previous?.bySource;
+    if (!bySource || typeof bySource !== "object" || Array.isArray(bySource)) return boards;
+    for (const [label, stats] of Object.entries(bySource)) {
+        // Si esa vez el board falló, lo que haya anotado no dice nada sobre qué estaba publicado
+        if (!stats || typeof stats !== "object" || Array.isArray(stats) || stats.error) continue;
+        const missing = Array.isArray(stats.missing) ? stats.missing.filter((id): id is string => typeof id === "string") : [];
+        boards.set(label, { fetched: typeof stats.fetched === "number" ? stats.fetched : 0, missing: new Set(missing) });
+    }
+    return boards;
+}
+
+/**
+ * Descarta (CLOSED) las ofertas READY/APPROVED que su ATS dejó de publicar. Cerrar de más le saca al usuario
+ * ofertas que ya aprobó y siguen abiertas, así que solo se cierra con evidencia firme:
+ * - el board respondió bien y mandó la lista completa de lo que publica (no alcanza con lo que se llegó a leer);
+ * - la oferta falta en dos búsquedas seguidas: la primera vez solo queda anotada en las estadísticas del board;
+ * - si el board pasó de tener ofertas a ninguna de una búsqueda a la otra, todavía no se cierra nada: es más
+ *   probable una respuesta rota que una empresa que cerró todo de golpe.
  */
 async function closeMissingBoardOffers(
     profileId: string,
     boards: { source: AtsSource; board: string }[],
     bySource: Record<string, SourceStats>,
-    fetched: Map<string, IngestedJob>
+    published: Map<string, string[]>,
+    fetched: Map<string, IngestedJob>,
+    signal?: AbortSignal
 ): Promise<number> {
-    const healthy = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error);
-    if (healthy.length === 0) return 0;
+    const complete = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error && published.has(`${source}:${board}`));
+    if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({
         where: {
             profileId,
             status: { in: [...OPEN_STATUSES] },
-            OR: healthy.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
+            OR: complete.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
         },
         select: { id: true, externalId: true },
     });
-    const stale = open.filter((app) => app.externalId && !fetched.has(app.externalId));
+
+    // Lo que hoy falta en cada board queda anotado: es lo que la búsqueda siguiente compara
+    const missing = new Map<string, { id: string; externalId: string }[]>();
+    for (const { source, board } of complete) {
+        const label = `${source}:${board}`;
+        const listed = new Set(published.get(label)!.map((id) => `${source}:${id}`));
+        const gone = open.flatMap((app) =>
+            app.externalId?.startsWith(`${label}:`) && !listed.has(app.externalId) && !fetched.has(app.externalId)
+                ? [{ id: app.id, externalId: app.externalId }]
+                : []
+        );
+        if (gone.length === 0) continue;
+        missing.set(label, gone);
+        bySource[label].missing = gone.map((app) => app.externalId);
+    }
+    if (missing.size === 0) return 0;
+
+    const previous = await previousBoardStats(profileId);
+    const stale: { id: string; externalId: string }[] = [];
+    for (const [label, gone] of missing) {
+        const before = previous.get(label);
+        if (!before) continue;
+        if (published.get(label)!.length === 0 && before.fetched > 0) continue;
+        stale.push(...gone.filter((app) => before.missing.has(app.externalId)));
+    }
     if (stale.length === 0) return 0;
 
+    // Las lecturas de arriba pueden tardar: una corrida ya soltada por tiempo no cierra nada
+    signal?.throwIfAborted();
     const { skipped } = await skipApplications(
         profileId,
         stale.map((app) => ({
             id: app.id,
             reason: "CLOSED" as const,
-            detail: `Ya no está publicada en ${sourceLabel(app.externalId!.split(":")[0])}`,
+            detail: `Ya no está publicada en ${sourceLabel(app.externalId.split(":")[0])}`,
         })),
         OPEN_STATUSES
     );
@@ -578,6 +812,8 @@ export async function runAndRecord(
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
     const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal });
+    // Si el tope venció en el último paso, el cron ya la dio por cortada y lo dejó anotado: no se pisa con el resumen
+    opts.signal?.throwIfAborted();
     const durationMs = Date.now() - startedAt;
     if (result.errors.length) console.warn(`Job search for ${profileId}:`, result.errors);
     await prisma.jobSearchSettings.update({
@@ -586,6 +822,7 @@ export async function runAndRecord(
     });
     // Las estadísticas nunca rompen la búsqueda: las ofertas ya están en la cola
     try {
+        opts.signal?.throwIfAborted();
         await saveSearchRun(profileId, trigger, result, durationMs);
     } catch (error) {
         console.error("Search stats not saved:", error);
@@ -604,6 +841,7 @@ export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { sta
  * cuando falla: va al final de la fila y se reintenta en la próxima.
  *
  * `timeoutMs` es el tope del perfil: pasado ese tiempo se lo suelta y la búsqueda colgada deja de escribir.
+ * La corrida que se corta o falla también queda en las estadísticas (saveFailedSearchRun), con lo que pasó.
  */
 export async function runScheduledSearch(
     settings: SearchSettingsInput & { profileId: string; lastRunAt: Date | null },
@@ -623,6 +861,7 @@ export async function runScheduledSearch(
         return { status: "FAILED" };
     }
 
+    const startedAt = Date.now();
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -646,6 +885,13 @@ export async function runScheduledSearch(
         await prisma.jobSearchSettings
             .updateMany({ where: { profileId }, data: { lastResult: "La búsqueda automática no llegó a terminar. Se vuelve a intentar en la próxima." } })
             .catch((saveError) => console.error("Search failure not saved:", saveError));
+        // El detalle de un error interno queda en el log de arriba: esto lo lee el usuario en sus estadísticas
+        const outcome = timedOut
+            ? `La búsqueda automática se cortó: tardó más de ${Math.round(timeoutMs / 1000)} s.`
+            : "La búsqueda automática falló antes de terminar.";
+        await saveFailedSearchRun(profileId, "CRON", outcome, Date.now() - startedAt).catch((saveError) =>
+            console.error("Failed search run not saved:", saveError)
+        );
         return { status: timedOut ? "TIMEOUT" : "FAILED" };
     } finally {
         clearTimeout(timer);

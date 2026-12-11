@@ -4,7 +4,9 @@ import prisma from "@/lib/prisma";
 import { UserRole } from "@prisma/client";
 
 export type QuotaCheckResult =
-    | { allowed: true; consumed: boolean }
+    | { allowed: true; consumed: false }
+    // `consumedAt` es el instante en que se cobró: hace falta para devolverlo al contador de ese mismo día
+    | { allowed: true; consumed: true; consumedAt: Date }
     | {
           allowed: false;
           reason: "QUOTA_EXCEEDED";
@@ -60,7 +62,7 @@ export async function checkAndConsumeQuota(
             data: { dailyAnalysesUsed: 1, dailyAnalysesDate: now },
         });
         if (firstOfDay.count === 1) {
-            return { allowed: true, consumed: true };
+            return { allowed: true, consumed: true, consumedAt: now };
         }
 
         // Mismo día: incrementa solo si todavía queda cupo
@@ -73,7 +75,7 @@ export async function checkAndConsumeQuota(
             data: { dailyAnalysesUsed: { increment: 1 }, dailyAnalysesDate: now },
         });
         if (sameDay.count === 1) {
-            return { allowed: true, consumed: true };
+            return { allowed: true, consumed: true, consumedAt: now };
         }
     }
 
@@ -89,10 +91,18 @@ export async function checkAndConsumeQuota(
 
 /**
  * Devuelve un análisis consumido (por ejemplo, si la IA falló y el usuario no recibió nada).
+ * `consumedAt` es el instante en que se cobró (lo informa checkAndConsumeQuota). El contador se reinicia
+ * con el primer análisis de cada día: si ya es el de otro día, no hay nada que devolver y descontarlo
+ * regalaría un análisis del día nuevo.
  */
-export async function refundQuota(userId: string): Promise<void> {
+export async function refundQuota(userId: string, consumedAt: Date): Promise<void> {
+    const dayStart = getStartOfDayAR(consumedAt);
     await prisma.user.updateMany({
-        where: { id: userId, dailyAnalysesUsed: { gt: 0 } },
+        where: {
+            id: userId,
+            dailyAnalysesUsed: { gt: 0 },
+            dailyAnalysesDate: { gte: dayStart, lt: new Date(dayStart.getTime() + DAY_MS) },
+        },
         data: { dailyAnalysesUsed: { decrement: 1 } },
     });
 }

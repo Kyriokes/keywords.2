@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { createAgentToken, revokeAgentToken, revokeAllAgentTokens, type AgentTokenSummary } from '@/actions/agent-token-actions'
+import { connectCommands } from '@/lib/agent/connect'
 
 interface AgentConnectProps {
     initialTokens: AgentTokenSummary[]
@@ -47,6 +48,7 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
     const [name, setName] = useState('')
     const [newToken, setNewToken] = useState<string | null>(null)
     const [isCreating, setIsCreating] = useState(false)
+    const commands = connectCommands(mcpUrl)
 
     const handleCreate = async () => {
         setIsCreating(true)
@@ -125,20 +127,30 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
 
                 {newToken && (
                     <div className="space-y-4 rounded-md border border-primary/40 p-4">
-                        <p className="text-sm font-medium">
-                            Copiá esto ahora: cuando salgas de la página no se puede volver a ver.
-                        </p>
                         <div className="space-y-2">
-                            <p className="text-sm text-muted-foreground">
-                                <strong className="text-foreground">2. Conectalo a Claude Code.</strong> Pegá este comando en una terminal:
+                            <p className="text-sm font-medium">
+                                Copiá el token ahora: cuando salgas de la página no se puede volver a ver.
                             </p>
-                            <CopyBlock
-                                text={`claude mcp add --transport http --scope user keywords ${mcpUrl} --header "Authorization: Bearer ${newToken}"`}
-                            />
+                            <CopyBlock text={newToken} />
                         </div>
                         <div className="space-y-2">
-                            <p className="text-sm text-muted-foreground">Solo el token, por si lo configurás de otra forma:</p>
-                            <CopyBlock text={newToken} />
+                            <p className="text-sm text-muted-foreground">
+                                <strong className="text-foreground">2. Conectalo a Claude Code.</strong> Pegá este comando en una
+                                terminal. Te va a pedir el token: pegalo y apretá Enter.
+                            </p>
+                            <p className="text-sm text-muted-foreground">En macOS o Linux, con bash o zsh (al pegar el token no se ve nada, es normal):</p>
+                            <CopyBlock text={commands.unix} />
+                            <p className="text-sm text-muted-foreground">En Windows, con PowerShell:</p>
+                            <CopyBlock text={commands.powershell} />
+                            <p className="text-sm text-muted-foreground">
+                                Si te equivocaste al pegar el token, corré <code>claude mcp remove keywords</code> y repetí el
+                                comando.
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                                El comando no lleva el token escrito para que no quede guardado en el historial de la terminal.
+                                Claude Code sí lo guarda, sin cifrar, en su configuración de tu usuario en esa computadora: si la
+                                compartís o dejás de usarla, revocá el token acá abajo.
+                            </p>
                         </div>
                         <div className="space-y-2">
                             <p className="text-sm text-muted-foreground">
@@ -164,7 +176,7 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
                     )}
                 </div>
                 <p className="text-sm text-muted-foreground">
-                    Cada token vence a los 90 días de creado, o antes si pasa 90 días sin usarse.
+                    Cada token vence a los 90 días de creado, lo uses o no. Si dejás de usar uno, revocalo acá.
                 </p>
                 {tokens.length === 0 ? (
                     <p className="text-sm text-muted-foreground">Todavía no generaste ninguno.</p>

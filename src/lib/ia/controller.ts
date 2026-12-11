@@ -5,6 +5,7 @@ import tryParseJsonFromText from "./helpers/tryParseJsonFromText";
 import validateAiResponse, { limitAiResponse } from "./helpers/validateAiResponse";
 import { buildPromptManual, buildPromptAuto } from "./helpers/buildPrompt";
 import { limitExcludedProviders } from "./helpers/limitExcludedProviders";
+import { ProviderTruncatedError } from "./helpers/classifyProviderError";
 import type { AiResponse, ProcessJobResult } from "./types";
 import { auth } from "@/auth";
 import prisma from "@/lib/prisma";
@@ -21,6 +22,10 @@ import { LIMITS } from "@/lib/validation";
 // la IA no responde; este tope no, así un pedido armado para fallar no se puede repetir sin límite.
 const ANALYSIS_ATTEMPTS_PER_HOUR = 30;
 const HOUR_MS = 60 * 60 * 1000;
+// Y por minuto: los proveedores limitan los pedidos por minuto y los comparten todos los usuarios,
+// así que la ráfaga de uno solo no tiene que alcanzar para agotarlos
+const ANALYSIS_ATTEMPTS_PER_MINUTE = 5;
+const MINUTE_MS = 60 * 1000;
 
 export async function processJobApplication(
     jobTitle: string,
@@ -56,9 +61,11 @@ export async function processJobApplication(
     );
 
     // ─── 2b. TOPE DE INTENTOS (independiente del resultado) ─────────────────
-    // ProcessJobResult no tiene un código propio para esto: para la UI es "probá de nuevo en un rato".
-    if (await isRateLimitedShared(`analyze:${userId}`, ANALYSIS_ATTEMPTS_PER_HOUR, HOUR_MS)) {
-        return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
+    if (
+        (await isRateLimitedShared(`analyze:${userId}`, ANALYSIS_ATTEMPTS_PER_HOUR, HOUR_MS)) ||
+        (await isRateLimitedShared(`analyze-burst:${userId}`, ANALYSIS_ATTEMPTS_PER_MINUTE, MINUTE_MS))
+    ) {
+        return { ok: false, code: "RATE_LIMITED" };
     }
 
     // ─── 3. VERIFICAR Y CONSUMIR QUOTA ──────────────────────────────────────
@@ -86,18 +93,21 @@ export async function processJobApplication(
     let raw: string;
     let providerId: string;
     try {
-        ({ text: raw, providerId } = await postToMcp(prompt, { excludeProviders }));
+        // El análisis es un JSON: cortado por el máximo de salida no se puede leer, así que no sirve
+        ({ text: raw, providerId } = await postToMcp(prompt, { excludeProviders, rejectTruncated: true }));
     } catch (err) {
         console.error("AI controller: Error connecting to AI service:", err);
 
-        // Ningún proveedor llegó a responder: se le devuelve el análisis descontado
+        // Ningún proveedor llegó a dar una respuesta entera: se le devuelve el análisis descontado.
+        // Repetirlo gratis no sale: los intentos por hora y por minuto se cuentan igual.
         if (quotaResult.consumed) {
-            await refundQuota(userId).catch((e) => console.error("Error refunding quota:", e));
+            await refundQuota(userId, quotaResult.consumedAt).catch((e) => console.error("Error refunding quota:", e));
         }
-        return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
+        // Si la respuesta quedó cortada, el servicio anda: lo que no entra es esta oferta
+        return { ok: false, code: err instanceof ProviderTruncatedError ? "AI_TRUNCATED" : "AI_SERVICE_UNAVAILABLE" };
     }
 
-    // Desde acá la IA ya respondió y el análisis queda cobrado aunque la respuesta no sirva:
+    // Desde acá la IA ya respondió entero y el análisis queda cobrado aunque la respuesta no sirva:
     // el texto de la oferta lo controla el usuario y puede forzar una respuesta inválida.
     let data: AiResponse;
     try {
@@ -108,7 +118,7 @@ export async function processJobApplication(
         data.provider = providerId;
     } catch (err) {
         console.error("AI controller: Invalid AI response:", err);
-        return { ok: false, code: "AI_SERVICE_UNAVAILABLE" };
+        return { ok: false, code: "AI_INVALID" };
     }
 
     // ─── 5. ESTANDARIZAR CONTRA EL DICCIONARIO ──────────────────────────

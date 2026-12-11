@@ -15,6 +15,28 @@ export const DECISION_LABELS: Record<OfferDecision, string> = {
     IN_ACCOUNT: "Ya estaba en tu cuenta",
 };
 
+/**
+ * Decisiones que dicen que la oferta ya pasó por la cuenta: entró a la cola o ya estaba (cargada a mano o por el
+ * agente). La búsqueda no la vuelve a traer aunque después se haya borrado la postulación. Las repetidas de otra
+ * también se guardan IN_ACCOUNT, pero no cuentan (isRememberedOffer).
+ */
+export const REMEMBERED_DECISIONS: readonly OfferDecision[] = ["QUEUED", "IN_ACCOUNT"];
+
+/**
+ * Comienzo del motivo de una oferta IN_ACCOUNT que se tomó como repetida de otra (misma empresa y título, en la ventana
+ * de repetidas). Esa no es memoria de la cuenta: pasada la ventana se vuelve a evaluar.
+ */
+export const DUPLICATE_REASON_PREFIX = "Repetida";
+
+export function isDuplicateReason(reason: string | null | undefined): boolean {
+    return !!reason?.startsWith(DUPLICATE_REASON_PREFIX);
+}
+
+/** Si una fila de IngestedOffer recuerda que la oferta pasó por la cuenta. */
+export function isRememberedOffer(offer: { decision: string; reason: string | null }): boolean {
+    return (REMEMBERED_DECISIONS as readonly string[]).includes(offer.decision) && !isDuplicateReason(offer.reason);
+}
+
 /** Qué pasó con una fuente en una búsqueda. `fetched` cuenta repetidas; `fresh`, las que no estaban en la cuenta. */
 export interface SourceStats {
     fetched: number;
@@ -23,6 +45,11 @@ export interface SourceStats {
     passed: number;
     rejected: number;
     error: string | null;
+    /**
+     * Solo en el board de un ATS: las ofertas abiertas de la cuenta (su externalId) que el board no publicó en esta
+     * búsqueda, con la lista completa. Si en la búsqueda siguiente siguen faltando, se dan por cerradas.
+     */
+    missing?: string[];
 }
 
 export function emptySourceStats(): SourceStats {

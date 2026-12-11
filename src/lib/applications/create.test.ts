@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
-    jobApplication: { count: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    jobApplication: { count: vi.fn(), findFirst: vi.fn(), findMany: vi.fn(), create: vi.fn() },
     position: { findFirst: vi.fn() },
     cV: { findFirst: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
@@ -23,11 +23,17 @@ vi.mock("@/lib/keywords/dictionary", () => ({
 
 // Categoría de cada keyword en la base: las demás son lenguajes
 const CATEGORIES: Record<string, string> = { comunicacion: "OTRA" };
+// Términos que propuso la IA y el diccionario todavía no verificó: sin categoría y sin aprobar
+const UNVERIFIED = new Set(["trabajo-en-equipo", "ingles-avanzado"]);
 vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async () => ({ roleId: "role-fs", roleName: "Full Stack Developer", seniority: null, core: "full stack" }),
 }));
 
-import { createApplicationForProfile } from "./create";
+import { createApplicationForProfile, createApplicationFromWeb } from "./create";
+
+/** Lo que el control de repetidas lee de las ofertas que el perfil ya tiene. */
+const inProfile = (...offers: { link?: string; applyUrl?: string; externalId?: string }[]) =>
+    offers.map((offer) => ({ link: offer.link ?? null, applyUrl: offer.applyUrl ?? null, externalId: offer.externalId ?? null }));
 
 const base = { jobTitle: "Full Stack Developer", jobDescription: "React y Node", detectedWords: [] };
 
@@ -35,11 +41,17 @@ beforeEach(() => {
     vi.clearAllMocks();
     db.jobApplication.count.mockResolvedValue(0);
     db.jobApplication.findFirst.mockResolvedValue(null);
+    db.jobApplication.findMany.mockResolvedValue([]);
     db.position.findFirst.mockResolvedValue(null);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.cVKeyword.findMany.mockResolvedValue([{ keywordId: "react" }]);
-    db.keyword.findMany.mockImplementation(async ({ where }: { where: { id: { in: string[] } } }) =>
-        where.id.in.map((id) => ({ id, category: CATEGORIES[id] ?? "LENGUAJE" }))
+    // Como la base: devuelve solo las columnas pedidas
+    db.keyword.findMany.mockImplementation(async ({ where, select }: { where: { id: { in: string[] } }; select: { isApproved?: boolean } }) =>
+        where.id.in.map((id) => ({
+            id,
+            category: UNVERIFIED.has(id) ? null : (CATEGORIES[id] ?? "LENGUAJE"),
+            ...(select.isApproved ? { isApproved: !UNVERIFIED.has(id) } : {}),
+        }))
     );
     detectKeywords.mockResolvedValue([{ id: "react" }, { id: "node" }]);
     resolveTerms.mockResolvedValue([]);
@@ -64,11 +76,70 @@ describe("createApplicationForProfile", () => {
         expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(50);
     });
 
+    it("los términos sin verificar que propone la IA no bajan el match", async () => {
+        // El CV tiene todo lo verificado de la oferta; la IA además propuso dos términos que el diccionario no conoce
+        detectKeywords.mockResolvedValue([{ id: "react" }]);
+        resolveTerms.mockResolvedValue(["trabajo-en-equipo", "ingles-avanzado"]);
+
+        await createApplicationForProfile("profile-1", { ...base, detectedWords: ["Trabajo en equipo", "Inglés avanzado"] });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(100);
+        // Se guardan igual como keywords de la oferta: lo único que cambia es que no cuentan para el match
+        expect(db.jobApplication.create.mock.calls[0][0].data.keywords.create).toHaveLength(3);
+    });
+
     it("con el match ya calculado (la búsqueda lo trae) no vuelve a leer las keywords del CV", async () => {
         await createApplicationForProfile("profile-1", { ...base, score: 80 });
 
         expect(db.cVKeyword.findMany).not.toHaveBeenCalled();
         expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(80);
+    });
+
+    it("anota quién aprobó una oferta que entra aprobada", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "APPROVED" }, { approvedBy: "AUTO" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.approvedBy).toBe("AUTO");
+    });
+
+    it("no anota quién aprobó si la oferta no entra aprobada", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "READY" }, { approvedBy: "AUTO" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.approvedBy).toBeNull();
+    });
+
+    it("el dominio del formulario manda en todos los ingresos: un portal manual nunca queda como formulario del agente", async () => {
+        await createApplicationForProfile("profile-1", {
+            ...base, status: "APPROVED", applyMode: "EXTERNAL_FORM", link: "https://acme.com/1", applyUrl: "https://www.linkedin.com/jobs/view/1/",
+        });
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EASY_APPLY_MANUAL", link: "https://ar.indeed.com/viewjob?jk=1" });
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EXTERNAL_FORM", link: "https://jobs.lever.co/acme/1" });
+
+        expect(db.jobApplication.create.mock.calls.map(([call]) => call.data.applyMode)).toEqual(["UNSUPPORTED", "UNSUPPORTED", "EXTERNAL_FORM"]);
+    });
+
+    it("clasifica con los links ya normalizados: uno sin esquema de un portal manual no pasa como formulario del agente", async () => {
+        await createApplicationForProfile("profile-1", { ...base, applyMode: "EXTERNAL_FORM", link: "www.linkedin.com/jobs/view/123" });
+        await createApplicationForProfile("profile-1", {
+            ...base, applyMode: "EXTERNAL_FORM", link: "https://acme.com/1", applyUrl: "ar.indeed.com/viewjob?jk=1",
+        });
+
+        const [first, second] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(first).toMatchObject({ link: "https://www.linkedin.com/jobs/view/123", applyMode: "UNSUPPORTED" });
+        expect(second).toMatchObject({ applyUrl: "https://ar.indeed.com/viewjob?jk=1", applyMode: "UNSUPPORTED" });
+    });
+
+    it("alcanza con que la publicación o el formulario estén en un portal manual para que la envíe el usuario", async () => {
+        await createApplicationForProfile("profile-1", {
+            ...base, applyMode: "EXTERNAL_FORM", link: "https://www.linkedin.com/jobs/view/1/", applyUrl: "https://acme.com/careers/1",
+        });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.applyMode).toBe("UNSUPPORTED");
+    });
+
+    it("una postulación del historial, sin modo, no se clasifica por el dominio", async () => {
+        await createApplicationForProfile("profile-1", { ...base, status: "APPLIED", link: "https://www.linkedin.com/jobs/view/1/" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.applyMode).toBeUndefined();
     });
 
     it("hace los controles previos en paralelo, no uno detrás de otro", async () => {
@@ -98,12 +169,72 @@ describe("createApplicationForProfile", () => {
         await expect(createApplicationForProfile("profile-1", base)).resolves.toMatchObject({ ok: false, code: "LIMIT_REACHED" });
 
         db.jobApplication.count.mockResolvedValue(0);
-        db.jobApplication.findFirst.mockResolvedValue({ id: "old" });
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://acme.com/1" }));
         await expect(createApplicationForProfile("profile-1", { ...base, link: "https://acme.com/1" })).resolves.toMatchObject({
             ok: false,
             code: "DUPLICATE_LINK",
         });
         expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+
+    it("la misma oferta con otra escritura del link no entra dos veces", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://boards.greenhouse.io/acme/jobs/123" }));
+
+        for (const link of [
+            "https://boards.greenhouse.io/acme/jobs/123?gh_src=abc",
+            "http://boards.greenhouse.io/acme/jobs/123/",
+            "https://Boards.Greenhouse.io/acme/jobs/123?utm_source=mail",
+        ]) {
+            await expect(createApplicationForProfile("profile-1", { ...base, link }), link).resolves.toMatchObject({ ok: false, code: "DUPLICATE_LINK" });
+        }
+        expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+
+    it("tampoco entra si su link es el formulario de una oferta que ya está", async () => {
+        db.jobApplication.findMany.mockResolvedValue(
+            inProfile({ link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://jobs.lever.co/acme/abc-1/" })
+        );
+
+        await expect(createApplicationForProfile("profile-1", { ...base, link: "https://jobs.lever.co/acme/abc-1" })).resolves.toMatchObject({
+            ok: false,
+            code: "DUPLICATE_LINK",
+        });
+    });
+
+    it("dos ofertas distintas pueden compartir el formulario (la página de empleos de la empresa)", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://acme.com/careers" }));
+
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://remotive.com/remote-jobs/dev-2", applyUrl: "https://acme.com/careers" })
+        ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("un link con %, _ o barra invertida no coincide con otros por comodín ni rompe el control", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://sitio.com/empleos/123" }, { link: "https://sitio.com/empleos/abc" }));
+
+        for (const link of ["https://sitio.com/empleos/%", "https://sitio.com/empleos/a_c", "https://sitio.com/empleos/nuevo\\"]) {
+            await expect(createApplicationForProfile("profile-1", { ...base, link }), link).resolves.toMatchObject({ ok: true });
+        }
+        // Los links no viajan a la base como patrón de búsqueda: se leen los del perfil y se comparan acá
+        for (const [query] of db.jobApplication.findMany.mock.calls) expect(query.where).toEqual({ profileId: "profile-1" });
+        expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("no repite una oferta que ya entró con el mismo id de la fuente, aunque el link haya cambiado", async () => {
+        db.jobApplication.findMany.mockResolvedValue(inProfile({ link: "https://boards.greenhouse.io/acme/jobs/123", externalId: "greenhouse:acme:123" }));
+
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://job-boards.greenhouse.io/acme/jobs/123", externalId: "greenhouse:acme:123" })
+        ).resolves.toMatchObject({ ok: false, code: "DUPLICATE_LINK" });
+        await expect(
+            createApplicationForProfile("profile-1", { ...base, link: "https://job-boards.greenhouse.io/acme/jobs/124", externalId: "greenhouse:acme:124" })
+        ).resolves.toMatchObject({ ok: true });
+    });
+
+    it("sin link ni id de la fuente no hay con qué comparar: no lee las ofertas del perfil", async () => {
+        await expect(createApplicationForProfile("profile-1", base)).resolves.toMatchObject({ ok: true });
+
+        expect(db.jobApplication.findMany).not.toHaveBeenCalled();
     });
 
     it("las keywords nuevas se crean a nombre del perfil, para que valga su tope diario", async () => {
@@ -116,7 +247,7 @@ describe("createApplicationForProfile", () => {
         const tx = {
             jobApplication: {
                 count: vi.fn().mockResolvedValue(0),
-                findFirst: vi.fn().mockResolvedValue(null),
+                findMany: vi.fn().mockResolvedValue([]),
                 create: vi.fn().mockResolvedValue({ id: "app-tx" }),
             },
         };
@@ -127,7 +258,7 @@ describe("createApplicationForProfile", () => {
         expect(result).toMatchObject({ ok: true, data: { application: { id: "app-tx" } } });
         expect(withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
         expect(tx.jobApplication.count).toHaveBeenCalledWith({ where: { profileId: "profile-1" } });
-        expect(tx.jobApplication.findFirst).toHaveBeenCalledTimes(1);
+        expect(tx.jobApplication.findMany).toHaveBeenCalledTimes(1);
         expect(tx.jobApplication.create).toHaveBeenCalledTimes(1);
         expect(db.jobApplication.create).not.toHaveBeenCalled();
     });
@@ -150,12 +281,91 @@ describe("createApplicationForProfile", () => {
     });
 
     it("si otro pedido guardó el mismo link mientras tanto, no lo duplica", async () => {
-        db.jobApplication.findFirst.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: "gemela" });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce(inProfile({ link: "https://acme.com/1/" }));
 
         await expect(createApplicationForProfile("profile-1", { ...base, link: "https://acme.com/1" })).resolves.toMatchObject({
             ok: false,
             code: "DUPLICATE_LINK",
         });
+        expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+});
+
+describe("createApplicationFromWeb", () => {
+    const created = () => db.jobApplication.create.mock.calls[0][0].data;
+
+    it("no toma del pedido lo que maneja el sistema: match, fuente, id externo, nivel, notas, fecha de envío ni quién aprobó", async () => {
+        const result = await createApplicationFromWeb("profile-1", {
+            ...base,
+            status: "READY",
+            score: 100,
+            source: "greenhouse",
+            externalId: "greenhouse:acme:1",
+            seniority: "SENIOR",
+            notes: "Remoto · match 100%",
+            appliedAt: "2020-01-01T00:00:00.000Z",
+            approvedBy: "AUTO",
+        });
+
+        expect(result.ok).toBe(true);
+        // El match es el que calcula el servidor con el CV activo
+        expect(created().score).toBe(50);
+        expect(created()).toMatchObject({ status: "READY", approvedBy: null });
+        for (const field of ["source", "externalId", "notes", "seniority"]) expect(created()[field], field).toBeUndefined();
+        expect(created()).not.toHaveProperty("appliedAt");
+    });
+
+    it("lo que el usuario carga para que lo complete el agente queda aprobado por él, y quién la envía lo decide el dominio", async () => {
+        await createApplicationFromWeb("profile-1", {
+            ...base, status: "APPROVED", applyMode: "EXTERNAL_FORM", score: 100, link: "https://acme.com/1", applyUrl: "https://www.linkedin.com/jobs/view/1/",
+        });
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPROVED", applyMode: "UNSUPPORTED", link: "https://jobs.lever.co/acme/1" });
+
+        const [manual, form] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(manual).toMatchObject({ status: "APPROVED", approvedBy: "USER", applyMode: "UNSUPPORTED", score: 50 });
+        expect(form).toMatchObject({ status: "APPROVED", approvedBy: "USER", applyMode: "EXTERNAL_FORM" });
+    });
+
+    it("una postulación del historial no lleva modo de postulación aunque el pedido lo mande", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPLIED", applyMode: "EXTERNAL_FORM", link: "https://acme.com/1" });
+
+        expect(created().applyMode).toBeUndefined();
+        expect(created().approvedBy).toBeNull();
+    });
+
+    it("'Ya me postulé' deja la fecha de envío, para que aparezca entre las enviadas", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPLIED", link: "https://acme.com/1" });
+        // Sin estado, la base la deja enviada
+        await createApplicationFromWeb("profile-1", { ...base, link: "https://acme.com/2" });
+
+        for (const [call] of db.jobApplication.create.mock.calls) expect(call.data.appliedAt).toBeInstanceOf(Date);
+    });
+
+    it("una enviada con fecha (un respaldo) se envió ese día; una sin enviar no lleva fecha de envío", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, date: "2026-01-15", status: "REJECTED", link: "https://acme.com/1" });
+        await createApplicationFromWeb("profile-1", { ...base, status: "SAVED", link: "https://acme.com/2" });
+
+        const [rejected, saved] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(rejected.appliedAt.toISOString().slice(0, 10)).toBe("2026-01-15");
+        expect(saved).not.toHaveProperty("appliedAt");
+    });
+
+    it("restaurar un respaldo conserva lo que es del usuario: fecha, estado, link, empresa y keywords", async () => {
+        resolveTerms.mockResolvedValue(["kw-zig"]);
+
+        await createApplicationFromWeb("profile-1", {
+            ...base, date: "2026-01-15", status: "INTERVIEW", link: "https://acme.com/1", company: "Acme", detectedWords: ["Zig"], positionTitle: "Backend",
+        });
+
+        expect(created()).toMatchObject({ status: "INTERVIEW", link: "https://acme.com/1", company: "Acme", originalPositionTitle: "Backend" });
+        expect(created().date.toISOString().slice(0, 10)).toBe("2026-01-15");
+        expect(resolveTerms).toHaveBeenCalledWith(["Zig"], { createdByProfileId: "profile-1" });
+    });
+
+    it("rechaza un pedido que no es un objeto", async () => {
+        for (const data of [null, "texto", 7, undefined]) {
+            await expect(createApplicationFromWeb("profile-1", data)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
         expect(db.jobApplication.create).not.toHaveBeenCalled();
     });
 });

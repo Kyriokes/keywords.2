@@ -14,7 +14,7 @@ export function hashAgentToken(token: string): string {
     return createHash("sha256").update(token).digest("hex");
 }
 
-/** Un token vale 90 días desde que se crea, y también caduca si pasa 90 días sin usarse. */
+/** Un token vale 90 días desde que se crea, se use o no. */
 export const AGENT_TOKEN_TTL_MS = 90 * 24 * 60 * 60 * 1000;
 
 interface TokenDates {
@@ -30,11 +30,12 @@ export function agentTokenExpiry(token: TokenDates): Date {
     return token.expiresAt ?? new Date(token.createdAt.getTime() + AGENT_TOKEN_TTL_MS);
 }
 
-/** true si el token ya venció o si lleva 90 días sin usarse (sin uso, se cuenta desde que se creó). */
-export function isAgentTokenExpired(token: TokenDates & { lastUsedAt: Date | null }, now = new Date()): boolean {
-    if (agentTokenExpiry(token).getTime() <= now.getTime()) return true;
-    const lastActivity = token.lastUsedAt ?? token.createdAt;
-    return now.getTime() - lastActivity.getTime() > AGENT_TOKEN_TTL_MS;
+/**
+ * true si el token ya venció. No hay una caducidad aparte por falta de uso: la que había usaba el mismo plazo
+ * que el vencimiento, así que nunca podía cumplirse antes, y la app prometía una protección que no existía.
+ */
+export function isAgentTokenExpired(token: TokenDates, now = new Date()): boolean {
+    return agentTokenExpiry(token).getTime() <= now.getTime();
 }
 
 /** Los primeros caracteres del token, para identificarlo en la lista sin revelarlo. */

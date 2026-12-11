@@ -84,6 +84,23 @@ export function computrabajoAgeDays(raw: string, now: Date = new Date()): number
     return null;
 }
 
+/**
+ * El link de una tarjeta resuelto contra el sitio y sin el ancla; null si no queda en Computrabajo por https.
+ * Pegar el href al dominio dejaba que un href como "@otro.sitio/..." cambiara a dónde se pide el detalle.
+ */
+function cardUrl(href: string): string | null {
+    let url: URL;
+    try {
+        url = new URL(href, BASE_URL);
+    } catch {
+        return null;
+    }
+    // Mismo esquema, host y puerto, y sin usuario pegado adelante del host
+    if (url.origin !== BASE_URL || url.username || url.password) return null;
+    url.hash = "";
+    return url.href;
+}
+
 const CARD = /<article[^>]*class="[^"]*box_offer[^"]*"([^>]*)>([\s\S]*?)<\/article>/g;
 
 export function parseComputrabajoList(html: string, now: Date = new Date()): ComputrabajoCard[] {
@@ -92,13 +109,14 @@ export function parseComputrabajoList(html: string, now: Date = new Date()): Com
         const [, attributes, body] = match;
         const id = attributes.match(/data-id=['"]([0-9A-Za-z]+)['"]/)?.[1];
         const link = body.match(/<a class="js-o-link fc_base" href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/);
-        if (!id || !link || cards.has(id)) continue;
+        const url = link && cardUrl(link[1]);
+        if (!id || !link || !url || cards.has(id)) continue;
         const company =
             text(body.match(/<a class="fc_base t_ellipsis"[^>]*>([\s\S]*?)<\/a>/)?.[1]) ||
             text(body.match(/<p class="dIB fs16 fc_base mt5">([\s\S]*?)<\/p>/)?.[1]);
         cards.set(id, {
             id,
-            url: `${BASE_URL}${link[1].split("#")[0]}`,
+            url,
             title: text(link[2]),
             company: company || null,
             location: text(body.match(/<p class="fs16 fc_base mt5">([\s\S]*?)<\/p>/)?.[1]) || null,

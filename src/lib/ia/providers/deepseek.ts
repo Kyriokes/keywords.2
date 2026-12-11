@@ -1,4 +1,6 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 import OpenAI from "openai";
 
 export class DeepSeekProvider implements AiProvider {
@@ -11,12 +13,14 @@ export class DeepSeekProvider implements AiProvider {
     constructor(apiKey: string, model: string = "deepseek-chat") {
         this.client = new OpenAI({
             baseURL: 'https://api.deepseek.com',
-            apiKey: apiKey
+            apiKey: apiKey,
+            maxRetries: 0,
+            timeout: PROVIDER_TIMEOUT_MS,
         });
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         try {
             const completion = await this.client.chat.completions.create({
                 messages: [
@@ -24,11 +28,12 @@ export class DeepSeekProvider implements AiProvider {
                 ],
                 model: this.model,
                 temperature: 0,
-                max_tokens: 1024,
+                max_tokens: MAX_OUTPUT_TOKENS,
                 stream: false
-            });
+            }, { signal: opts.signal });
 
-            return completion.choices[0]?.message?.content || "";
+            const choice = completion.choices[0];
+            return { text: choice?.message?.content || "", truncated: choice?.finish_reason === "length" };
         } catch (error) {
             console.error("DeepSeek Provider Error:", error);
             throw error;
@@ -49,9 +54,9 @@ export class DeepSeekProvider implements AiProvider {
                 if (e.message.includes("402") || e.message.includes("Insufficient Balance")) {
                     return { ok: false, error: "Saldo insuficiente (Billing)" };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

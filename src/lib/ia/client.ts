@@ -1,19 +1,35 @@
 import { getAiProvider } from "./providers/factory";
-import type { AiProvider } from "./providers/types";
+import type { AiProvider, GenerateResult } from "./providers/types";
 import type { McpOptions } from "./types";
 import { providerManager } from "./providerManager";
-import { ProviderTimeoutError, classifyProviderError } from "./helpers/classifyProviderError";
+import { ProviderTimeoutError, ProviderTruncatedError, classifyProviderError, retryAfterMsOf } from "./helpers/classifyProviderError";
+import { PROVIDER_TIMEOUT_MS } from "./providers/limits";
 
-/** Lo que se espera a un proveedor antes de pasar al siguiente. Los SDK esperan minutos y reintentan solos. */
-export const PROVIDER_TIMEOUT_MS = 30_000;
+export { PROVIDER_TIMEOUT_MS };
 
-/** No cancela el pedido al proveedor, pero deja de esperarlo. */
-function generateWithTimeout(provider: AiProvider, prompt: string): Promise<string> {
+/**
+ * Tiempo total de un pedido con todos sus intentos. Queda por debajo del máximo de las funciones que lo
+ * llaman (60 s el análisis de una oferta; 120 s la cola y el agente, que piden hasta dos textos por carta):
+ * si la plataforma corta la función antes, el usuario se queda sin respuesta y sin que se le devuelva el intento.
+ */
+export const TOTAL_TIMEOUT_MS = 50_000;
+// Con menos tiempo que este ya no se empieza otro intento
+const MIN_ATTEMPT_MS = 5_000;
+
+/**
+ * Espera al proveedor hasta `ms`. Al vencer deja de esperarlo y además le corta el pedido:
+ * si siguiera generando se pagaría una respuesta que ya nadie va a leer.
+ */
+function generateWithTimeout(provider: AiProvider, prompt: string, ms: number): Promise<GenerateResult> {
+    const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new ProviderTimeoutError(provider.id, PROVIDER_TIMEOUT_MS)), PROVIDER_TIMEOUT_MS);
+        timer = setTimeout(() => {
+            reject(new ProviderTimeoutError(provider.id, ms));
+            controller.abort();
+        }, ms);
     });
-    return Promise.race([provider.generate(prompt), timeout]).finally(() => clearTimeout(timer));
+    return Promise.race([provider.generate(prompt, { signal: controller.signal }), timeout]).finally(() => clearTimeout(timer));
 }
 
 export async function postToMcp(
@@ -23,24 +39,37 @@ export async function postToMcp(
     const maxRetries = 5;
     let attempts = 0;
     const currentExcludes = [...(opts?.excludeProviders || [])];
+    const deadline = Date.now() + TOTAL_TIMEOUT_MS;
+    let truncated: ProviderTruncatedError | null = null;
 
     while (attempts < maxRetries) {
+        const remaining = deadline - Date.now();
+        if (remaining < MIN_ATTEMPT_MS) break;
+        const waitMs = Math.min(PROVIDER_TIMEOUT_MS, remaining);
+
         // 1. Get Provider
         const provider = getAiProvider([...currentExcludes]);
         const pid = provider.id;
 
+        let failure: unknown;
         try {
             console.log(`[Client] Attempt ${attempts + 1}: Using provider ${pid}`);
 
             // 2. Generate
-            const text = await generateWithTimeout(provider, prompt);
+            const result = await generateWithTimeout(provider, prompt, waitMs);
 
-            // 3. Success (Technical)
-            // Note: Business logic rejection happens later via API
-            providerManager.logGeneration(pid);
+            if (!result.truncated || !opts?.rejectTruncated) {
+                // 3. Success (Technical)
+                // Note: Business logic rejection happens later via API
+                providerManager.logGeneration(pid);
 
-            return { text, providerId: pid };
+                return { text: result.text, providerId: pid };
+            }
 
+            // Respondió, pero el texto quedó cortado y acá hace falta entero. No es una falla del proveedor
+            // (la respuesta no entró en el máximo de salida): no se lo pausa; se prueba con el siguiente.
+            console.error(`[Client] Provider ${pid} returned a truncated response`);
+            failure = truncated = new ProviderTruncatedError(pid);
         } catch (error) {
             console.error(`[Client] Provider ${pid} failed:`, error);
 
@@ -50,18 +79,24 @@ export async function postToMcp(
             const message = error instanceof Error ? error.message : String(error);
             const kind = classifyProviderError(error);
             if (kind === "outage") providerManager.reportFailure(pid, message);
-            else if (kind === "timeout") providerManager.reportTimeout(pid, message);
-            currentExcludes.push(pid);
+            // Un 429 es el límite de esa key: pausa corta y sin penalizarlo, y el pedido sigue con otro proveedor
+            else if (kind === "rate_limit") providerManager.reportRateLimit(pid, message, retryAfterMsOf(error));
+            // Si el intento tuvo menos tiempo porque se acababa el total, no dice nada del proveedor
+            else if (kind === "timeout" && waitMs === PROVIDER_TIMEOUT_MS) providerManager.reportTimeout(pid, message);
+            failure = error;
+        }
 
-            // getAiProvider returns Ollama as the *last* resort: if it failed there is nothing left to try.
-            if (pid === 'ollama') {
-                console.error("[Client] Fallback provider (Ollama) failed. Aborting.");
-                throw error;
-            }
+        currentExcludes.push(pid);
+
+        // getAiProvider returns Ollama as the *last* resort: if it failed there is nothing left to try.
+        if (pid === 'ollama') {
+            console.error("[Client] Fallback provider (Ollama) failed. Aborting.");
+            throw truncated ?? failure;
         }
 
         attempts++;
     }
 
-    throw new Error("All AI providers failed.");
+    // Si alguno llegó a responder y quedó cortado, eso es lo que hay que contarle a quien llamó
+    throw truncated ?? new Error("All AI providers failed.");
 }

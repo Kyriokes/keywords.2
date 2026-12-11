@@ -49,6 +49,11 @@ export interface TextToken {
     key: string;
     /** true si entre el token anterior y este hay puntuación que corta una frase. */
     breakBefore: boolean;
+    /**
+     * true si el token no es una palabra suelta sino parte de otra cosa: una sigla unida con "&"
+     * ("R&D") o la inicial de un nombre ("Juan C. Pérez"). Los alias exactos cortos no lo toman.
+     */
+    embedded?: boolean;
 }
 
 // Puntuación que separa ítems o frases: un alias de varias palabras nunca la atraviesa.
@@ -58,6 +63,42 @@ const PHRASE_BREAK = /[,;:|•·()[\]{}!?¿¡"“”]/u;
 function stripDiacritics(value: string): string {
     return value.normalize('NFD').replace(/\p{M}+/gu, '');
 }
+
+const SINGLE_LETTER = /^\p{L}$/u;
+const SINGLE_UPPERCASE_LETTER = /^\p{Lu}$/u;
+const STARTS_UPPERCASE = /^\p{Lu}/u;
+// Espacios dentro de un mismo renglón: un nombre con su inicial no se parte en dos líneas
+const SAME_LINE_SPACE = /^[^\S\r\n]+$/;
+
+/**
+ * Marca los tokens unidos por un "&". Pegado ("R&D", "P&C") es una sigla, salvo que del otro lado
+ * haya una palabra y no una letra suelta ("C&C++" son dos lenguajes); con espacios, solo si del
+ * otro lado hay una letra suelta ("R & D"): "C & C++" también son dos lenguajes.
+ */
+function markAmpersand(before: TextToken | undefined, gap: string, after: TextToken | undefined) {
+    if (!gap.includes('&')) return;
+
+    // "&" solo entre dos tokens (pegado o con espacios): sigla si del otro lado hay una letra suelta,
+    // o nada ("área R&" al final). Con otra puntuación al lado ("R&, D") se marca como antes.
+    const alone = gap.trim() === '&';
+    const glued = gap === '&';
+    const isLetter = (token: TextToken | undefined) => !!token && SINGLE_LETTER.test(token.raw);
+    const marks = (side: boolean, other: TextToken | undefined) =>
+        alone ? isLetter(other) || (glued && !other) : side;
+    if (before && marks(gap.startsWith('&'), after)) before.embedded = true;
+    if (after && marks(gap.endsWith('&'), before)) after.embedded = true;
+}
+
+/**
+ * Palabras que en un texto técnico van antes del lenguaje C o R y no son un nombre de pila:
+ * "Embedded C. Familiarity", "Advanced R. Knowledge", "Programador C. Junior".
+ */
+const LANGUAGE_CONTEXT = new Set([
+    'embedded', 'ansi', 'iso', 'advanced', 'basic', 'modern', 'native', 'standard', 'programming',
+    'language', 'lenguaje', 'programacion', 'programador', 'programadora', 'programmer', 'developer',
+    'desarrollador', 'desarrolladora', 'java', 'python', 'sql', 'objective', 'base', 'avanzado',
+    'basico', 'embebido',
+]);
 
 /**
  * Parte un texto en tokens conservando la escritura original de cada uno.
@@ -71,6 +112,9 @@ export function tokenizeText(text: string): TextToken[] {
     const tokens: TextToken[] = [];
     let previousEnd = 0;
     let previousEndedSentence = false;
+    // Letra suelta con punto, escrita después de una palabra capitalizada ("Juan C."): si lo que
+    // sigue también está capitalizado es la inicial de un nombre, no una palabra
+    let possibleInitial: TextToken | null = null;
 
     for (const match of source.matchAll(/[\p{L}\p{N}][\p{L}\p{N}+.#-]*/gu)) {
         const start = match.index ?? 0;
@@ -87,14 +131,32 @@ export function tokenizeText(text: string): TextToken[] {
             continue;
         }
 
-        tokens.push({
+        const before: TextToken | undefined = tokens[tokens.length - 1];
+        const token: TextToken = {
             raw,
             key,
             breakBefore: tokens.length > 0 && (previousEndedSentence || PHRASE_BREAK.test(gap)),
-        });
+        };
+        markAmpersand(before, gap, token);
+
+        const afterSpace = SAME_LINE_SPACE.test(gap);
+        if (possibleInitial && afterSpace && STARTS_UPPERCASE.test(raw)) {
+            possibleInitial.embedded = true;
+        }
+        possibleInitial =
+            before && afterSpace && SINGLE_UPPERCASE_LETTER.test(raw) && match[0] === `${raw}.` &&
+            STARTS_UPPERCASE.test(before.raw) &&
+            !LANGUAGE_CONTEXT.has(before.key) &&
+            // La palabra anterior no cierra una oración, salvo que sea otra inicial ("J. C. Pérez")
+            (!previousEndedSentence || SINGLE_LETTER.test(before.raw))
+                ? token
+                : null;
+
+        tokens.push(token);
         // Un token escrito con punto final ("Java.") cierra la oración
         previousEndedSentence = match[0].endsWith('.');
     }
+    markAmpersand(tokens[tokens.length - 1], source.slice(previousEnd), undefined);
 
     return tokens;
 }
@@ -107,6 +169,29 @@ export function aliasKey(term: string): string {
     return tokenizeText(term).map((token) => token.key).join('');
 }
 
+/**
+ * Un término solo con letras, números, espacios y los símbolos de los nombres técnicos (+ . # - /).
+ * Lo demás (emoji, paréntesis, comillas) se cambia por un espacio en vez de borrarse: las palabras
+ * quedan separadas igual que antes y la clave de alias del término no cambia.
+ */
+export function plainTerm(term: string): string {
+    return term
+        .normalize('NFKC')
+        .replace(/[^\p{L}\p{N}\s+.#/-]+/gu, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+}
+
+/**
+ * La escritura que se puede exigir como exacta para un nombre: el nombre mismo si en un texto
+ * queda como una sola palabra escrita así; null si no (varias palabras, o ".NET", que se lee aparte).
+ */
+export function exactSpelling(name: string): string | null {
+    const trimmed = name.trim();
+    const tokens = tokenizeText(trimmed);
+    return tokens.length === 1 && tokens[0].raw === trimmed ? trimmed : null;
+}
+
 export interface AliasEntry {
     keywordId: string;
     /**
@@ -117,6 +202,19 @@ export interface AliasEntry {
 }
 
 export type AliasIndex = Map<string, AliasEntry>;
+
+/** Largo hasta el que un alias exacto ("C", "R", "Go") se confunde con una inicial o con una sigla. */
+const SHORT_EXACT_ALIAS = 2;
+
+/** true si el token no sirve para un alias exacto corto porque es parte de otra cosa (ver `embedded`). */
+function isEmbeddedShort(token: TextToken): boolean {
+    return token.embedded === true && token.raw.length <= SHORT_EXACT_ALIAS;
+}
+
+/** true si el token es el alias exacto: la misma escritura y, si es corto, como palabra suelta. */
+export function matchesExactAlias(token: TextToken, exactText: string): boolean {
+    return token.raw === exactText && !isEmbeddedShort(token);
+}
 
 export interface Mention {
     keywordId: string;
@@ -147,7 +245,7 @@ export function findMentions(tokens: TextToken[], index: AliasIndex): Mention[] 
             if (!entry) {
                 continue;
             }
-            if (entry.exactText && (size > 1 || span[0].raw !== entry.exactText)) {
+            if (entry.exactText && (size > 1 || !matchesExactAlias(span[0], entry.exactText))) {
                 continue;
             }
 
@@ -174,7 +272,10 @@ export function matchText(text: string, index: AliasIndex): Map<string, number> 
 export interface TextIndex {
     /** Claves de todas las frases de hasta MAX_ALIAS_WORDS palabras del texto. */
     keys: Set<string>;
-    /** Tokens tal como están escritos, para los alias que exigen capitalización exacta. */
+    /**
+     * Tokens tal como están escritos, para los alias que exigen capitalización exacta.
+     * No incluye las letras sueltas que son una inicial o parte de una sigla con "&".
+     */
     rawTokens: Set<string>;
 }
 
@@ -185,7 +286,9 @@ export function buildTextIndex(text: string): TextIndex {
     const rawTokens = new Set<string>();
 
     for (let position = 0; position < tokens.length; position++) {
-        rawTokens.add(tokens[position].raw);
+        if (!isEmbeddedShort(tokens[position])) {
+            rawTokens.add(tokens[position].raw);
+        }
 
         let key = '';
         for (let size = 1; size <= MAX_ALIAS_WORDS && position + size <= tokens.length; size++) {

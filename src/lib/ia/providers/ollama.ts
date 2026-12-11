@@ -1,4 +1,6 @@
-import { AiProvider, HealthCheckResult } from "./types";
+import { AiProvider, GenerateOptions, GenerateResult, HealthCheckResult } from "./types";
+import { describeProviderError } from "../helpers/classifyProviderError";
+import { MAX_OUTPUT_TOKENS, PROVIDER_TIMEOUT_MS } from "./limits";
 
 export class OllamaProvider implements AiProvider {
     id = "ollama";
@@ -12,25 +14,26 @@ export class OllamaProvider implements AiProvider {
         this.model = model;
     }
 
-    async generate(prompt: string): Promise<string> {
+    async generate(prompt: string, opts: GenerateOptions = {}): Promise<GenerateResult> {
         const body = {
             model: this.model,
             prompt,
             temperature: 0,
-            max_tokens: 800,
+            max_tokens: MAX_OUTPUT_TOKENS,
             stream: false
         };
 
         const controller = new AbortController();
-        const timeout = 30000; // 30s timeout for local
-        const id = setTimeout(() => controller.abort(), timeout);
+        const id = setTimeout(() => controller.abort(), PROVIDER_TIMEOUT_MS);
+        // Se corta por tiempo propio (el ping no trae señal) o cuando lo pide quien llama
+        const signal = opts.signal ? AbortSignal.any([controller.signal, opts.signal]) : controller.signal;
 
         try {
             const res = await fetch(this.url, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(body),
-                signal: controller.signal,
+                signal,
             });
 
             if (!res.ok) {
@@ -40,7 +43,7 @@ export class OllamaProvider implements AiProvider {
             }
 
             const json = await res.json();
-            return json.response || "";
+            return { text: json.response || "", truncated: json.done_reason === "length" };
         } finally {
             clearTimeout(id);
         }
@@ -56,9 +59,9 @@ export class OllamaProvider implements AiProvider {
                 if (e.message.includes("fetch failed") || e.message.includes("ECONNREFUSED")) {
                     return { ok: false, error: "Servicio local no disponible (Revisa si Ollama está corriendo)" };
                 }
-                return { ok: false, error: e.message };
             }
-            return { ok: false, error: "Error desconocido" };
+            // El mensaje del SDK queda en el log; al panel va solo qué tipo de error fue
+            return { ok: false, error: describeProviderError(e) };
         }
     }
 }

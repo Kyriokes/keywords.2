@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { SENIORITY_POLICIES, WORK_MODES } from "@/lib/ingest/eligibility";
+import { MIN_AVOID_PHRASE_LENGTH, SENIORITY_POLICIES, WORK_MODES, isValidAvoidPhrase } from "@/lib/ingest/eligibility";
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
 import { SENIORITY_LEVELS } from "@/lib/positions/rules";
 import { PREFERENCE_KINDS } from "@/lib/preferences/kinds";
+import { plainTerm } from "@/lib/keywords/core";
 
 export const LIMITS = {
     title: 200,
@@ -47,28 +48,38 @@ export type ActionResult<T = undefined> =
     | { ok: true; data: T }
     | { ok: false; code: string; message: string };
 
-/**
- * Limpia una lista de términos conservando cómo están escritos: sin vacíos, sin repetidos
- * (ignorando mayúsculas), descarta los demasiado largos y recorta la lista.
- */
-export function sanitizeTerms(terms: unknown, max: number): string[] {
+/** Lista de términos sin vacíos, sin repetidos (ignorando mayúsculas), sin los demasiado largos y recortada. */
+function uniqueTerms(terms: unknown, max: number, clean: (term: string) => string): string[] {
     if (!Array.isArray(terms)) return [];
 
     const unique = new Map<string, string>();
     for (const term of terms) {
         if (unique.size >= max) break;
         if (typeof term !== "string") continue;
-        const trimmed = term.trim();
-        if (!trimmed || trimmed.length > LIMITS.keywordLength) continue;
-        const key = trimmed.toLowerCase();
-        if (!unique.has(key)) unique.set(key, trimmed);
+        const cleaned = clean(term);
+        if (!cleaned || cleaned.length > LIMITS.keywordLength) continue;
+        const key = cleaned.toLowerCase();
+        if (!unique.has(key)) unique.set(key, cleaned);
     }
     return Array.from(unique.values());
 }
 
-/** Como `sanitizeTerms`, pero devuelve todo en minúsculas. */
+/**
+ * Limpia una lista de términos conservando cómo están escritos: sin vacíos, sin repetidos
+ * (ignorando mayúsculas), descarta los demasiado largos y recorta la lista.
+ * Cada término queda solo con letras, números, espacios y + . # - / (ver `plainTerm`): un término
+ * que el diccionario no conoce se guarda como keyword nueva y su nombre lo ven otros usuarios.
+ */
+export function sanitizeTerms(terms: unknown, max: number): string[] {
+    return uniqueTerms(terms, max, plainTerm);
+}
+
+/**
+ * Como `sanitizeTerms`, pero en minúsculas y sin quitar símbolos: son textos que solo ve su
+ * dueño (keywords escritas en su CV, etiquetas de sus respuestas) y nunca crean keywords nuevas.
+ */
 export function sanitizeKeywords(keywords: unknown, max: number): string[] {
-    return sanitizeTerms(keywords, max).map((keyword) => keyword.toLowerCase());
+    return uniqueTerms(keywords, max, (keyword) => keyword.trim()).map((keyword) => keyword.toLowerCase());
 }
 
 /**
@@ -207,6 +218,35 @@ export const positionTitlesSchema = z
 export const ANSWER_MODES = ["VERBATIM", "ADAPT"] as const;
 export type AnswerMode = typeof ANSWER_MODES[number];
 
+/**
+ * Quién guardó una respuesta tipo: el usuario en la app o el agente por MCP. El agente solo cambia las suyas;
+ * una que el usuario crea o edita en la app queda como USER.
+ */
+export const TEMPLATE_ORIGINS = ["USER", "AGENT"] as const;
+export type TemplateOrigin = typeof TEMPLATE_ORIGINS[number];
+
+/**
+ * Etiquetas que el agente no puede poner en una respuesta tipo. `cv-file` marcaba la plantilla con la ruta del
+ * CV a subir: esa ruta sale solo de los archivos de CV cargados en la app, nunca de una plantilla.
+ */
+export const RESERVED_TEMPLATE_TAGS: readonly string[] = ["cv-file"];
+
+/**
+ * Clave para saber si dos respuestas tipo son de la misma pregunta: sin mayúsculas, acentos, espacios de más
+ * (también los no separables) ni la puntuación de los extremos ("¿...?", "...:", "...*"). Así una pregunta casi
+ * igual no crea otra plantilla al lado de la del usuario.
+ * Se compara en el código y no con un filtro insensible de la base, que trata % y _ como comodines y no
+ * encuentra una pregunta que tenga una barra invertida.
+ */
+export function templateQuestionKey(question: string): string {
+    return question
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .replace(/\s+/g, " ")
+        .replace(/^[¿¡\s]+|[?!:.*\s]+$/g, "")
+        .toLowerCase();
+}
+
 /** De dónde salió una respuesta enviada: plantilla tal cual, plantilla adaptada, la dio el usuario en el chat, la escribió Claude desde el CV. */
 export const ANSWER_ORIGINS = ["TEMPLATE", "ADAPTED", "NEW", "AGENT"] as const;
 export type AnswerOrigin = typeof ANSWER_ORIGINS[number];
@@ -267,11 +307,17 @@ export const searchRulesSchema = z.object({
 });
 
 /** Una preferencia del usuario: tecnología o empresa a evitar, o una frase que descarta la oferta. */
-export const preferenceSchema = z.object({
-    kind: z.enum(PREFERENCE_KINDS),
-    value: z.string().trim().min(1, "Escribí qué evitar.").max(LIMITS.preferenceValue, "El valor es demasiado largo."),
-    note: z.string().trim().max(LIMITS.notes).optional(),
-});
+export const preferenceSchema = z
+    .object({
+        kind: z.enum(PREFERENCE_KINDS),
+        value: z.string().trim().min(1, "Escribí qué evitar.").max(LIMITS.preferenceValue, "El valor es demasiado largo."),
+        note: z.string().trim().max(LIMITS.notes).optional(),
+    })
+    // Una frase de una o dos letras descartaría casi todas las ofertas sin que se note por qué
+    .refine((preference) => preference.kind !== "AVOID_PHRASE" || isValidAvoidPhrase(preference.value), {
+        path: ["value"],
+        message: `La frase tiene que tener al menos ${MIN_AVOID_PHRASE_LENGTH} caracteres: una más corta aparece adentro de otras palabras.`,
+    });
 
 /** Motivo de un descarte hecho por el usuario (en la web o en el chat). */
 export const skipReasonSchema = z.object({
@@ -281,6 +327,9 @@ export const skipReasonSchema = z.object({
 
 /** Idiomas en los que el usuario puede tener su CV; `/postular` elige el del idioma de la oferta. */
 export const CV_LANGUAGES = ["en", "es"] as const;
+
+/** Un nombre de archivo que termina en .pdf, .doc o .docx (con cualquier carpeta adelante). */
+const CV_DOCUMENT_PATH = /[^\\/]\.(pdf|docx?)$/i;
 
 /** Archivo de un CV para subir en los formularios: idioma, link público al PDF y ruta en la PC del usuario. */
 export const cvFileSchema = z.object({
@@ -302,8 +351,21 @@ export const cvFileSchema = z.object({
         .max(LIMITS.cvFilePath, "La ruta del archivo es demasiado larga.")
         // Una ruta de archivo no lleva saltos de línea ni caracteres de control
         .refine((value) => !/[\u0000-\u001f]/.test(value), "La ruta del archivo no es válida.")
+        // El agente sube ese archivo a formularios de terceros: solo puede ser un documento, no cualquier archivo de la PC
+        .refine((value) => !value || CV_DOCUMENT_PATH.test(value), "La ruta tiene que ser la de un archivo .pdf, .doc o .docx.")
         .transform((value) => value || null),
 });
+
+/**
+ * Un id que manda el navegador a una server action: un texto corto. Los tipos de TypeScript no se comprueban
+ * cuando llega el pedido, y un `undefined` o un objeto puesto en un `where` hace de filtro y alcanza todas las
+ * filas del perfil en vez de una.
+ */
+export const recordIdSchema = z.string().min(1).max(64);
+
+export function isRecordId(value: unknown): value is string {
+    return recordIdSchema.safeParse(value).success;
+}
 
 /** Primer mensaje de error de un safeParse fallido, para mostrar al usuario. */
 export function firstIssueMessage(error: z.ZodError): string {

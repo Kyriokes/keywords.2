@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { planKeywordBackfill, type PlanKeyword } from "./backfill-plan";
+import { ORPHAN_GRACE_MS, orphanKeywordWhere, planKeywordBackfill, type PlanKeyword } from "./backfill-plan";
 
 const keyword = (id: string, name: string, extra: Partial<PlanKeyword> = {}): PlanKeyword => ({
     id,
@@ -59,5 +59,39 @@ describe("planKeywordBackfill", () => {
             keyword("dict-2", "NodeJS", { isApproved: true }),
         ]);
         expect(steps).toEqual([]);
+    });
+});
+
+describe("keywords bloqueadas", () => {
+    it("una bloqueada sin alias no se fusiona con la entrada que tiene su clave: el bloqueo es del admin", () => {
+        const steps = planKeywordBackfill([
+            keyword("dict-react", "React", { isApproved: true, aliasKeys: ["react", "reactjs"] }),
+            keyword("ruido", "reactjs", { isBlocked: true }),
+        ]);
+
+        expect(steps).toEqual([]);
+    });
+
+    it("una bloqueada sin alias igual recibe el suyo, para que sus variantes sigan cayendo en ella", () => {
+        const steps = planKeywordBackfill([keyword("ruido", "Proactividad", { isBlocked: true })]);
+
+        expect(steps).toEqual([{ type: "alias", keywordId: "ruido", aliasText: "proactividad" }]);
+    });
+});
+
+describe("orphanKeywordWhere", () => {
+    it("deja afuera las bloqueadas, las verificadas y las recién creadas", () => {
+        const now = new Date("2026-05-01T12:00:00.000Z");
+
+        expect(orphanKeywordWhere(now)).toEqual({
+            isApproved: false,
+            isBlocked: false,
+            createdAt: { lt: new Date(now.getTime() - ORPHAN_GRACE_MS) },
+            jobApplications: { none: {} },
+            cvs: { none: {} },
+            // Lo que un admin desaprobó es una decisión suya: no se borra
+            OR: [{ source: null }, { source: { not: "admin" } }],
+        });
+        expect(ORPHAN_GRACE_MS).toBeGreaterThanOrEqual(10 * 60 * 1000);
     });
 });

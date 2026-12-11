@@ -49,7 +49,7 @@ El sistema está construido sobre un modelo de datos relacional robusto y altame
 - **Gestión de Estado:** Zustand (para un estado global ligero y predecible).
 - **Backend/API:** Server Actions & Route Handlers de Next.js para comunicación fluida cliente-servidor.
 - **Base de Datos:** PostgreSQL gestionado a través de Prisma ORM.
-- **Autenticación:** Auth.js (NextAuth v5 beta) para inicio de sesión seguro con OAuth (Google; LinkedIn configurado pero oculto en la UI).
+- **Autenticación:** Auth.js (NextAuth v5 beta) para inicio de sesión seguro con OAuth (Google; LinkedIn configurado pero oculto en la UI). La sesión es un JWT en una cookie: vence a los 7 días sin uso y se renueva con el uso; el rol se relee de la base cada pocos minutos y la sesión se corta si el usuario se borra. No hay revocación de una sesión puntual: cerrar sesión borra la cookie de ese navegador, pero una copia sigue valiendo hasta que vence (revocarla pediría guardar sesiones en el servidor o una versión de sesión en `User`).
 - **Integración de IA:** Patrón de Controlador de IA Unificado con selección ponderada entre Groq, Gemini, DeepSeek, OpenRouter, HuggingFace, Cerebras, Mistral y Cohere, y Ollama (IA Local) como último recurso.
 - **Procesamiento de Archivos:** `pdf2json` y `mammoth` para el análisis robusto de documentos en el servidor.
 
@@ -96,16 +96,21 @@ Los títulos de las ofertas pasan por un diccionario de roles: "React Engineer S
 
 Las semillas están en `prisma/dictionary`: `tech.json` (tecnologías, herramientas y metodologías de IT, con alias en español e inglés) y `roles.json` (roles de IT). Para cargarlas:
 ```bash
-pnpm dictionary:seed
+pnpm dictionary:seed           # simulación: informa, no escribe
+pnpm dictionary:seed --apply   # aplica los cambios
 ```
-Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin. Con `--dry-run` solo informa qué haría.
+Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin. No vuelve a aprobar lo que un admin desaprobó ni toca lo que bloqueó, y no cambia la escritura exacta de un alias que ya existe (si difiere de `tech.json`, lo informa como conflicto). Un alias de la semilla que un admin borró a mano sí se vuelve a crear: si no tiene que volver, sacalo también de `tech.json`.
 
 Si la base tiene datos anteriores al diccionario, este script los estandariza: fusiona variantes de keywords, recalcula las keywords de cada CV desde su texto, borra las que quedan sin uso y le asigna un rol a cada postulación. En simulación informa qué porcentaje de los títulos queda clasificado:
 ```bash
 pnpm dictionary:backfill           # simulación: informa, no escribe
 pnpm dictionary:backfill --apply   # aplica los cambios
 ```
-Ambos scripts muestran a qué base apuntan antes de hacer nada. Para probarlos en otra base (por ejemplo, una branch de Neon), definí `DATABASE_URL` en la terminal antes de correrlos.
+Ambos scripts muestran a qué base apuntan (host y nombre, sin credenciales) antes de hacer nada, y sin `--apply` solo simulan. Para probarlos en otra base (por ejemplo, una branch de Neon), definí `DATABASE_URL` en la terminal antes de correrlos. Si la base no es local, `--apply` no alcanza: hay que nombrarla con `--target=<host>/<base>`, tal como aparece en la línea "Base:", para que escribir ahí sea a propósito:
+```bash
+pnpm dictionary:seed --apply --target=<host>/<base>
+```
+Con una conexión por socket unix (`?host=/ruta/del/socket` en `DATABASE_URL`) la línea "Base:" muestra `socket:<ruta>/<base>`, y eso es lo que va en `--target`: un socket puede ser un proxy hacia otra base, así que nunca cuenta como local.
 
 ### 6. Tests
 ```bash
@@ -115,7 +120,8 @@ pnpm test
 ### 7. Estadísticas de la búsqueda
 - Cada búsqueda real (cron, "Buscar ahora" o `search_now`) guarda una fila en `SearchRun` y cada oferta que llegó, haya entrado o no a la cola, una en `IngestedOffer` con su decisión y su motivo.
 - Se ven en `/user/stats` ("Portales y resultados") y desde Claude con la herramienta `get_search_stats`.
-- Las ofertas que no se vuelven a ver en 90 días se borran.
+- Las ofertas que no se vuelven a ver en 90 días se borran. Las búsquedas de más de 90 días también, y de cada perfil se guardan como mucho las últimas 500.
+- Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 
 ## 🗺️ Roadmap y Visión Futura
 - **Fase 1:** Seguimiento core de candidatos, análisis de CVs y análisis de brechas (Actual).

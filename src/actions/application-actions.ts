@@ -7,8 +7,11 @@ import type { Prisma } from "@prisma/client"
 import { providerManager } from "@/lib/ia/providerManager"
 import { deleteOrphanKeywords, keywordName } from "@/lib/keywords/dictionary"
 import { isRateLimitedShared } from "@/lib/rateLimit"
-import { createApplicationForProfile } from "@/lib/applications/create"
-import { parseApplicationStatus, type ActionResult } from "@/lib/validation"
+import { changeApplicationStatus } from "@/lib/applications/changeStatus"
+import { createApplicationFromWeb } from "@/lib/applications/create"
+import { parseDescriptionIds } from "@/lib/applications/descriptions"
+import { rememberDeletedApplications } from "@/lib/ingest/remember"
+import { LIMITS, type ActionResult, type ApplicationStatusValue } from "@/lib/validation"
 
 // Restaurar un respaldo crea las postulaciones de a una y seguidas: el tope deja pasar eso,
 // pero frena a quien dispara pedidos en paralelo para llenar la base o el diccionario
@@ -28,7 +31,6 @@ export interface CreateApplicationData {
   status?: string
   company?: string
   applyUrl?: string
-  applyMode?: string
 }
 
 // Lo que muestra el panel: todo menos la descripción, que puede pesar decenas de KB por oferta
@@ -107,7 +109,8 @@ export async function createApplication(
     return { ok: false, code: "RATE_LIMITED", message: "Demasiadas postulaciones seguidas. Esperá un minuto y probá de nuevo." }
   }
 
-  const result = await createApplicationForProfile(profile.id, data)
+  // Solo se toman los campos del usuario: el match, quién envía el formulario y quién aprobó los decide el servidor
+  const result = await createApplicationFromWeb(profile.id, data)
   if (!result.ok) return result
   const { application, provider } = result.data
 
@@ -131,6 +134,8 @@ export async function getApplications() {
       select: {
         applications: {
             orderBy: { date: 'desc' },
+            // El tope de postulaciones por perfil, puesto también en la lectura
+            take: LIMITS.applicationsPerProfile,
             select: listSelect
         }
       }
@@ -149,10 +154,19 @@ export async function getApplicationDescription(id: string): Promise<string | nu
   return app?.jobDescription ?? null
 }
 
-/** Descripciones de todas las postulaciones del usuario, por id: solo para exportar el Excel. */
-export async function getApplicationDescriptions(): Promise<Record<string, string>> {
+/**
+ * Descripciones de un lote de postulaciones del usuario, por id: para exportar el Excel. El navegador las pide
+ * de a lotes (src/lib/applications/descriptions.ts); todo el historial en una sola respuesta pesaba varios MB.
+ */
+export async function getApplicationDescriptions(ids: string[]): Promise<Record<string, string>> {
   const profileId = await requireProfileId()
-  const apps = await prisma.jobApplication.findMany({ where: { profileId }, select: { id: true, jobDescription: true } })
+  const batch = parseDescriptionIds(ids)
+  if (!batch) throw new Error("Invalid input")
+  if (batch.length === 0) return {}
+  const apps = await prisma.jobApplication.findMany({
+    where: { profileId, id: { in: batch } },
+    select: { id: true, jobDescription: true }
+  })
   return Object.fromEntries(apps.map((app) => [app.id, app.jobDescription]))
 }
 
@@ -175,6 +189,8 @@ export async function deleteApplication(id: string) {
         throw new Error("Unauthorized")
     }
 
+    // Lo que la búsqueda ya anotó de esta oferta queda como "ya estaba en tu cuenta": borrada, no vuelve a la cola
+    await rememberDeletedApplications(profile.id, [app])
     await prisma.jobApplication.delete({
         where: { id }
     })
@@ -195,6 +211,7 @@ export async function clearApplications() {
 
     if (!profile) throw new Error("Profile not found")
 
+    await rememberDeletedApplications(profile.id)
     await prisma.jobApplication.deleteMany({
         where: { profileId: profile.id }
     })
@@ -204,37 +221,21 @@ export async function clearApplications() {
     return { success: true }
 }
 
-export async function updateApplicationStatus(id: string, status: string) {
-    const session = await auth()
-    if (!session?.user?.id) throw new Error("Unauthorized")
+/**
+ * Cambia el estado de una postulación del usuario. Qué transiciones se permiten y qué más se escribe con cada
+ * una (fecha de envío, motivo del descarte, quién aprobó) está en src/lib/applications/transitions.ts.
+ * Un cambio no permitido vuelve como error con su mensaje, sin escribir nada.
+ */
+export async function updateApplicationStatus(
+    id: string,
+    status: string
+): Promise<ActionResult<{ id: string; status: ApplicationStatusValue }>> {
+    const profileId = await requireProfileId()
 
-    if (!parseApplicationStatus(status)) {
-      throw new Error("Invalid status")
+    const result = await changeApplicationStatus(profileId, id, status)
+    if (result.ok) {
+      revalidatePath('/user/dashboard')
+      revalidatePath('/user/queue')
     }
-
-    const profile = await prisma.profile.findUnique({
-      where: { userId: session.user.id }
-    })
-
-    if (!profile) throw new Error("Profile not found")
-
-    const app = await prisma.jobApplication.findUnique({
-      where: { id }
-    })
-
-    if (!app || app.profileId !== profile.id) {
-      throw new Error("Unauthorized")
-    }
-
-    const updated = await prisma.jobApplication.update({
-      where: { id },
-      data: { status }
-    })
-
-    revalidatePath('/user/dashboard')
-
-    return {
-      id: updated.id,
-      status: updated.status || "APPLIED"
-    }
+    return result
 }

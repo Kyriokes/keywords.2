@@ -1,5 +1,6 @@
 'use client';
 
+import { useEffect } from 'react';
 import { usePathname } from 'next/navigation';
 import Link from 'next/link';
 import { Button } from '@/components/ui/button';
@@ -7,6 +8,7 @@ import { toast } from 'sonner';
 import { signOut } from "next-auth/react";
 import type { Session } from "next-auth";
 import { LandingNav } from "@/components/landing/LandingNav";
+import { claimBrowserStorage, clearBrowserStorage } from "@/store/browserState";
 
 interface NavbarProps {
     session: Session | null;
@@ -16,9 +18,17 @@ export function Navbar({ session }: NavbarProps) {
     const pathname = usePathname();
     const isLoggedIn = !!session?.user;
     const isHome = pathname === '/';
+    const userId = session?.user?.id;
+
+    // Lo guardado en este navegador por otra cuenta (preferencias, contadores) no se le muestra a quien entra
+    useEffect(() => {
+        if (userId) claimBrowserStorage(userId);
+    }, [userId]);
 
     const handleLogout = async () => {
         try {
+            // Antes de salir: lo que guardó esta cuenta no queda para quien use el navegador después
+            clearBrowserStorage();
             await signOut({ callbackUrl: '/' });
             toast.success('Sesión cerrada');
         } catch {

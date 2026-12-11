@@ -1,0 +1,133 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const mocks = vi.hoisted(() => ({
+    auth: vi.fn(),
+    findProfile: vi.fn(),
+    revalidatePath: vi.fn(),
+    approveReadyByScore: vi.fn(),
+    skipApplications: vi.fn(),
+    saveCoverLetter: vi.fn(),
+    reviewCoverLetter: vi.fn(),
+    isRateLimitedShared: vi.fn(),
+}));
+
+vi.mock("@/auth", () => ({ auth: mocks.auth }));
+vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findProfile } } }));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
+vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.approveReadyByScore }));
+vi.mock("@/lib/applications/coverLetter", () => ({
+    generateCoverLetterForApplication: vi.fn(),
+    saveCoverLetterForApplication: mocks.saveCoverLetter,
+    reviewCoverLetterForApplication: mocks.reviewCoverLetter,
+}));
+vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: mocks.isRateLimitedShared }));
+vi.mock("@/lib/applications/skip", () => ({ skipApplications: mocks.skipApplications }));
+
+import { approveQueueByScore, reviewApplicationCoverLetter, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
+
+beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
+    mocks.findProfile.mockResolvedValue({ id: "profile-1" });
+    mocks.approveReadyByScore.mockResolvedValue(2);
+    mocks.saveCoverLetter.mockResolvedValue({ ok: true, data: undefined });
+    mocks.isRateLimitedShared.mockResolvedValue(false);
+});
+
+describe("approveQueueByScore", () => {
+    it("aprueba solo las ofertas que el usuario vio, en el perfil de la sesión, y devuelve cuántas se aprobaron de verdad", async () => {
+        // Se pidieron tres; una ya había cambiado de estado
+        const result = await approveQueueByScore(50, ["a", "b", "c", "a"]);
+
+        expect(mocks.approveReadyByScore).toHaveBeenCalledWith("profile-1", 50, ["a", "b", "c"]);
+        expect(result).toEqual({ ok: true, data: { approved: 2 } });
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+    });
+
+    it("sin sesión no aprueba nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(approveQueueByScore(50, ["a"])).rejects.toThrow("Unauthorized");
+        expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+
+    it("rechaza un match fuera de rango o una lista de ofertas inválida", async () => {
+        for (const minScore of [-1, 101, 50.5, Number.NaN, "50", null]) {
+            expect(await approveQueueByScore(minScore as never, ["a"])).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        for (const ids of [undefined, [], "a", [7], [{ not: "" }], Array.from({ length: 201 }, (_, index) => `id-${index}`)]) {
+            expect(await approveQueueByScore(50, ids as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+});
+
+describe("skipApplication", () => {
+    it("descarta la oferta pedida en el perfil de la sesión", async () => {
+        mocks.skipApplications.mockResolvedValue({ skipped: ["app-1"], learned: [] });
+
+        expect(await skipApplication("app-1", "OTHER")).toEqual({ ok: true, data: { learned: [] } });
+        expect(mocks.skipApplications.mock.calls[0].slice(0, 2)).toEqual(["profile-1", [{ id: "app-1", reason: "OTHER" }]]);
+    });
+
+    it("rechaza un id que no es un texto corto, sin tocar la base", async () => {
+        for (const id of [undefined, null, "", 7, { not: "" }, ["app-1"], "x".repeat(65)]) {
+            expect(await skipApplication(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(mocks.skipApplications).not.toHaveBeenCalled();
+    });
+});
+
+describe("saveApplicationCoverLetter", () => {
+    it("guarda la carta en el perfil de la sesión", async () => {
+        expect(await saveApplicationCoverLetter("app-1", "Hola equipo")).toEqual({ ok: true, data: undefined });
+
+        expect(mocks.saveCoverLetter).toHaveBeenCalledWith("profile-1", "app-1", "Hola equipo");
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+    });
+
+    it("frena los guardados en ráfaga con un límite por perfil compartido entre instancias", async () => {
+        mocks.isRateLimitedShared.mockResolvedValue(true);
+
+        expect(await saveApplicationCoverLetter("app-1", "Hola equipo")).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+
+        expect(mocks.isRateLimitedShared).toHaveBeenCalledWith("save-cover-letter:profile-1", 60, 60_000);
+        expect(mocks.saveCoverLetter).not.toHaveBeenCalled();
+    });
+
+    it("sin sesión no guarda nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(saveApplicationCoverLetter("app-1", "Hola equipo")).rejects.toThrow("Unauthorized");
+        expect(mocks.saveCoverLetter).not.toHaveBeenCalled();
+    });
+});
+
+describe("reviewApplicationCoverLetter", () => {
+    const warnings = ["Nombra tecnologías que no están en tu CV: Go."];
+
+    it("devuelve lo que la revisión encuentra en la carta guardada, en el perfil de la sesión", async () => {
+        mocks.reviewCoverLetter.mockResolvedValue({ ok: true, data: { warnings } });
+
+        expect(await reviewApplicationCoverLetter("app-1")).toEqual({ ok: true, data: { warnings } });
+        expect(mocks.reviewCoverLetter).toHaveBeenCalledWith("profile-1", "app-1");
+    });
+
+    it("rechaza un id que no es un texto corto y frena las ráfagas, sin revisar nada", async () => {
+        for (const id of [undefined, null, "", 7, { not: "" }, ["app-1"], "x".repeat(65)]) {
+            expect(await reviewApplicationCoverLetter(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        mocks.isRateLimitedShared.mockResolvedValue(true);
+        expect(await reviewApplicationCoverLetter("app-1")).toMatchObject({ ok: false, code: "RATE_LIMITED" });
+
+        expect(mocks.isRateLimitedShared).toHaveBeenCalledWith("review-cover-letter:profile-1", 60, 60_000);
+        expect(mocks.reviewCoverLetter).not.toHaveBeenCalled();
+    });
+
+    it("sin sesión no revisa nada", async () => {
+        mocks.auth.mockResolvedValue(null);
+
+        await expect(reviewApplicationCoverLetter("app-1")).rejects.toThrow("Unauthorized");
+        expect(mocks.reviewCoverLetter).not.toHaveBeenCalled();
+    });
+});

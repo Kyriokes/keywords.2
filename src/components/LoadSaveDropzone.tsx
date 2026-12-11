@@ -4,6 +4,8 @@ import { useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { getApplicationDescriptions } from '@/actions/application-actions';
+import { fetchDescriptionsInBatches } from '@/lib/applications/descriptions';
+import { describeRestore, restoreBackup } from '@/lib/restoreBackup';
 import { useApplicationStore } from '@/store/applicationStore';
 import { useCvStore } from '@/store/cvStore';
 import { Button } from '@/components/ui/button';
@@ -45,45 +47,15 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
       // La librería de Excel pesa cientos de KB: se descarga recién cuando se usa
       const { importFromExcel } = await import('@/lib/excel');
       const data = await importFromExcel(file);
-      
-      // Update stores
-      let imported = 0;
-      for (const app of data.applications) {
-          try {
-              await useApplicationStore.getState().addApplication({
-                  jobTitle: app.jobTitle || "Imported Job",
-                  jobDescription: app.jobDescription || "",
-                  link: app.link,
-                  detectedWords: app.detectedWords || [],
-                  positionId: app.positionId,
-                  // Sin esto el respaldo volvía con la fecha de hoy y todo como "Enviada"
-                  date: app.date,
-                  status: app.status
-              });
-              imported++;
-          } catch(e) {
-              console.error("Failed to import app", e);
-          }
-      }
 
-      // Import CV if exists
-      if (data.cvKeywords.length > 0 || data.cvRawText) {
-          try {
-              await useCvStore.getState().addCv({
-                  name: `Importado (${new Date().toLocaleDateString()})`,
-                  keywords: data.cvKeywords,
-                  text: data.cvRawText
-              });
-          } catch(e) {
-              toast.error(e instanceof Error ? e.message : "No se pudo importar el CV del archivo.");
-          }
-      }
+      const summary = await restoreBackup(data, {
+          existingCvTexts: useCvStore.getState().cvs.map((cv) => cv.text),
+          addCv: (cv) => useCvStore.getState().addCv(cv),
+          addApplication: (app) => useApplicationStore.getState().addApplication(app)
+      });
 
-      const skipped = data.applications.length - imported;
-      toast.success(
-          `Datos cargados exitosamente: ${imported} postulaciones.` +
-          (skipped > 0 ? ` Se omitieron ${skipped} (duplicadas o inválidas).` : '')
-      );
+      if (summary.cvError) toast.error(summary.cvError);
+      toast.success(describeRestore(summary));
       onFileSelected?.(file);
     } catch (error) {
       console.error(error);
@@ -124,25 +96,22 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
       const { applications } = useApplicationStore.getState();
       const { cvs } = useCvStore.getState();
 
-      const activeCv = cvs.find(c => c.isPrimary) || cvs[0];
-      const keywords = activeCv?.keywords || [];
-      const rawText = activeCv?.text || '';
-
-      if (applications.length === 0 && keywords.length === 0 && !rawText) {
+      if (applications.length === 0 && cvs.length === 0) {
         toast.warning("No hay datos para exportar.");
         return;
       }
 
       setIsLoading(true);
-      // La lista del panel no trae las descripciones: se piden solo para el archivo
+      // La lista del panel no trae las descripciones: se piden solo para el archivo, de a lotes
+      const withoutDescription = applications.filter((app) => app.jobDescription === undefined).map((app) => app.id);
       const [{ exportToExcel }, descriptions] = await Promise.all([
         import('@/lib/excel'),
-        applications.length ? getApplicationDescriptions() : Promise.resolve({} as Record<string, string>)
+        fetchDescriptionsInBatches(withoutDescription, getApplicationDescriptions)
       ]);
+      // Van todos los CV, no solo el activo
       exportToExcel(
         applications.map((app) => ({ ...app, jobDescription: app.jobDescription ?? descriptions[app.id] ?? '' })),
-        keywords,
-        rawText
+        cvs
       );
       toast.success("Archivo Excel generado correctamente.");
     } catch (error) {
@@ -194,6 +163,15 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
         <Download className="w-4 h-4" />
         Descargar Save File Actual
       </Button>
+
+      <p className="text-xs text-muted-foreground">
+        El archivo guarda tus postulaciones (fecha, estado, empresa, links, descripción, keywords, match y notas) y
+        todos tus CV. Al cargarlo vuelven las postulaciones con su fecha, estado, empresa, links, descripción y
+        keywords, y los CV con su nombre y su texto. El match se calcula de nuevo con tu CV activo. No se restauran
+        las notas, el motivo de descarte, las respuestas y cartas enviadas ni el archivo y el idioma de cada CV. Una
+        oferta de la cola vuelve a la cola solo si su formulario lo completa el agente; si no, vuelve como guardada.
+        Las aprobadas vuelven pendientes de aprobación: el agente no las envía hasta que las apruebes de nuevo.
+      </p>
 
       <input 
         type="file" 

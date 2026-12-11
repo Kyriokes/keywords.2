@@ -17,8 +17,18 @@ export const LEARNED_LABELS: Record<PreferenceKind, (value: string) => string> =
     AVOID_PHRASE: (value) => `descarta las ofertas que dicen "${value}"`,
 };
 
-export const PREFERENCE_ORIGINS = ["USER", "LEARNED"] as const;
+/**
+ * De dónde salió una preferencia: la cargó el usuario (USER), salió de un descarte suyo en la app (LEARNED) o
+ * la propuso el agente a partir de un descarte hecho desde el chat (SUGGESTED). Una SUGGESTED no se aplica a la
+ * búsqueda hasta que el usuario la confirma en la app; ahí pasa a LEARNED.
+ */
+export const PREFERENCE_ORIGINS = ["USER", "LEARNED", "SUGGESTED"] as const;
 export type PreferenceOrigin = typeof PREFERENCE_ORIGINS[number];
+
+/** Origen de una sugerencia del agente que el usuario todavía no confirmó. */
+export const SUGGESTED_ORIGIN = "SUGGESTED" satisfies PreferenceOrigin;
+
+export const isSuggestedPreference = (preference: { origin: string }) => preference.origin === SUGGESTED_ORIGIN;
 
 /** Qué preferencia sale de cada motivo de descarte; los demás motivos no enseñan nada reutilizable. */
 export const LEARNED_FROM: Partial<Record<SkipReason, PreferenceKind>> = {

@@ -37,6 +37,17 @@ describe("semilla del diccionario", () => {
         }
     });
 
+    it("no toma iniciales de nombres ni siglas con & por los lenguajes C y R", () => {
+        const found = (text: string) => Array.from(matchText(text, seedIndex()).keys());
+
+        expect(found("R&D Engineer at Acme")).toEqual([]);
+        expect(found("Juan C. Pérez")).toEqual([]);
+        expect(found("John R. Smith")).toEqual([]);
+        expect(found("Lenguajes: C, C++, C#, Go, R, .NET y Node.js").sort()).toEqual(
+            [".NET", "C", "C#", "C++", "Go", "Node.js", "R"].sort()
+        );
+    });
+
     it("no confunde palabras comunes con tecnologías", () => {
         const prose = "We go the extra mile to excel at our work, express ideas clearly and rest well. " +
             "El resto del equipo va a reaccionar rápido ante el cambio de la primavera (spring).";

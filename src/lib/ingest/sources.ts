@@ -6,6 +6,7 @@
  */
 
 import type { Seniority } from "@/lib/positions/rules";
+import { LIMITS } from "@/lib/validation";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
 
@@ -65,10 +66,20 @@ const str = (value: unknown): string | null => {
     return clean || null;
 };
 const isObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
-/** Un link absoluto http(s) y sin espacios: lo único que se puede abrir y guardar como link. */
-const isWebUrl = (value: string | null): value is string => !!value && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(value);
+/**
+ * Un link absoluto http(s), sin espacios y que entra en lo que guarda una postulación: lo único que se puede abrir
+ * y guardar como link. Uno más largo no se recorta (sería otro link): se descarta.
+ */
+const isWebUrl = (value: string | null): value is string =>
+    !!value && value.length <= LIMITS.link && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(value);
+/** La ubicación no tiene tope propio en las postulaciones: se usa uno del tamaño del de la empresa. */
+const MAX_LOCATION = 200;
 
-/** Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. */
+/**
+ * Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. El título, la empresa y la
+ * ubicación los escribe quien publica: se recortan acá, que es por donde pasan todas las fuentes, porque se copian
+ * tal cual a las estadísticas de cada perfil que use la fuente.
+ */
 function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "description"> & {
     externalId: unknown;
     title: unknown;
@@ -76,24 +87,57 @@ function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "descrip
     description: string | null;
 }): IngestedJob | null {
     const externalId = fields.externalId === undefined || fields.externalId === null ? null : String(fields.externalId);
-    const title = str(fields.title);
+    const title = str(fields.title)?.slice(0, LIMITS.title);
     const url = str(fields.url);
     if (!externalId || !title || !isWebUrl(url) || !fields.description) return null;
     // Un formulario que no es un link web (relativo, "javascript:") no se guarda: se postula desde la publicación
     const applyUrl = isWebUrl(fields.applyUrl) ? fields.applyUrl : null;
-    return { ...fields, externalId, title, url, applyUrl, description: fields.description };
+    return {
+        ...fields,
+        externalId,
+        title,
+        company: fields.company?.slice(0, LIMITS.company) ?? null,
+        url,
+        applyUrl,
+        description: fields.description,
+        location: fields.location?.slice(0, MAX_LOCATION) ?? null,
+    };
 }
 
 const compact = (jobs: (IngestedJob | null)[]) => jobs.filter((item): item is IngestedJob => item !== null);
 
-// Cuánto vale un período en meses de sueldo: 160 horas, 21 días o 52/12 semanas por mes
-const PERIOD_FACTORS: [RegExp, number][] = [
-    [/hour/, 160],
-    [/day|daily/, 21],
-    [/week/, 52 / 12],
-    [/month/, 1],
-    [/year|annual/, 1 / 12],
-];
+// Cuánto vale un período en meses de sueldo: 160 horas, 21 días o 52/12 semanas por mes. Es una lista cerrada de
+// palabras enteras: buscando pedazos, "biweekly" contaba como semanal y "holidays" como sueldo por día.
+const HOUR = 160;
+const DAY = 21;
+const WEEK = 52 / 12;
+const YEAR = 1 / 12;
+const PERIOD_FACTORS: Record<string, number> = {
+    hour: HOUR, hourly: HOUR, hr: HOUR,
+    day: DAY, daily: DAY,
+    week: WEEK, weekly: WEEK,
+    // Cada dos semanas: 26 pagos por año
+    biweek: WEEK / 2, biweekly: WEEK / 2, fortnight: WEEK / 2, fortnightly: WEEK / 2,
+    // Dos veces por mes
+    semimonth: 2, semimonthly: 2,
+    // Cada dos meses. "bimonthly" queda afuera: según quién lo escriba es esto o dos veces por mes
+    bimonth: 1 / 2,
+    month: 1, monthly: 1,
+    quarter: 1 / 3, quarterly: 1 / 3,
+    year: YEAR, yearly: YEAR, annual: YEAR, annually: YEAR, annum: YEAR,
+};
+/** Palabras que cambian cada cuánto se paga ("every two weeks", "twice a month"): con ellas no se adivina. */
+const PERIOD_MULTIPLIER = /\b(two|twice|other|half|second|\d+)\b/;
+
+/** Meses de sueldo que representa un período ("per-year-salary", "biweekly"); sin valor si no está en la lista. */
+function periodFactor(period: unknown): number | undefined {
+    const text = str(period)?.toLowerCase() ?? "";
+    if (PERIOD_MULTIPLIER.test(text)) return undefined;
+    // "bi-week" y "semi monthly" se leen pegados, para no confundirlos con "week" y "monthly"
+    const words = text.replace(/\b(bi|semi)[-\s]+/g, "$1").split(/[^a-z]+/);
+    const known = words.find((word) => Object.hasOwn(PERIOD_FACTORS, word));
+    return known === undefined ? undefined : PERIOD_FACTORS[known];
+}
 
 /**
  * Sueldo en USD por mes a partir del mínimo del rango (o el máximo si es lo único publicado).
@@ -102,22 +146,26 @@ const PERIOD_FACTORS: [RegExp, number][] = [
 export function monthlyUsd(min: unknown, max: unknown, currency: unknown, period: unknown): number | undefined {
     const amount = [min, max].map(Number).find((value) => Number.isFinite(value) && value > 0);
     if (amount === undefined || str(currency)?.toUpperCase() !== "USD") return undefined;
-    const factor = PERIOD_FACTORS.find(([pattern]) => pattern.test(str(period)?.toLowerCase() ?? ""))?.[1];
+    const factor = periodFactor(period);
     return factor === undefined ? undefined : Math.round(amount * factor);
 }
 
-/** El rango completo en USD por mes: `salaryUsdMonthly` es el mínimo y `salaryMaxUsdMonthly` el máximo publicado. */
+/**
+ * El rango completo en USD por mes: `salaryUsdMonthly` es el mínimo y `salaryMaxUsdMonthly` el máximo publicado.
+ * Si el portal solo manda el máximo ("hasta 90.000", mínimo 0), el mínimo queda sin valor: tomar el tope como
+ * piso habilitaba la mudanza con un sueldo que nadie prometió.
+ */
 export function monthlyUsdRange(
     min: unknown,
     max: unknown,
     currency: unknown,
     period: unknown
 ): Pick<IngestedJob, "salaryUsdMonthly" | "salaryMaxUsdMonthly"> {
-    const floor = monthlyUsd(min, max, currency, period);
+    const floor = monthlyUsd(min, undefined, currency, period);
     const ceiling = monthlyUsd(max, min, currency, period);
     return {
         salaryUsdMonthly: floor,
-        salaryMaxUsdMonthly: ceiling !== undefined && floor !== undefined && ceiling >= floor ? ceiling : undefined,
+        salaryMaxUsdMonthly: ceiling !== undefined && (floor === undefined || ceiling >= floor) ? ceiling : undefined,
     };
 }
 
@@ -464,6 +512,8 @@ export function parseAtsBoard(value: string): { source: AtsSource; board: string
 const USER_AGENT = "KeyWords job tracker (+https://kwtools.vercel.app)";
 // Las páginas públicas de Computrabajo responden a un navegador, no a un cliente genérico
 const BROWSER_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36";
+/** Publicaciones que se piden en la lista de SmartRecruiters (un solo pedido, sin paginar). */
+const SMARTRECRUITERS_LIST_LIMIT = 100;
 /** Detalles que se piden por empresa en SmartRecruiters (un pedido por publicación). */
 const SMARTRECRUITERS_MAX_DETAILS = 40;
 /** Detalles de SmartRecruiters que se piden a la vez. */
@@ -520,25 +570,95 @@ async function readBody(response: Response, maxBytes: number, url: string): Prom
     return text + decoder.decode();
 }
 
-async function getJson(url: string): Promise<unknown> {
-    const response = await fetch(url, {
-        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        cache: "no-store",
+/** Saltos que se siguen como mucho: un portal que muda la dirección de su API usa uno o dos. */
+const MAX_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const withoutWww = (hostname: string) => hostname.replace(/^www\./, "");
+
+/** A dónde manda una redirección, solo si sigue en el mismo sitio (con o sin "www.") y por https. */
+function redirectTarget(from: string, location: string | null): string {
+    if (!location) throw new Error(`Redirección sin destino (${from})`);
+    let target: URL;
+    try {
+        target = new URL(location, from);
+    } catch {
+        throw new Error(`Redirección con un destino que no se entiende (${from})`);
+    }
+    if (target.protocol !== "https:" || withoutWww(target.hostname) !== withoutWww(new URL(from).hostname)) {
+        throw new Error(`Redirección a otro sitio (${from})`);
+    }
+    return target.href;
+}
+
+/**
+ * Un GET que no sigue redirecciones a ciegas. El pedido sale del servidor y lo comparten todos los perfiles: si un
+ * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
+ * la dirección que el portal indique. Un salto dentro del mismo sitio sí se sigue, hasta MAX_REDIRECTS.
+ */
+async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal): Promise<Response> {
+    // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo; `abort` lo corta antes si la búsqueda
+    // que hizo el pedido se cortó
+    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
+    let current = url;
+    for (let hops = 0; ; hops++) {
+        const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
+        if (!REDIRECT_STATUSES.has(response.status)) {
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+            return response;
+        }
+        await response.body?.cancel().catch(() => undefined);
+        if (hops >= MAX_REDIRECTS) throw new Error(`Demasiadas redirecciones (${url})`);
+        current = redirectTarget(current, response.headers.get("location"));
+    }
+}
+
+/**
+ * Pedidos que salen a la vez hacia un mismo sitio, entre todas las búsquedas que corran en el proceso. Cada búsqueda
+ * ya pide de a pocos, pero el cron busca para varios perfiles a la vez y una prueba de filtros puede coincidir con
+ * otra: sin este tope, lo que le llega junto a un portal se multiplicaba por la cantidad de búsquedas en curso.
+ * Es lo máximo que hacía una búsqueda sola (las 16 páginas de Computrabajo).
+ */
+export const HOST_CONCURRENCY = 16;
+const hostSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+/** Corre `task` cuando hay lugar para un pedido más a ese sitio; los que esperan pasan en orden de llegada. */
+async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> {
+    const { hostname } = new URL(url);
+    let slots = hostSlots.get(hostname);
+    if (!slots) hostSlots.set(hostname, (slots = { active: 0, waiting: [] }));
+    const queue = slots;
+    if (queue.active >= HOST_CONCURRENCY) await new Promise<void>((resolve) => queue.waiting.push(resolve));
+    else queue.active++;
+    try {
+        return await task();
+    } finally {
+        // El lugar pasa directo al que sigue; si no espera nadie, se libera
+        const next = queue.waiting.shift();
+        if (next) next();
+        else if (--queue.active === 0) hostSlots.delete(hostname);
+    }
+}
+
+// El tope de tiempo de cada pedido corre desde que le toca salir, no mientras espera su lugar
+
+async function getJsonFrom(url: string, abort?: AbortSignal): Promise<unknown> {
+    return withHostSlot(url, async () => {
+        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" }, abort);
+        return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
     });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
-    return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
-export async function getText(url: string): Promise<string> {
-    const response = await fetch(url, {
-        headers: { "User-Agent": BROWSER_USER_AGENT, Accept: "text/html,application/xhtml+xml", "Accept-Language": "es-AR,es;q=0.9" },
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-        cache: "no-store",
+export async function getText(url: string, abort?: AbortSignal): Promise<string> {
+    return withHostSlot(url, async () => {
+        const response = await fetchSameSite(
+            url,
+            { "User-Agent": BROWSER_USER_AGENT, Accept: "text/html,application/xhtml+xml", "Accept-Language": "es-AR,es;q=0.9" },
+            abort
+        );
+        return readBody(response, MAX_TEXT_BYTES, url);
     });
-    if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
-    return readBody(response, MAX_TEXT_BYTES, url);
 }
 
 type GetJson = (url: string) => Promise<unknown>;
@@ -573,8 +693,12 @@ export async function fetchGetOnBoard(terms: string[], get: GetJson): Promise<In
     return [...searches, ...categories.flat()].flatMap(parseGetOnBoard);
 }
 
-/** Ofertas recientes de un portal agregador. `terms` son los puestos buscados. */
-export async function fetchAggregator(source: AggregatorSource, terms: string[]): Promise<IngestedJob[]> {
+/**
+ * Ofertas recientes de un portal agregador. `terms` son los puestos buscados. Con `abort`, los pedidos se cortan
+ * (y no sale ninguno más) cuando se corta la búsqueda que los pidió; pasarlo solo si nadie más espera estos pedidos.
+ */
+export async function fetchAggregator(source: AggregatorSource, terms: string[], abort?: AbortSignal): Promise<IngestedJob[]> {
+    const getJson: GetJson = (url) => getJsonFrom(url, abort);
     switch (source) {
         case "remotive":
             // Pide no consultar más de unas pocas veces por día: un pedido por búsqueda
@@ -602,28 +726,95 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[])
             );
             return results.flatMap(parseJobicy);
         }
-        case "computrabajo":
-            // Sin API: se leen las páginas de resultados por puesto y el detalle de las recientes
-            return fetchComputrabajo(terms, getText);
+        case "computrabajo": {
+            // Sin API: se leen las páginas de resultados por puesto y el detalle de las recientes. Pasan por job()
+            // como las demás: mismos recortes y la misma comprobación del link
+            const jobs = await fetchComputrabajo(terms, (url) => getText(url, abort));
+            // Un detalle que no llegó solo deja afuera esa oferta; si fue por el corte, lo que hay está incompleto
+            abort?.throwIfAborted();
+            return compact(jobs.map(job));
+        }
     }
 }
 
-/** Ofertas abiertas de una empresa en su ATS. */
-export async function fetchAtsBoard(source: AtsSource, board: string): Promise<IngestedJob[]> {
+/** Lo que publica hoy una empresa en su ATS. */
+export interface AtsListing {
+    /** Las publicaciones que se pudieron leer enteras. */
+    jobs: IngestedJob[];
+    /**
+     * Ids ("empresa:id", como el externalId de las ofertas) de todo lo que el ATS dice que está publicado, se haya
+     * podido leer o no. null si la lista no vino completa: con eso no se puede decir que una oferta ya no está.
+     */
+    openIds: string[] | null;
+}
+
+/** Dónde viene la lista de publicaciones en la respuesta de cada ATS (null: la respuesta es la lista) y cuál es su id. */
+const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
+    greenhouse: { list: "jobs", id: "id" },
+    lever: { list: null, id: "id" },
+    ashby: { list: "jobs", id: "id" },
+    workable: { list: "jobs", id: "shortcode" },
+    smartrecruiters: { list: "content", id: "id" },
+};
+
+/**
+ * La lista de publicaciones dentro de la respuesta de un ATS. Si no está donde tiene que estar, el pedido falló:
+ * leerla como una lista vacía hacía pasar por cerradas todas las ofertas de esa empresa.
+ */
+function atsPostings(source: AtsSource, data: unknown): unknown[] {
+    const { list } = ATS_LIST[source];
+    const postings = list === null ? data : isObject(data) ? data[list] : undefined;
+    if (!Array.isArray(postings)) throw new Error(`Respuesta inesperada de ${SOURCE_LABELS[source]}`);
+    return postings;
+}
+
+/**
+ * Los ids de todo lo publicado, tomados de la lista y no de las ofertas que se armaron con ella: una publicación sin
+ * descripción no sirve como oferta, pero sigue abierta. null si el ATS avisa que hay más (`total`) o si alguna no trae id.
+ */
+function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?: unknown): string[] | null {
+    if (typeof total === "number" && total > postings.length) return null;
+    const ids: string[] = [];
+    for (const posting of postings) {
+        const id = isObject(posting) ? posting[ATS_LIST[source].id] : undefined;
+        if (typeof id !== "number" && !(typeof id === "string" && id)) return null;
+        ids.push(`${board}:${id}`);
+    }
+    return ids;
+}
+
+/** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
+export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal): Promise<AtsListing> {
     const name = encodeURIComponent(board);
+    const getJson: GetJson = (url) => getJsonFrom(url, abort);
+    const get = async (url: string) => {
+        const data = await getJson(url);
+        return { data, postings: atsPostings(source, data) };
+    };
     switch (source) {
-        case "greenhouse":
-            return parseGreenhouse(await getJson(`https://boards-api.greenhouse.io/v1/boards/${name}/jobs?content=true`), board);
-        case "lever":
-            return parseLever(await getJson(`https://api.lever.co/v0/postings/${name}?mode=json`), board);
-        case "ashby":
-            return parseAshby(await getJson(`https://api.ashbyhq.com/posting-api/job-board/${name}`), board);
-        case "workable":
-            return parseWorkable(await getJson(`https://apply.workable.com/api/v1/widget/accounts/${name}?details=true`), board);
+        case "greenhouse": {
+            const { data, postings } = await get(`https://boards-api.greenhouse.io/v1/boards/${name}/jobs?content=true`);
+            const total = isObject(data) && isObject(data.meta) ? data.meta.total : undefined;
+            return { jobs: parseGreenhouse(data, board), openIds: openIdsOf(source, board, postings, total) };
+        }
+        case "lever": {
+            const { data, postings } = await get(`https://api.lever.co/v0/postings/${name}?mode=json`);
+            return { jobs: parseLever(data, board), openIds: openIdsOf(source, board, postings) };
+        }
+        case "ashby": {
+            const { data, postings } = await get(`https://api.ashbyhq.com/posting-api/job-board/${name}`);
+            return { jobs: parseAshby(data, board), openIds: openIdsOf(source, board, postings) };
+        }
+        case "workable": {
+            const { data, postings } = await get(`https://apply.workable.com/api/v1/widget/accounts/${name}?details=true`);
+            return { jobs: parseWorkable(data, board), openIds: openIdsOf(source, board, postings) };
+        }
         case "smartrecruiters": {
             // La lista no trae la descripción: se piden los detalles de las publicadas en Argentina
-            const list = await getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings?country=ar&limit=100`);
-            const ids = (isObject(list) && Array.isArray(list.content) ? list.content : [])
+            const { data: list, postings } = await get(
+                `https://api.smartrecruiters.com/v1/companies/${name}/postings?country=ar&limit=${SMARTRECRUITERS_LIST_LIMIT}`
+            );
+            const ids = postings
                 .filter(isObject)
                 .map((posting) => str(posting.id))
                 .filter((id): id is string => !!id)
@@ -632,7 +823,20 @@ export async function fetchAtsBoard(source: AtsSource, board: string): Promise<I
             const details = await mapLimit(ids, SMARTRECRUITERS_CONCURRENCY, (id) =>
                 getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
             );
-            return details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []);
+            // Si los detalles faltan porque la búsqueda se cortó, lo que hay está incompleto: no vale como respuesta
+            abort?.throwIfAborted();
+            // Lo publicado es lo que dice la lista: un detalle que falló o que quedó fuera de los 40 sigue abierto.
+            // Sin el total, una página llena no alcanza para saber si hay más.
+            const total =
+                isObject(list) && typeof list.totalFound === "number"
+                    ? list.totalFound
+                    : postings.length >= SMARTRECRUITERS_LIST_LIMIT
+                      ? Infinity
+                      : undefined;
+            return {
+                jobs: details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []),
+                openIds: openIdsOf(source, board, postings, total),
+            };
         }
     }
 }

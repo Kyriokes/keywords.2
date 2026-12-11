@@ -1,6 +1,7 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { withProfileLock } from "@/lib/profileLock";
 import { positionTitlesSchema, firstIssueMessage, type ActionResult } from "@/lib/validation";
 import { toDesiredRoles } from "./desired";
 import { getRoleCatalog } from "./dictionary";
@@ -52,7 +53,9 @@ export async function saveDesiredRoles(
     const { dictionary, names } = await getRoleCatalog();
     const { roles: validTitles, unrecognized: dropped } = toDesiredRoles(parsed.data, dictionary, names);
 
-    await prisma.$transaction(async (tx) => {
+    // Con el candado del perfil: dos guardados a la vez no se mezclan (la unión de dos listas podía
+    // superar el tope) y lo que queda guardado es siempre una de las listas enteras
+    await withProfileLock(profileId, async (tx) => {
         const existingPositions = await tx.position.findMany({ where: { profileId } });
         const existingTitles = existingPositions.map((position) => position.title);
 
@@ -65,7 +68,7 @@ export async function saveDesiredRoles(
 
         const toAdd = validTitles.filter((title) => !existingTitles.includes(title));
         if (toAdd.length > 0) {
-            await tx.position.createMany({ data: toAdd.map((title) => ({ title, profileId })) });
+            await tx.position.createMany({ data: toAdd.map((title) => ({ title, profileId })), skipDuplicates: true });
         }
     });
 

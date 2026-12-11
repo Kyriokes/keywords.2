@@ -6,15 +6,19 @@ const db = vi.hoisted(() => ({
     position: { findMany: vi.fn() },
     cV: { findFirst: vi.fn() },
     jobApplication: { findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    ingestedOffer: { findMany: vi.fn() },
+    searchRun: { findFirst: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
     jobSearchSettings: { update: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn() },
 }));
 const create = vi.hoisted(() => vi.fn());
 const fetchAggregator = vi.hoisted(() => vi.fn());
 const fetchAtsBoard = vi.hoisted(() => vi.fn());
-const record = vi.hoisted(() => ({ saveSearchRun: vi.fn() }));
+const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
+// El puesto que devuelve el clasificador; cada test puede cambiarlo
+const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" }));
 
 vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("@/lib/applications/create", () => ({ createApplicationForProfile: create }));
@@ -33,8 +37,10 @@ vi.mock("@/lib/keywords/dictionary", () => ({
 vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async (title: string) => ({
         roleId: "role-fs",
-        roleName: "Full Stack Developer",
-        seniority: /senior/i.test(title) ? "SENIOR" : null,
+        roleName: classified.roleName,
+        // "Sr/Ssr ...": dos niveles, sin nivel para la estadística pero con el más alto para los filtros
+        seniority: /sr\/ssr/i.test(title) ? null : /senior/i.test(title) ? "SENIOR" : null,
+        highestSeniority: /sr\/ssr/i.test(title) ? "SENIOR" : /senior/i.test(title) ? "SENIOR" : null,
         core: title.toLowerCase(),
     }),
 }));
@@ -70,14 +76,18 @@ const job = (id: string, fields: Record<string, unknown>) => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    classified.roleName = "Full Stack Developer";
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
     db.jobApplication.findMany.mockResolvedValue([]);
+    db.ingestedOffer.findMany.mockResolvedValue([]);
+    db.searchRun.findFirst.mockResolvedValue(null);
     db.cVKeyword.findMany.mockResolvedValue(["react", "node", "typescript"].map((keywordId) => ({ keywordId })));
     create.mockImplementation(async (_profileId: string, input: { externalId: string }) => ({ ok: true, data: { application: { id: `app-${input.externalId}` } } }));
     preferences.loadPreferenceRules.mockResolvedValue(NO_PREFERENCES);
     skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => ({ skipped: items.map((item) => item.id), learned: [] }));
     record.saveSearchRun.mockResolvedValue(undefined);
+    record.saveFailedSearchRun.mockResolvedValue(undefined);
     fetchAggregator.mockResolvedValue([
         job("1", {}),
         job("2", { location: "USA" }),
@@ -171,6 +181,16 @@ describe("runJobSearch", () => {
         expect(result.bySource).toEqual({ remotive: { fetched: 4, fresh: 4, matchedRole: 4, passed: 2, rejected: 2, error: null } });
     });
 
+    it("un título con rango de niveles ('Sr/Ssr') se filtra por el nivel más alto, sin guardarlo como su nivel", async () => {
+        fetchAggregator.mockResolvedValue([job("8", { title: "Sr/Ssr Full Stack Developer" })]);
+
+        const result = await runJobSearch("profile-1", { ...settings, seniorityPolicy: "JUNIOR_ONLY" }, new Map(), { dryRun: true });
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason, offer.seniority])).toEqual([
+            ["remotive:8", "REJECTED", "Senior", null],
+        ]);
+    });
+
     it("registra las de otros puestos con el rol detectado, sin contarlas como descartadas", async () => {
         db.position.findMany.mockResolvedValue([{ title: "Backend Developer" }]);
 
@@ -192,6 +212,73 @@ describe("runJobSearch", () => {
         expect(result.bySource.remotive).toMatchObject({ fetched: 4, fresh: 3 });
     });
 
+    it("una oferta que ya pasó por la cuenta no vuelve a entrar aunque el usuario la haya borrado", async () => {
+        // La postulación ya no existe, pero la búsqueda dejó anotado que la oferta entró a la cola
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "remotive:1", url: "https://remotive.com/1" }]);
+
+        const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(create).not.toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:1" }));
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "IN_ACCOUNT" });
+        expect(result).toMatchObject({ fresh: 3, matchedRole: 3, created: 1 });
+        // Recuerda las que entraron a la cola y las que ya estaban en la cuenta, por id de la fuente o por link
+        expect(db.ingestedOffer.findMany).toHaveBeenCalledWith({
+            where: {
+                profileId: "profile-1",
+                decision: { in: ["QUEUED", "IN_ACCOUNT"] },
+                // Una repetida no se recuerda: pasada la ventana de repetidas se vuelve a evaluar
+                AND: [{ OR: [{ reason: null }, { NOT: { reason: { startsWith: "Repetida" } } }] }],
+                OR: [
+                    { externalId: { in: ["remotive:1", "remotive:2", "remotive:3", "remotive:4"] } },
+                    { url: { in: ["https://remotive.com/1", "https://remotive.com/2", "https://remotive.com/3", "https://remotive.com/4"] } },
+                ],
+            },
+            select: { externalId: true, url: true },
+        });
+    });
+
+    it("reconoce por el link una oferta que ya pasó por la cuenta y vuelve con otro id", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "himalayas:abc", url: "https://remotive.com/4" }]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "REJECTED"],
+            ["remotive:3", "REJECTED"],
+            ["remotive:4", "IN_ACCOUNT"],
+        ]);
+    });
+
+    it("en modo prueba, una oferta que ya pasó por la cuenta tampoco figura como que entraría", async () => {
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "remotive:1", url: "https://remotive.com/1" }]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => decision.externalId)).toEqual(["remotive:2", "remotive:3", "remotive:4"]);
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 entrarían a la cola.");
+    });
+
+    it("una repetida que ya se había visto sigue sumando el formulario directo a la que está en la cuenta", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([])
+            .mockResolvedValueOnce([
+                { id: "app-h", source: "himalayas", status: "APPROVED", applyUrl: null, company: "Acme 1", jobTitle: "Full Stack Developer", date: new Date() },
+            ]);
+        db.jobApplication.findUnique.mockResolvedValue({ notes: null });
+        db.ingestedOffer.findMany.mockResolvedValue([{ externalId: "lever:acme:7", url: "https://jobs.lever.co/acme/7" }]);
+        fetchAggregator.mockResolvedValue([
+            job("1", { source: "lever", externalId: "acme:7", url: "https://jobs.lever.co/acme/7", applyUrl: "https://jobs.lever.co/acme/7/apply" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers[0]).toMatchObject({ decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Himalayas (remoto)" });
+        expect(result.enriched).toBe(1);
+    });
+
     it("sigue evaluando cuando la cola se llena y anota las que quedan para la próxima", async () => {
         const result = await runJobSearch("profile-1", { ...settings, maxPerRun: 1 });
 
@@ -203,6 +290,146 @@ describe("runJobSearch", () => {
         );
     });
 
+    it("una oferta que ya está en la cuenta con el link escrito distinto queda como ya en la cuenta", async () => {
+        // El link coincide sin distinguir mayúsculas: la consulta previa no lo vio, pero al crear se detecta
+        create.mockImplementation(async (_profileId: string, input: { externalId: string }) =>
+            input.externalId === "remotive:1"
+                ? { ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." }
+                : { ok: true, data: { application: { id: `app-${input.externalId}` } } }
+        );
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "IN_ACCOUNT" });
+        expect(result).toMatchObject({ fresh: 3, matchedRole: 3, filtered: 2, created: 1, failed: 0, errors: [] });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 3, matchedRole: 3, passed: 1, rejected: 2, error: null });
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 nuevas en la cola.");
+    });
+
+    it("una oferta que la creación rechaza por repetida no figura como error ni se vuelve a intentar con otra escritura del link", async () => {
+        fetchAggregator.mockResolvedValue([job("1", {}), job("5", { url: "https://remotive.com/1/?utm_medium=email" })]);
+        create.mockResolvedValue({ ok: false, code: "DUPLICATE_LINK", message: "Esta oferta ya existe (link duplicado)." });
+
+        const result = await runJobSearch("profile-1", settings);
+
+        // La segunda es el mismo link con seguimiento: ya se sabe que está en la cuenta, no se intenta crear
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason])).toEqual([
+            ["remotive:1", "IN_ACCOUNT", null],
+            ["remotive:5", "IN_ACCOUNT", null],
+        ]);
+        // No es una falla: ni cuenta como tal, ni queda en los errores, ni aparece entre las decisiones de los filtros
+        expect(result).toMatchObject({ fresh: 0, matchedRole: 0, filtered: 0, created: 0, failed: 0, errors: [], decisions: [] });
+        expect(result.summary).toBe("2 ofertas revisadas, 0 de tus puestos, 0 descartadas por los filtros, 0 nuevas en la cola.");
+    });
+
+    it("no evalúa ni intenta crear la oferta que la cuenta ya tiene con el link escrito de otra forma", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([
+                // La oferta 1 cargada a mano: http, www, barra final y parámetros de seguimiento
+                { externalId: null, link: "http://www.remotive.com/1/?utm_source=newsletter", applyUrl: null },
+                // El link de la oferta 4 es el formulario de otra oferta de la cuenta
+                { externalId: "lever:acme:9", link: "https://jobs.lever.co/acme/9", applyUrl: "https://remotive.com/4#apply" },
+            ])
+            .mockResolvedValueOnce([]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).not.toHaveBeenCalled();
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "IN_ACCOUNT"],
+            ["remotive:2", "REJECTED"],
+            ["remotive:3", "REJECTED"],
+            ["remotive:4", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 2, matchedRole: 2, filtered: 2, created: 0, failed: 0, errors: [] });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 2, matchedRole: 2, passed: 0, rejected: 2, error: null });
+        // Una sola lectura de los links del perfil por corrida (más la de lo reciente), no una por oferta
+        expect(db.jobApplication.findMany).toHaveBeenCalledTimes(2);
+        expect(db.jobApplication.findMany.mock.calls[0][0]).toEqual({
+            where: { profileId: "profile-1" },
+            select: { externalId: true, link: true, applyUrl: true },
+            take: 5000,
+        });
+    });
+
+    it("en modo prueba, la que la cuenta ya tiene con otra escritura del link no figura como que entraría", async () => {
+        db.jobApplication.findMany
+            .mockResolvedValueOnce([{ externalId: null, link: "https://www.remotive.com/1?gh_src=abc", applyUrl: null }])
+            .mockResolvedValueOnce([]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => decision.externalId)).toEqual(["remotive:2", "remotive:3", "remotive:4"]);
+        expect(result.summary).toBe("4 ofertas revisadas, 3 de tus puestos, 2 descartadas por los filtros, 1 entrarían a la cola.");
+    });
+
+    it("dentro de una misma búsqueda, el link o el formulario de una oferta recién creada ya cuenta como en la cuenta", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("1", { applyUrl: "https://jobs.lever.co/beta/1/apply" }),
+            // La misma publicación con seguimiento, y otra cuyo link es el formulario de la primera
+            job("2", { url: "https://remotive.com/1?utm_campaign=x" }),
+            job("3", { url: "https://jobs.lever.co/beta/1/apply/" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "IN_ACCOUNT"],
+            ["remotive:3", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 1, matchedRole: 1, created: 1, failed: 0 });
+    });
+
+    it("si una oferta pasa los filtros y no se puede guardar, queda anotada con el motivo y cuenta en el resumen", async () => {
+        create.mockImplementation(async (_profileId: string, input: { externalId: string }) =>
+            input.externalId === "remotive:1"
+                ? { ok: false, code: "INVALID_INPUT", message: "El link debe ser una dirección web válida (http o https)." }
+                : { ok: true, data: { application: { id: `app-${input.externalId}` } } }
+        );
+
+        const result = await runJobSearch("profile-1", settings);
+
+        const reason = "No se pudo guardar: El link debe ser una dirección web válida (http o https).";
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "REJECTED", reason, score: 100 });
+        expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason });
+        // No la descartaron los filtros: se cuenta aparte, y los números cierran (4 = 2 + 1 + 1)
+        expect(result).toMatchObject({ matchedRole: 4, filtered: 2, created: 1, failed: 1 });
+        expect(result.bySource.remotive).toEqual({ fetched: 4, fresh: 4, matchedRole: 4, passed: 1, rejected: 3, error: null });
+        expect(result.errors).toEqual(["No se pudo guardar la oferta remotive:1: El link debe ser una dirección web válida (http o https)."]);
+        expect(result.summary).toBe(
+            "4 ofertas revisadas, 4 de tus puestos, 2 descartadas por los filtros, 1 nuevas en la cola. 1 pasó los filtros pero no se pudo guardar."
+        );
+    });
+
+    it("si fallan muchas al guardarse, se cuentan todas pero se anotan solo las primeras", async () => {
+        fetchAggregator.mockResolvedValue(Array.from({ length: 8 }, (_, index) => job(String(index + 1), {})));
+        create.mockResolvedValue({ ok: false, code: "INVALID_INPUT", message: "El título no puede estar vacío." });
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.failed).toBe(8);
+        expect(result.errors).toHaveLength(5);
+        expect(result.summary).toBe(
+            "8 ofertas revisadas, 8 de tus puestos, 0 descartadas por los filtros, 0 nuevas en la cola. 8 pasaron los filtros pero no se pudieron guardar."
+        );
+    });
+
+    it("si el mismo link llega con otro id en la misma búsqueda, el segundo ya cuenta como en la cuenta", async () => {
+        fetchAggregator.mockResolvedValue([job("1", {}), job("2", { url: "https://remotive.com/1" })]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "QUEUED"],
+            ["remotive:2", "IN_ACCOUNT"],
+        ]);
+        expect(result).toMatchObject({ fresh: 1, matchedRole: 1, created: 1 });
+    });
+
     it("anota el error de la fuente que falló", async () => {
         fetchAggregator.mockRejectedValue(new Error("503 Service Unavailable"));
 
@@ -212,23 +439,75 @@ describe("runJobSearch", () => {
         expect(result.offers).toEqual([]);
     });
 
-    it("aprueba solas las de match alto sin advertencias y con formulario que Claude puede completar", async () => {
+    it("aprueba solas las de match alto sin advertencias cuyo formulario está en un ATS conocido", async () => {
+        fetchAggregator.mockResolvedValue([
+            // Viene del ATS de la empresa
+            job("acme:1", { source: "greenhouse", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/1", location: "Remote" }),
+            // Un portal que da el formulario aparte, y está en un ATS conocido
+            job("2", { applyUrl: "https://jobs.lever.co/beta/2/apply" }),
+            // Un portal sin formulario aparte: a dónde lleva el aviso lo decide quien lo publicó
+            job("3", {}),
+            // El formulario está en un sitio que no se conoce
+            job("4", { applyUrl: "https://empleos.example.com/postular/4" }),
+            // Workday pide cuenta: lo envía el usuario
+            job("5", { applyUrl: "https://acme.wd5.myworkdayjobs.com/job/5" }),
+        ]);
+
         const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
 
-        // La 1 es remota, match 100 y formulario externo; la 4 está en Workday
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:1", status: "APPROVED" }));
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:4", status: "READY" }));
-        expect(result.autoApproved).toBe(1);
-        expect(result.decisions[0]).toMatchObject({ status: "QUEUED", autoApproved: true });
-        expect(result.summary).toBe("4 ofertas revisadas, 4 de tus puestos, 2 descartadas por los filtros, 2 nuevas en la cola (1 aprobada sola).");
+        // Las aprobadas solas quedan anotadas como tales; las demás entran a la cola como siempre
+        expect(create.mock.calls.map(([, input, opts]) => [input.externalId, input.status, opts])).toEqual([
+            ["greenhouse:acme:1", "APPROVED", { approvedBy: "AUTO" }],
+            ["remotive:2", "APPROVED", { approvedBy: "AUTO" }],
+            ["remotive:3", "READY", undefined],
+            ["remotive:4", "READY", undefined],
+            ["remotive:5", "READY", undefined],
+        ]);
+        expect(result.autoApproved).toBe(2);
+        expect(result.decisions.map((decision) => decision.autoApproved)).toEqual([true, true, false, false, false]);
+        expect(result.summary).toBe("5 ofertas revisadas, 5 de tus puestos, 0 descartadas por los filtros, 5 nuevas en la cola (2 aprobadas solas).");
     });
 
-    it("una advertencia frena la aprobación automática", async () => {
-        fetchAggregator.mockResolvedValue([job("8", { description: "REACT NODE. Remote, est business hours required." })]);
+    it("una oferta de un ATS con el formulario en un portal manual no se aprueba sola", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("acme:1", { source: "lever", company: "acme", url: "https://jobs.lever.co/acme/1", applyUrl: "https://acme.wd5.myworkdayjobs.com/job/1" }),
+        ]);
 
         await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
 
-        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "remotive:8", status: "READY" }));
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "lever:acme:1", status: "READY", applyMode: "UNSUPPORTED" }));
+    });
+
+    it("una oferta publicada en un portal manual no se aprueba sola aunque su formulario esté en un ATS conocido", async () => {
+        // La creación la deja como manual por la publicación: la aprobación automática tiene que mirar los dos links
+        const manualPosting = job("9", { url: "https://ar.computrabajo.com/ofertas-de-trabajo/9", applyUrl: "https://jobs.lever.co/beta/9/apply" });
+        fetchAggregator.mockResolvedValue([manualPosting]);
+
+        const result = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create.mock.calls.map(([, input, opts]) => [input.externalId, input.status, input.applyMode, opts])).toEqual([
+            ["remotive:9", "READY", "UNSUPPORTED", undefined],
+        ]);
+        expect(result).toMatchObject({ created: 1, autoApproved: 0 });
+        expect(result.decisions[0]).toMatchObject({ status: "QUEUED", autoApproved: false });
+
+        // "Probar filtros" dice lo mismo: no figura como que entraría aprobada
+        const preview = await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 }, new Map(), { dryRun: true });
+        expect(preview.decisions[0]).toMatchObject({ status: "PASSES", autoApproved: false });
+    });
+
+    it("una advertencia frena la aprobación automática", async () => {
+        const ats = { source: "greenhouse", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/8", location: "Remote" };
+        fetchAggregator.mockResolvedValue([
+            job("acme:8", { ...ats, description: "REACT NODE. Remote, est business hours required." }),
+            job("acme:9", { ...ats, title: "Full Stack Developer II", url: "https://boards.greenhouse.io/acme/jobs/9" }),
+        ]);
+
+        await runJobSearch("profile-1", { ...settings, autoApproveMinScore: 60 });
+
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "greenhouse:acme:8", status: "READY" }));
+        // La misma oferta sin la advertencia sí entra aprobada
+        expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "greenhouse:acme:9", status: "APPROVED" }), { approvedBy: "AUTO" });
     });
 
     it("las notas dicen cuándo se publicó, qué falta y las advertencias", async () => {
@@ -275,6 +554,67 @@ describe("runJobSearch", () => {
         ]);
     });
 
+    it("una tecnología a evitar descarta aunque se nombre fuera de los requisitos o sea una herramienta", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({
+            ...NO_PREFERENCES,
+            avoidTechNames: ["PHP", "JIRA_TOOL"],
+            avoidTechKeywordIds: new Set(["php", "jira_tool"]),
+        });
+        fetchAggregator.mockResolvedValue([
+            job("30", { description: "REACT NODE. You will also maintain our PHP monolith. Requirements: REACT NODE." }),
+            job("31", { description: "REACT NODE JIRA_TOOL" }),
+            job("32", { description: "REACT NODE" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:30", "REJECTED", "Evitás PHP"],
+            ["remotive:31", "REJECTED", "Evitás JIRA_TOOL"],
+            ["remotive:32", "PASSES", null],
+        ]);
+    });
+
+    it("una habilidad blanda guardada como tecnología a evitar no descarta ofertas", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({
+            ...NO_PREFERENCES,
+            avoidTechNames: ["TEAMWORK_SOFT"],
+            avoidTechKeywordIds: new Set(["teamwork_soft"]),
+        });
+        fetchAggregator.mockResolvedValue([job("33", { description: "REACT NODE TEAMWORK_SOFT" })]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.status, decision.reason])).toEqual([["PASSES", null]]);
+    });
+
+    it("una tecnología a evitar que el diccionario no conoce se busca como palabras enteras", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({ ...NO_PREFERENCES, avoidTechNames: ["Salesforce Apex"] });
+        fetchAggregator.mockResolvedValue([
+            job("34", { description: "REACT NODE. You will write Salesforce Apex triggers." }),
+            job("35", { title: "Full Stack Developer (salesforce apex)" }),
+            job("36", { description: "REACT NODE. We sell to Salesforce Apexio customers." }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:34", "REJECTED", "Evitás Salesforce Apex"],
+            ["remotive:35", "REJECTED", "Evitás Salesforce Apex"],
+            ["remotive:36", "PASSES", null],
+        ]);
+    });
+
+    it("en un puesto de IA/ML según el clasificador, entrenar modelos no descarta la oferta", async () => {
+        classified.roleName = "AI/ML Engineer";
+        db.position.findMany.mockResolvedValue([{ title: "AI/ML Engineer" }]);
+        fetchAggregator.mockResolvedValue([job("40", { title: "Engineer, Applied Research", description: "REACT NODE. You will train LLM models." })]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.status, decision.reason])).toEqual([["PASSES", null]]);
+    });
+
     it("no deja entrar más ofertas de una empresa que las que admite el tope mensual", async () => {
         const recent = (id: string, status: string) => ({
             id, source: "himalayas", status, applyUrl: null, company: "Acme 1", jobTitle: "Backend Engineer", date: new Date(),
@@ -284,6 +624,40 @@ describe("runJobSearch", () => {
         const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true });
 
         expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason: "Ya tenés 2 ofertas de Acme 1 este mes" });
+    });
+
+    it("el tope cuenta las enviadas desde que se enviaron, aunque se hayan cargado hace más de un mes", async () => {
+        const now = new Date("2026-10-20T15:00:00.000Z");
+        const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+        const sent = (id: string) => ({
+            id, source: "getonbrd", externalId: `getonbrd:${id}`, status: "APPLIED", applyUrl: null,
+            company: "Acme 1", jobTitle: "Backend Engineer", date: daysAgo(50), appliedAt: daysAgo(3),
+        });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([sent("a"), sent("b")]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true, now });
+
+        expect(result.decisions[0]).toMatchObject({ externalId: "remotive:1", status: "REJECTED", reason: "Ya tenés 2 ofertas de Acme 1 este mes" });
+        // Además de lo cargado en los últimos 45 días, la consulta trae lo enviado en los últimos 30
+        expect(db.jobApplication.findMany.mock.calls[1][0].where).toEqual({
+            profileId: "profile-1",
+            OR: [{ date: { gte: daysAgo(45) } }, { appliedAt: { gte: daysAgo(30) } }],
+        });
+    });
+
+    it("una oferta cargada hace más de 45 días y enviada hace poco cuenta para el tope pero no como repetida", async () => {
+        const now = new Date("2026-10-20T15:00:00.000Z");
+        const daysAgo = (days: number) => new Date(now.getTime() - days * 24 * 60 * 60 * 1000);
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+            {
+                id: "old", source: "getonbrd", externalId: "getonbrd:old", status: "APPLIED", applyUrl: null,
+                company: "Acme 1", jobTitle: "Full Stack Developer", date: daysAgo(50), appliedAt: daysAgo(3),
+            },
+        ]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true, now });
+
+        expect(result.offers[0]).toMatchObject({ externalId: "remotive:1", decision: "PASSES", reason: null });
     });
 
     it("la misma búsqueda que ya llegó por otro portal no se repite, y toma el formulario directo del ATS", async () => {
@@ -309,6 +683,72 @@ describe("runJobSearch", () => {
         expect(result.fresh).toBe(0);
     });
 
+    it("evita una empresa aunque cada portal la escriba distinto", async () => {
+        preferences.loadPreferenceRules.mockResolvedValue({ ...NO_PREFERENCES, avoidCompanyKeys: new Set(["mercado libre"]) });
+        fetchAggregator.mockResolvedValue([
+            // Lever y Ashby mandan el nombre del board, sin espacios
+            job("20", { company: "mercadolibre" }),
+            job("21", { company: "Mercado Libre S.R.L.", title: "Full Stack Developer II" }),
+            job("22", { company: "Mercado Pago" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.decisions.map((decision) => [decision.externalId, decision.status, decision.reason])).toEqual([
+            ["remotive:20", "REJECTED", "Evitás mercadolibre"],
+            ["remotive:21", "REJECTED", "Evitás Mercado Libre S.R.L."],
+            ["remotive:22", "PASSES", null],
+        ]);
+    });
+
+    it("el tope mensual cuenta junta a la misma empresa escrita de otra forma", async () => {
+        const recent = (id: string, company: string) => ({
+            id, source: "getonbrd", externalId: `getonbrd:${id}`, status: "APPROVED", applyUrl: null, company, jobTitle: "Backend Engineer", date: new Date(), appliedAt: null,
+        });
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([recent("a", "Mercado Libre"), recent("b", "MercadoLibre S.A.")]);
+        fetchAggregator.mockResolvedValue([job("23", { source: "lever", externalId: "mercadolibre:23", company: "mercadolibre" })]);
+
+        const result = await runJobSearch("profile-1", { ...settings, maxPerCompanyPerMonth: 2 }, new Map(), { dryRun: true });
+
+        expect(result.decisions[0]).toMatchObject({ status: "REJECTED", reason: "Ya tenés 2 ofertas de mercadolibre este mes" });
+    });
+
+    it("dos publicaciones distintas del mismo board con el mismo título no son la misma oferta", async () => {
+        db.jobApplication.findMany.mockResolvedValueOnce([]).mockResolvedValueOnce([
+            {
+                id: "app-1", source: "greenhouse", externalId: "greenhouse:acme:1", status: "SKIPPED", applyUrl: null,
+                company: "Acme", jobTitle: "Full Stack Developer", date: new Date(), appliedAt: null,
+            },
+        ]);
+        fetchAggregator.mockResolvedValue([
+            // Otro id en el mismo board: otra vacante (otro equipo, otra sede), aunque se llame igual
+            job("x", { source: "greenhouse", externalId: "acme:2", company: "Acme", url: "https://boards.greenhouse.io/acme/jobs/2" }),
+            // La misma búsqueda por otro portal sigue siendo repetida, también con la empresa escrita distinto
+            job("77", { company: "ACME, Inc.", url: "https://remotive.com/77" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason])).toEqual([
+            ["greenhouse:acme:2", "PASSES", null],
+            ["remotive:77", "IN_ACCOUNT", "Repetida: ya está desde Greenhouse"],
+        ]);
+    });
+
+    it("dentro de una misma búsqueda, dos publicaciones del mismo board entran las dos", async () => {
+        fetchAggregator.mockResolvedValue([
+            job("x", { source: "lever", externalId: "acme:1", company: "acme", url: "https://jobs.lever.co/acme/1" }),
+            job("y", { source: "lever", externalId: "acme:2", company: "acme", url: "https://jobs.lever.co/acme/2" }),
+        ]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["lever:acme:1", "QUEUED"],
+            ["lever:acme:2", "QUEUED"],
+        ]);
+    });
+
     it("dentro de una misma búsqueda, la segunda copia de una oferta cuenta como repetida", async () => {
         fetchAggregator.mockResolvedValue([job("1", {}), job("2", { company: "Acme 1", url: "https://remotive.com/2b" })]);
 
@@ -318,26 +758,174 @@ describe("runJobSearch", () => {
         expect(result.offers[1]).toMatchObject({ decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Remotive (remoto)" });
     });
 
-    it("descarta como cerradas las ofertas de un ATS que respondió y ya no las publica", async () => {
-        fetchAggregator.mockResolvedValue([]);
-        fetchAtsBoard.mockResolvedValue([job("acme:1", { source: "greenhouse", url: "https://boards.greenhouse.io/acme/jobs/1" })]);
-        db.jobApplication.findMany
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([])
-            .mockResolvedValueOnce([
-                { id: "app-open", externalId: "greenhouse:acme:1" },
-                { id: "app-gone", externalId: "greenhouse:acme:999" },
-            ]);
+    describe("ofertas que su ATS dejó de publicar", () => {
+        const ats = { ...settings, atsBoards: ["greenhouse:acme"] };
+        const posting = job("acme:1", { source: "greenhouse", url: "https://boards.greenhouse.io/acme/jobs/1" });
+        const stats = { fetched: 1, fresh: 0, matchedRole: 0, passed: 0, rejected: 0, error: null };
+        /** Lo que anotó del board la búsqueda anterior. */
+        const previousRun = (board: Record<string, unknown>) => db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:acme": { ...stats, ...board } } });
+        /** Las ofertas del board que siguen abiertas en la cuenta. */
+        const openInAccount = (...ids: string[]) =>
+            db.jobApplication.findMany
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce(ids.map((id) => ({ id: `app-${id}`, externalId: `greenhouse:acme:${id}` })));
 
-        const result = await runJobSearch("profile-1", { ...settings, atsBoards: ["greenhouse:acme"] });
+        beforeEach(() => {
+            fetchAggregator.mockResolvedValue([]);
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1"] });
+        });
 
-        expect(skip.skipApplications).toHaveBeenCalledWith(
-            "profile-1",
-            [{ id: "app-gone", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" }],
-            ["READY", "APPROVED"]
-        );
-        expect(result.closed).toBe(1);
-        expect(result.summary).toContain("1 oferta que seguías ya no está publicada y se descartó.");
+        it("la primera vez que una oferta falta no se cierra: queda anotada para la búsqueda siguiente", async () => {
+            openInAccount("1", "999");
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.closed).toBe(0);
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999"]);
+        });
+
+        it("descarta como cerrada la que falta en dos búsquedas seguidas", async () => {
+            openInAccount("1", "999", "1000");
+            // La 999 ya faltaba en la búsqueda anterior; la 1000 falta hoy por primera vez
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            // La anterior es la última que llegó a consultar alguna fuente: una que se cortó (sin fuentes) no dice nada
+            expect(db.searchRun.findFirst).toHaveBeenCalledWith({
+                where: { profileId: "profile-1", NOT: { bySource: { equals: {} } } },
+                orderBy: { startedAt: "desc" },
+                select: { bySource: true },
+            });
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [{ id: "app-999", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" }],
+                ["READY", "APPROVED"]
+            );
+            expect(result.closed).toBe(1);
+            expect(result.summary).toContain("1 oferta que seguías ya no está publicada y se descartó.");
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999", "greenhouse:acme:1000"]);
+        });
+
+        it("si la corrida se cortó mientras leía la búsqueda anterior, no cierra ofertas", async () => {
+            openInAccount("1", "999");
+            const controller = new AbortController();
+            db.searchRun.findFirst.mockImplementation(async () => {
+                controller.abort(new Error("tardó demasiado"));
+                return { bySource: { "greenhouse:acme": { ...stats, missing: ["greenhouse:acme:999"] } } };
+            });
+
+            await expect(runJobSearch("profile-1", ats, new Map(), { signal: controller.signal })).rejects.toThrow("tardó demasiado");
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
+
+        it("si el tope vence mientras cierra ofertas, la corrida soltada no guarda su resultado", async () => {
+            openInAccount("1", "999");
+            previousRun({ missing: ["greenhouse:acme:999"] });
+            const controller = new AbortController();
+            skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => {
+                controller.abort(new Error("tardó demasiado"));
+                return { skipped: items.map((item) => item.id), learned: [] };
+            });
+
+            await expect(runAndRecord("profile-1", ats, new Map(), "CRON", { signal: controller.signal })).rejects.toThrow("tardó demasiado");
+            // El cierre ya se hizo; lo que no se escribe es el resumen ni la corrida, que el cron ya dio por cortada
+            expect(skip.skipApplications).toHaveBeenCalledTimes(1);
+            expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+            expect(record.saveSearchRun).not.toHaveBeenCalled();
+        });
+
+        it("una publicación que sigue en la lista del ATS no se cierra aunque no se haya podido leer", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1", "acme:999"] });
+            openInAccount("1", "999");
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toBeUndefined();
+        });
+
+        it("si la lista del ATS no vino completa, no da por cerrada ninguna oferta", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null });
+            previousRun({ missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            // Ni siquiera busca qué ofertas del board siguen abiertas: con esa lista no se puede comparar
+            expect(db.jobApplication.findMany).toHaveBeenCalledTimes(2);
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.closed).toBe(0);
+            expect(result.bySource["greenhouse:acme"].missing).toBeUndefined();
+        });
+
+        it("si la búsqueda anterior no pudo leer el board, la falta de hoy cuenta como la primera", async () => {
+            openInAccount("1", "999");
+            previousRun({ error: "503 Service Unavailable", missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999"]);
+        });
+
+        it("si el board pasa de tener ofertas a ninguna de una búsqueda a la otra, todavía no cierra nada", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            openInAccount("1", "999");
+            previousRun({ fetched: 3, missing: ["greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:1", "greenhouse:acme:999"]);
+        });
+
+        it("si el board sigue sin ofertas en la búsqueda siguiente, ahí sí se cierran", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            openInAccount("1", "999");
+            previousRun({ fetched: 0, missing: ["greenhouse:acme:1", "greenhouse:acme:999"] });
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [
+                    { id: "app-1", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" },
+                    { id: "app-999", reason: "CLOSED", detail: "Ya no está publicada en Greenhouse" },
+                ],
+                ["READY", "APPROVED"]
+            );
+            expect(result.closed).toBe(2);
+        });
+
+        it("no toma por faltante la oferta de otro board que la consulta trajo por tener un nombre parecido", async () => {
+            // En la base, el "_" del nombre del board vale por cualquier carácter: "my_co" también trae las de "myxco"
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: ["my_co:1"] });
+            db.jobApplication.findMany
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([])
+                .mockResolvedValueOnce([
+                    { id: "app-1", externalId: "greenhouse:my_co:1" },
+                    { id: "app-other", externalId: "greenhouse:myxco:5" },
+                ]);
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:my_co": { ...stats, missing: ["greenhouse:myxco:5"] } } });
+
+            const result = await runJobSearch("profile-1", { ...settings, atsBoards: ["greenhouse:my_co"] });
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+            expect(result.bySource["greenhouse:my_co"].missing).toBeUndefined();
+        });
+
+        it("lo que anotó la búsqueda anterior se lee con cuidado: si no tiene la forma esperada, no cierra nada", async () => {
+            openInAccount("1", "999");
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:acme": { missing: "greenhouse:acme:999" } } });
+
+            await runJobSearch("profile-1", ats);
+
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
     });
 
     it("si el ATS falló, no da por cerrada ninguna oferta", async () => {
@@ -357,7 +945,7 @@ describe("runJobSearch", () => {
             peak = Math.max(peak, ++running);
             await new Promise((resolve) => setTimeout(resolve, 2));
             running--;
-            return [job(`${board}:1`, { source: "greenhouse", company: board, url: `https://boards.greenhouse.io/${board}/jobs/1` })];
+            return { jobs: [job(`${board}:1`, { source: "greenhouse", company: board, url: `https://boards.greenhouse.io/${board}/jobs/1` })], openIds: [`${board}:1`] };
         });
         const atsBoards = Array.from({ length: 12 }, (_, index) => `greenhouse:empresa${index}`);
 
@@ -383,6 +971,118 @@ describe("runJobSearch", () => {
 
         expect(create).toHaveBeenCalledTimes(1);
         expect(skip.skipApplications).not.toHaveBeenCalled();
+    });
+});
+
+describe("runJobSearch en \"Probar filtros\"", () => {
+    /** Un caché de respuestas como el de ./listingStore, a la vista del test. */
+    const store = () => {
+        const saved = new Map<string, unknown>();
+        return { saved, get: vi.fn((key: string) => saved.get(key) as never), set: vi.fn((key: string, listing: unknown) => void saved.set(key, listing)) };
+    };
+    const withBoard = { ...settings, atsBoards: ["greenhouse:acme"] };
+
+    beforeEach(() => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+    });
+
+    it("lo que ya se trajo hace poco no se vuelve a pedir en la prueba siguiente", async () => {
+        const listings = store();
+
+        const first = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, listings });
+        const second = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, listings });
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(1);
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect([...listings.saved.keys()].sort()).toEqual(["greenhouse:acme", "remotive"]);
+        expect(second.summary).toBe(first.summary);
+        expect(second.decisions).toEqual(first.decisions);
+    });
+
+    it("una fuente que falló no queda guardada: la prueba siguiente la vuelve a pedir", async () => {
+        const listings = store();
+        fetchAggregator.mockRejectedValueOnce(new Error("503"));
+
+        const first = await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings });
+        const second = await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings });
+
+        expect(first.errors).toEqual(["remotive: 503"]);
+        expect(second.errors).toEqual([]);
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+    });
+
+    it("una fuente que pasó su tope no se consulta y queda como caída; las demás siguen", async () => {
+        const admit = vi.fn(async (source: string) => {
+            if (source === "remotive") throw new Error("Se probó demasiadas veces");
+        });
+
+        const result = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, admit });
+
+        // Con la fuente y la clave del pedido: el tope global se cuenta por pedido y no solo por fuente
+        expect(admit.mock.calls).toEqual([["remotive", "remotive"], ["greenhouse", "greenhouse:acme"]]);
+        expect(fetchAggregator).not.toHaveBeenCalled();
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect(result.errors).toEqual(["remotive: Se probó demasiadas veces"]);
+        expect(result.bySource.remotive.error).toBe("Se probó demasiadas veces");
+    });
+
+    it("lo que sale del caché no gasta del tope de la fuente", async () => {
+        const listings = store();
+        const admit = vi.fn(async () => undefined);
+
+        await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings, admit });
+        await runJobSearch("profile-1", settings, new Map(), { dryRun: true, listings, admit });
+
+        expect(admit).toHaveBeenCalledTimes(1);
+    });
+
+    it("si la prueba se corta, no empieza a consultar más empresas", async () => {
+        const controller = new AbortController();
+        fetchAtsBoard.mockImplementation(async () => {
+            controller.abort(new Error("cortada"));
+            return { jobs: [], openIds: [] };
+        });
+        const atsBoards = Array.from({ length: 12 }, (_, index) => `greenhouse:empresa${index}`);
+
+        await expect(
+            runJobSearch("profile-1", { ...settings, atsBoards }, new Map(), { dryRun: true, signal: controller.signal })
+        ).rejects.toThrow("cortada");
+
+        // Las que ya habían salido juntas (de a 5) terminan; las otras 7 no llegan a pedirse
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(5);
+    });
+
+    it("con el caché propio, los pedidos en vuelo también reciben el corte", async () => {
+        const controller = new AbortController();
+
+        await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true });
+
+        expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], controller.signal);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal);
+    });
+
+    it("con el caché compartido entre perfiles (el cron), cortar un perfil no les corta el pedido a los demás", async () => {
+        const controller = new AbortController();
+
+        await runJobSearch("profile-1", withBoard, new Map(), { signal: controller.signal });
+
+        expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], undefined);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined);
+    });
+
+    it("lo que llegó mientras la prueba se cortaba puede estar incompleto: no se guarda", async () => {
+        const listings = store();
+        const controller = new AbortController();
+        fetchAggregator.mockImplementation(async () => {
+            controller.abort(new Error("cortada"));
+            return [job("1", {})];
+        });
+
+        await expect(
+            runJobSearch("profile-1", settings, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true, listings })
+        ).rejects.toThrow("cortada");
+
+        expect(listings.set).not.toHaveBeenCalled();
     });
 });
 
@@ -499,6 +1199,68 @@ describe("runScheduledSearch", () => {
         await vi.advanceTimersByTimeAsync(10);
         expect(create).not.toHaveBeenCalled();
         expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+    });
+
+    it("si el tope vence en el último paso, la corrida soltada no guarda su resultado al terminar", async () => {
+        vi.useFakeTimers();
+        fetchAggregator.mockResolvedValue([job("1", {})]);
+        // La única oferta se termina de crear después del tope
+        create.mockImplementation(
+            (_profileId: string, input: { externalId: string }) =>
+                new Promise((resolve) => setTimeout(() => resolve({ ok: true, data: { application: { id: `app-${input.externalId}` } } }), 60_050))
+        );
+
+        const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(pending).resolves.toEqual({ status: "TIMEOUT" });
+
+        await vi.advanceTimersByTimeAsync(500);
+        expect(create).toHaveBeenCalledTimes(1);
+        // Queda la corrida fallida y el aviso de que no terminó: nada los pisa
+        expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+        expect(record.saveSearchRun).not.toHaveBeenCalled();
+        expect(record.saveFailedSearchRun).toHaveBeenCalledTimes(1);
+    });
+
+    it("un perfil que se corta por tiempo deja la corrida en las estadísticas, con lo que pasó", async () => {
+        vi.useFakeTimers();
+        fetchAggregator.mockReturnValue(new Promise(() => undefined));
+
+        const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await pending;
+
+        expect(record.saveFailedSearchRun).toHaveBeenCalledTimes(1);
+        expect(record.saveFailedSearchRun).toHaveBeenCalledWith("profile-1", "CRON", expect.stringContaining("tardó más de 60 s"), expect.any(Number));
+        expect(record.saveFailedSearchRun.mock.calls[0][3]).toBeGreaterThanOrEqual(60_000);
+        expect(record.saveSearchRun).not.toHaveBeenCalled();
+    });
+
+    it("un perfil cuya búsqueda se rompe también deja la corrida, sin copiar el error interno", async () => {
+        db.position.findMany.mockRejectedValue(new Error("db down at 10.0.0.7"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "FAILED" });
+
+        expect(record.saveFailedSearchRun).toHaveBeenCalledWith("profile-1", "CRON", expect.stringContaining("falló"), expect.any(Number));
+        // El detalle queda en el log del servidor: lo que se guarda lo ve el usuario en sus estadísticas
+        expect(record.saveFailedSearchRun.mock.calls[0][2]).not.toContain("db down");
+        log.mockRestore();
+    });
+
+    it("si la corrida fallida no se puede guardar, igual no tira", async () => {
+        db.position.findMany.mockRejectedValue(new Error("db down"));
+        record.saveFailedSearchRun.mockRejectedValue(new Error("db down"));
+        const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "FAILED" });
+        log.mockRestore();
+    });
+
+    it("una búsqueda que termina bien no deja una corrida fallida", async () => {
+        await runScheduledSearch(scheduled, new Map(), 60_000);
+
+        expect(record.saveFailedSearchRun).not.toHaveBeenCalled();
     });
 
     it("si la búsqueda de un perfil se rompe, no tira: los demás perfiles siguen", async () => {

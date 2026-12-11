@@ -6,6 +6,8 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { confirmAction } from "@/components/ui/confirm-dialog";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { updatePositions } from "@/actions/position-actions";
+import { describeRestore, parseBackup, restoreBackup } from "@/lib/backupRestore";
 import { useApplicationStore } from "@/store/applicationStore";
 import { useCvStore } from "@/store/cvStore";
 import { usePositionStore } from "@/store/PositionStore";
@@ -15,7 +17,7 @@ import type { SystemBackup } from "@/types/admin";
 export function DataPanel() {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const { clearAllApplications } = useApplicationStore();
-  const { clearPositions, setPositions } = usePositionStore();
+  const { clearPositions } = usePositionStore();
   const { importStats } = useStatsStore();
 
   const handleDownloadBackup = async () => {
@@ -26,7 +28,7 @@ export function DataPanel() {
       usePositionStore.getState().fetchPositions(),
     ]);
 
-    const backup = {
+    const backup: SystemBackup = {
       applications: useApplicationStore.getState().applications,
       cvs: useCvStore.getState().cvs,
       positions: usePositionStore.getState().positions,
@@ -47,28 +49,47 @@ export function DataPanel() {
     if (!file) return;
     const reader = new FileReader();
     reader.onload = async (ev) => {
-      if (!ev.target?.result) return;
-      try {
-        const data = JSON.parse(ev.target.result as string) as SystemBackup;
-        const confirmed = await confirmAction({
-          title: "¿Restaurar este backup?",
-          description: "Reemplaza tus puestos deseados y las estadísticas de proveedores guardadas en este navegador.",
-          confirmLabel: "Restaurar",
-          destructive: true,
-        });
-        if (confirmed) {
-          if (data.positions && Array.isArray(data.positions)) {
-            // Los puestos de un backup viejo pueden ser texto libre: solo se conservan los que son roles
-            setPositions(data.positions).catch(() => toast.error("No se pudieron restaurar los puestos."));
-          }
-          if (data.stats) importStats(data.stats);
-          toast.success("Backup restaurado correctamente");
-          setTimeout(() => window.location.reload(), 1000);
-        }
-      } catch (err: unknown) {
-        console.error(err);
-        toast.error("Error al leer el archivo de backup.");
+      if (typeof ev.target?.result !== "string") return;
+      // Se valida el archivo entero antes de preguntar: o se puede reponer lo que trae, o no se toca nada
+      const parsed = parseBackup(ev.target.result);
+      if (!parsed.ok) {
+        toast.error(parsed.message);
+        return;
       }
+      const { backup } = parsed;
+      const replaces = [
+        ...(backup.positions ? ["tus puestos deseados"] : []),
+        ...(backup.stats ? ["las estadísticas de proveedores guardadas en este navegador"] : []),
+      ].join(" y ");
+      const leftOut = backup.notRestored.applications + backup.notRestored.cvs > 0
+        ? " Las postulaciones y los CVs del archivo no se vuelven a cargar."
+        : "";
+
+      const confirmed = await confirmAction({
+        title: "¿Restaurar puestos y estadísticas?",
+        description: `Reemplaza ${replaces}.${leftOut}`,
+        confirmLabel: "Restaurar",
+        destructive: true,
+      });
+      if (!confirmed) return;
+
+      const result = await restoreBackup(backup, {
+        savePositions: async (positions) => {
+          // Los puestos de un backup viejo pueden ser texto libre: solo se conservan los que son roles
+          const saved = await updatePositions(positions);
+          if (saved.ok) usePositionStore.setState({ positions: saved.data.roles, unrecognized: [] });
+          return saved;
+        },
+        importStats,
+      });
+      if (!result.ok) {
+        toast.error(result.message);
+        return;
+      }
+      // Sin recargar la página: los datos ya quedaron en pantalla y el detalle de lo que no se repuso se tiene que poder leer
+      const summary = describeRestore(result);
+      if (summary.complete) toast.success(summary.message);
+      else toast.warning(summary.message, { duration: 20_000 });
     };
     reader.readAsText(file);
     // Reset input
@@ -89,7 +110,7 @@ export function DataPanel() {
             <Download className="mr-2 h-4 w-4" /> Exportar Datos
           </Button>
           <Button variant="outline" onClick={() => fileInputRef.current?.click()}>
-            <Upload className="mr-2 h-4 w-4" /> Restaurar Datos
+            <Upload className="mr-2 h-4 w-4" /> Restaurar puestos y estadísticas
           </Button>
           <input
             type="file"
