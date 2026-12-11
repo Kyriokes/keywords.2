@@ -44,6 +44,33 @@ describe("isLocalTarget", () => {
     });
 });
 
+describe("DATABASE_URL por socket unix", () => {
+    const SOCKET = "postgresql://postgres:clave@/kw?host=/var/run/postgresql";
+
+    it("se describe con la ruta del socket y la base, sin credenciales", () => {
+        expect(describeTarget(SOCKET)).toBe("socket:/var/run/postgresql/kw");
+        expect(describeTarget("postgres://u@/kw?sslmode=disable&host=%2Ftmp")).toBe("socket:/tmp/kw");
+        expect(describeTarget(SOCKET)).not.toContain("clave");
+        // Con un host escrito, Prisma usa igual el socket del parámetro
+        expect(describeTarget("postgresql://u@localhost/kw?host=/var/run/postgresql")).toBe("socket:/var/run/postgresql/kw");
+        expect(isLocalTarget("postgresql://u@localhost/kw?host=/cloudsql/proyecto")).toBe(false);
+    });
+
+    it("no cuenta como local (un socket puede ser un proxy a otra base), pero se puede aplicar nombrándolo", () => {
+        expect(isLocalTarget(SOCKET)).toBe(false);
+        expect(resolveRun(["--apply"], SOCKET)).toMatchObject({ apply: false, error: expect.stringContaining("--target=socket:/var/run/postgresql/kw") });
+        expect(resolveRun(["--apply", "--target=socket:/var/run/postgresql/kw"], SOCKET)).toEqual({ apply: true, error: null });
+        expect(resolveRun(["--apply", "--target=socket:/tmp/kw"], SOCKET)).toMatchObject({ apply: false });
+    });
+
+    it("una URL que no se puede interpretar sugiere cómo escribirla", () => {
+        expect(resolveRun(["--apply"], "postgresql://u@/kw")).toMatchObject({
+            apply: false,
+            error: expect.stringContaining("localhost"),
+        });
+    });
+});
+
 describe("resolveRun", () => {
     it("sin --apply simula, sea cual sea la base", () => {
         expect(resolveRun([], LOCAL)).toEqual({ apply: false, error: null });

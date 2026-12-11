@@ -110,6 +110,7 @@ Ambos scripts muestran a qué base apuntan (host y nombre, sin credenciales) ant
 ```bash
 pnpm dictionary:seed --apply --target=<host>/<base>
 ```
+Con una conexión por socket unix (`?host=/ruta/del/socket` en `DATABASE_URL`) la línea "Base:" muestra `socket:<ruta>/<base>`, y eso es lo que va en `--target`: un socket puede ser un proxy hacia otra base, así que nunca cuenta como local.
 
 ### 6. Tests
 ```bash
