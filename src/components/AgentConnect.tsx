@@ -142,6 +142,10 @@ export function AgentConnect({ initialTokens, mcpUrl }: AgentConnectProps) {
                             <CopyBlock text={commands.unix} />
                             <p className="text-sm text-muted-foreground">En Windows, con PowerShell:</p>
                             <CopyBlock text={commands.powershell} />
+                            <p className="text-sm text-muted-foreground">
+                                Si te equivocaste al pegar el token, corré <code>claude mcp remove keywords</code> y repetí el
+                                comando.
+                            </p>
                             <p className="text-xs text-muted-foreground">
                                 El comando no lleva el token escrito para que no quede guardado en el historial de la terminal.
                                 Claude Code sí lo guarda, sin cifrar, en su configuración de tu usuario en esa computadora: si la

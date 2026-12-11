@@ -12,6 +12,9 @@ interface SiteAddress {
     configured: boolean;
 }
 
+/** Prefijo de los tokens (AGENT_TOKEN_PREFIX en tokens.ts, que no se puede importar en el navegador). */
+const TOKEN_PREFIX = "kw_";
+
 /** Un host como lo manda un navegador: nombre o IP, con puerto opcional. Nada que una terminal interprete. */
 const PLAIN_HOST = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i;
 
@@ -46,11 +49,13 @@ export interface ConnectCommands {
  */
 export function connectCommands(mcpUrl: string): ConnectCommands {
     const add = (token: string) => `claude mcp add --transport http --scope user keywords ${mcpUrl} --header "Authorization: Bearer ${token}"`;
+    // Como read -s no muestra nada, es fácil pegar otra cosa (el propio comando, si se copió después del token):
+    // solo se registra lo que empieza como un token, y si no, se avisa en vez de guardar una conexión rota o vacía
+    const notAToken = `Eso no es un token de KeyWords (empieza con ${TOKEN_PREFIX}). Copiá el token de la página y volvé a correr el comando.`;
     return {
-        // read -s no muestra lo que se pega; la variable no se exporta, así que solo la ve este comando.
-        // Encadenado con &&: si la terminal no pudo leer el token, no se registra una conexión vacía
-        unix: `printf 'Token: ' && read -rs KW_TOKEN && echo && [ -n "$KW_TOKEN" ] && ${add("$KW_TOKEN")}; unset KW_TOKEN`,
+        // La variable no se exporta, así que solo la ve este comando
+        unix: `printf 'Token: ' && read -rs KW_TOKEN; echo; case "$KW_TOKEN" in ${TOKEN_PREFIX}*) ${add("$KW_TOKEN")} ;; *) echo '${notAToken}' ;; esac; unset KW_TOKEN`,
         // Read-Host sin -MaskInput: esa opción no existe en el PowerShell que trae Windows
-        powershell: `$kwToken = Read-Host "Token"; if ($kwToken) { ${add("$kwToken")} }; Remove-Variable kwToken`,
+        powershell: `$kwToken = Read-Host "Token"; if ($kwToken -like '${TOKEN_PREFIX}*') { ${add("$kwToken")} } else { Write-Host '${notAToken}' }; Remove-Variable kwToken`,
     };
 }

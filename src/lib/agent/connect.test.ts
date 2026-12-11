@@ -48,11 +48,14 @@ describe("connectCommands", () => {
         expect(powershell).toContain('--header "Authorization: Bearer $kwToken"');
         expect(powershell).toMatch(/; Remove-Variable kwToken$/);
 
-        for (const command of [unix, powershell]) expect(command).not.toMatch(/kw_/);
+        // Solo el prefijo con el que se reconoce un token, nunca uno entero
+        for (const command of [unix, powershell]) expect(command).not.toMatch(/kw_[A-Za-z0-9_-]{8,}/);
     });
 
-    it("si el token no se pudo leer o quedó vacío no registran nada, en vez de guardar una conexión sin token", () => {
-        expect(unix).toContain('read -rs KW_TOKEN && echo && [ -n "$KW_TOKEN" ] && claude mcp add');
-        expect(powershell).toContain("if ($kwToken) { claude mcp add");
+    it("solo registran algo que tiene forma de token: lo vacío o lo pegado por error (el propio comando) se rechaza con un aviso", () => {
+        expect(unix).toContain('case "$KW_TOKEN" in kw_*) claude mcp add');
+        expect(unix).toContain("*) echo 'Eso no es un token de KeyWords (empieza con kw_).");
+        expect(powershell).toContain("if ($kwToken -like 'kw_*') { claude mcp add");
+        expect(powershell).toContain("else { Write-Host 'Eso no es un token de KeyWords (empieza con kw_).");
     });
 });
