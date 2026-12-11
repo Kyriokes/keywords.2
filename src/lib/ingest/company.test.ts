@@ -42,6 +42,20 @@ describe("companyKey", () => {
         expect(companyKey("S.A.")).toBe("sa");
     });
 
+    it("quita una sola forma societaria del final: lo de antes es parte del nombre", () => {
+        // "AG Inc" y "AG" son la misma
+        expect(companyKey("AG Inc")).toBe("ag");
+        expect(companyKey("AG")).toBe("ag");
+        expect(companyKey("Data Co")).toBe("data");
+        expect(companyKey("Acme Holdings SA Inc")).toBe("acmeholdingssa");
+    });
+
+    it("\"spa\" es forma societaria solo escrita con puntos", () => {
+        expect(companyKey("Day Spa")).toBe("dayspa");
+        expect(companyKey("Day")).toBe("day");
+        expect(companyKey("Ferrari S.p.A.")).toBe("ferrari");
+    });
+
     it("empresas distintas siguen teniendo claves distintas", () => {
         expect(companyKey("Acme Labs")).not.toBe(companyKey("Acme"));
         expect(companyKey("Acme 12")).not.toBe(companyKey("Acme 13"));
@@ -51,7 +65,11 @@ describe("companyKey", () => {
         expect(companyKey(null)).toBeNull();
         expect(companyKey(undefined)).toBeNull();
         expect(companyKey("   ")).toBeNull();
-        expect(companyKey("***")).toBeNull();
+    });
+
+    it("un nombre sin letras ni números no queda sin clave: se compara tal como está", () => {
+        expect(companyKey("***")).toBe("***");
+        expect(companyKey(" — ")).toBe("—");
     });
 
     it("conserva los nombres en otros alfabetos", () => {
