@@ -5,7 +5,7 @@ vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
     jobApplication: { findFirst: vi.fn(), findMany: vi.fn(), findUniqueOrThrow: vi.fn(), update: vi.fn(), updateMany: vi.fn() },
     answerTemplate: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn(), create: vi.fn(), update: vi.fn() },
-    cvVariant: { create: vi.fn(), updateMany: vi.fn() },
+    cvVariant: { create: vi.fn(), updateMany: vi.fn(), findFirst: vi.fn() },
     $executeRaw: vi.fn(),
     applicationAnswer: { deleteMany: vi.fn(), createMany: vi.fn(), groupBy: vi.fn(), findMany: vi.fn() },
     coverLetter: { upsert: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
@@ -171,6 +171,29 @@ describe("agentTools", () => {
         expect(storage.hasStorageFor).toHaveBeenCalledWith(db, "profile-1", 4);
         expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("record_result cuenta para el espacio solo lo que crece: la carta, las respuestas y la versión de CV reemplazan a las guardadas", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null, cvVariantId: "variant-1" });
+        db.coverLetter.findUnique.mockResolvedValue({ text: "Hola equipo" });
+        db.applicationAnswer.findMany.mockResolvedValue([{ question: "Sueldo", answer: "2000" }]);
+        db.cvVariant.findFirst.mockResolvedValue({ text: "CV" });
+        db.cvVariant.updateMany.mockResolvedValue({ count: 1 });
+
+        const response = await callTool("record_result", {
+            id: "app-1",
+            status: "APPLIED",
+            coverLetter: "Hola equipo",
+            answers: [{ question: "Sueldo", answer: "2500" }],
+            cvVariant: { name: "CV para Acme", text: "CV v2" },
+            notes: "Enviada",
+        });
+
+        expect(response.isError).toBe(false);
+        // Lo único que crece: las notas (se suman) y los 3 caracteres que la versión de CV tiene de más
+        expect(storage.hasStorageFor).toHaveBeenCalledWith(db, "profile-1", "Enviada".length + 3);
+        expect(db.coverLetter.findUnique).toHaveBeenCalledWith({ where: { applicationId: "app-1" }, select: { text: true } });
+        expect(db.cvVariant.findFirst).toHaveBeenCalledWith({ where: { id: "variant-1", profileId: "profile-1" }, select: { text: true } });
     });
 
     it("record_result rechaza respuestas que en total superan el máximo", async () => {

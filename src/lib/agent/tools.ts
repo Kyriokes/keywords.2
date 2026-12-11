@@ -561,7 +561,25 @@ const recordResult = defineTool({
             // Antes de escribir nada: un id equivocado no pisa una entrevista ni marca enviada algo sin aprobar
             if (!canTransition("AGENT", current.status, input.status)) throw new ToolError(resultRefusal(current.status, input.status));
 
-            if (!(await hasStorageFor(tx, ctx.profileId, incomingBytes))) throw new ToolError(STORAGE_FULL_MESSAGE);
+            // La carta, las respuestas y la versión de CV reemplazan a las que ya tenía la oferta: del espacio solo
+            // cuenta lo que crecen (la carta que dejó prepare_cover_letter no se cuenta dos veces). Las notas se suman
+            const [previousLetter, previousAnswers, previousVariant] = await Promise.all([
+                input.coverLetter
+                    ? tx.coverLetter.findUnique({ where: { applicationId: application.id }, select: { text: true } })
+                    : null,
+                input.answers
+                    ? tx.applicationAnswer.findMany({ where: { applicationId: application.id }, select: { question: true, answer: true } })
+                    : [],
+                input.cvVariant && current.cvVariantId
+                    ? tx.cvVariant.findFirst({ where: { id: current.cvVariantId, profileId: ctx.profileId }, select: { text: true } })
+                    : null,
+            ]);
+            const replacedBytes = textBytes(
+                previousLetter?.text,
+                previousVariant?.text,
+                ...previousAnswers.flatMap((answer) => [answer.question, answer.answer])
+            );
+            if (!(await hasStorageFor(tx, ctx.profileId, incomingBytes - replacedBytes))) throw new ToolError(STORAGE_FULL_MESSAGE);
             let variant: { id: string } | null = null;
             if (input.cvVariant) {
                 const data = { name: input.cvVariant.name, text: input.cvVariant.text, baseCvId: application.cvId };
