@@ -32,13 +32,14 @@ const USER_TRANSITIONS: TransitionTable = {
 };
 
 /**
- * Lo que el agente puede registrar con record_result. Solo cierra ofertas que estaban en la cola: enviada
- * únicamente si estaba aprobada (o trabada después de aprobarse); trabada o descartada desde cualquier estado
- * de la cola. Repetir NEEDS_USER vale: suma notas a una que sigue trabada. Nunca toca lo enviado, lo guardado
- * ni lo descartado, y nunca aprueba ni devuelve a la cola (eso es review_offers).
+ * Lo que el agente puede registrar con record_result. Solo cierra ofertas que estaban en la cola: enviada o
+ * trabada únicamente si estaba aprobada (o trabada después de aprobarse), así ninguna llega a enviada sin una
+ * aprobación dando un rodeo por NEEDS_USER; descartada desde cualquier estado de la cola. Repetir NEEDS_USER
+ * vale: suma notas a una que sigue trabada. Nunca toca lo enviado, lo guardado ni lo descartado, y nunca
+ * aprueba ni devuelve a la cola (eso es review_offers).
  */
 const AGENT_RESULT_TRANSITIONS: TransitionTable = {
-    READY: ["NEEDS_USER", "SKIPPED"],
+    READY: ["SKIPPED"],
     APPROVED: ["APPLIED", "NEEDS_USER", "SKIPPED"],
     NEEDS_USER: ["APPLIED", "NEEDS_USER", "SKIPPED"],
     SAVED: [],

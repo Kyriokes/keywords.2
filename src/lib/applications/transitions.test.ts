@@ -79,9 +79,25 @@ describe("transiciones del agente (record_result)", () => {
         expect(allowedSources("AGENT", "APPLIED").sort()).toEqual(["APPROVED", "NEEDS_USER"]);
     });
 
-    it("NEEDS_USER y SKIPPED solo desde READY, APPROVED o NEEDS_USER", () => {
-        expect(allowedSources("AGENT", "NEEDS_USER").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY"]);
+    it("NEEDS_USER solo desde APPROVED o NEEDS_USER: una trabada siempre se aprobó antes", () => {
+        expect(allowedSources("AGENT", "NEEDS_USER").sort()).toEqual(["APPROVED", "NEEDS_USER"]);
+    });
+
+    it("SKIPPED desde READY, APPROVED o NEEDS_USER", () => {
         expect(allowedSources("AGENT", "SKIPPED").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY"]);
+    });
+
+    it("una oferta que nadie aprobó no llega a enviada, ni dando un rodeo por NEEDS_USER", () => {
+        const seen = new Set<ApplicationStatusValue>();
+        const pending: ApplicationStatusValue[] = ["READY"];
+        while (pending.length) {
+            for (const next of allowedTargets("AGENT", pending.pop()!)) {
+                if (seen.has(next)) continue;
+                seen.add(next);
+                pending.push(next);
+            }
+        }
+        expect([...seen]).toEqual(["SKIPPED"]);
     });
 
     it("no toca lo enviado, lo guardado ni lo descartado, y nunca aprueba ni devuelve a la cola", () => {
