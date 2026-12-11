@@ -141,8 +141,22 @@ const APPLICATION_HEADERS = [
 
 const CV_HEADERS = ["Name", "Active", "Language", "File URL", "File Path", "Keywords", "Text"];
 
-// Cada keyword en su renglón dentro de la celda: una keyword de CV puede traer comas
+// Cada keyword en su renglón dentro de la celda: una keyword puede traer comas
 const KEYWORD_SEPARATOR = "\n";
+
+/**
+ * Las keywords de una postulación para su celda, una por renglón. Una sola con coma lleva el separador al final:
+ * sin ningún salto, la celda se lee como un respaldo viejo, separado por comas.
+ */
+function keywordsCell(words: string[]): string {
+    const cell = words.join(KEYWORD_SEPARATOR);
+    return words.length === 1 && cell.includes(",") ? cell + KEYWORD_SEPARATOR : cell;
+}
+
+/** Las keywords de una celda: una por renglón, o separadas por comas en los respaldos anteriores. */
+function keywordsFrom(cell: string): string[] {
+    return cell.split(cell.includes(KEYWORD_SEPARATOR) ? KEYWORD_SEPARATOR : ",").map((s) => s.trim()).filter(Boolean);
+}
 
 function normalizeImportedStatus(value: unknown): string {
     if (typeof value !== "string") return "APPLIED";
@@ -184,7 +198,7 @@ export function buildBackupWorkbook(applications: JobApplication[], cvs: BackupC
         "Job Title": app.jobTitle,
         "Job Description": app.jobDescription,
         Status: app.status || "APPLIED",
-        "Detected Words": app.detectedWords.join(", "),
+        "Detected Words": keywordsCell(app.detectedWords),
         Company: app.company,
         "Apply URL": app.applyUrl,
         "Apply Mode": app.applyMode,
@@ -271,7 +285,7 @@ export async function importFromExcel(file: File): Promise<ImportedBackup> {
             jobDescription: joinedText(row, "Job Description"),
             link: cellText(row["Link"]) || undefined,
             status,
-            detectedWords: joinedText(row, "Detected Words").split(",").map((s) => s.trim()).filter(Boolean),
+            detectedWords: keywordsFrom(joinedText(row, "Detected Words")),
             positionId: cellText(row["Position"]) || undefined,
             company: cellText(row["Company"]) || undefined,
             applyUrl: cellText(row["Apply URL"]) || undefined,

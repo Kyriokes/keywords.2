@@ -123,6 +123,15 @@ describe("respaldo en Excel", () => {
         expect(backup.applications[0].needsApproval).toBe(true);
     });
 
+    it("las keywords de una postulación vuelven enteras aunque tengan comas", async () => {
+        const backup = await roundTrip(
+            [application({ detectedWords: ["React", "C, C++"] }), application({ id: "app-2", link: undefined, detectedWords: ["C, C++"] })],
+            []
+        );
+
+        expect(backup.applications.map((app) => app.detectedWords)).toEqual([["React", "C, C++"], ["C, C++"]]);
+    });
+
     it("trae todos los CV, con su nombre y el activo primero", async () => {
         const backup = await roundTrip(
             [],
