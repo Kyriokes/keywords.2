@@ -1,6 +1,6 @@
 import * as XLSX from "xlsx";
 import type { JobApplication } from "@/store/applicationStore";
-import { APPLICATION_STATUSES } from "@/lib/validation";
+import { APPLICATION_STATUSES, LIMITS } from "@/lib/validation";
 
 const VALID_APPLICATION_STATUSES = new Set<string>(APPLICATION_STATUSES);
 /** Estados de la cola de postulación asistida. */
@@ -259,9 +259,40 @@ export function exportToExcel(applications: JobApplication[], cvs: BackupCv[]) {
     XLSX.writeFile(buildBackupWorkbook(applications, cvs), `Keywords_${new Date().toISOString().split("T")[0]}.xlsx`, WRITE_OPTIONS);
 }
 
+/**
+ * Filas de una hoja como objetos { título: valor }, con los títulos en su primera fila: lo mismo que
+ * sheet_to_json, pero leyendo solo las celdas que existen. sheet_to_json recorre todo el rango que la hoja dice
+ * ocupar, y un archivo armado de 7 KB que declara "A1:XFD20000" colgaba la pestaña.
+ */
+function sheetRows(sheet: XLSX.WorkSheet): SheetRow[] {
+    const cellsByRow = new Map<number, Map<number, XLSX.CellObject>>();
+    for (const address of Object.keys(sheet)) {
+        if (address.startsWith("!")) continue;
+        const cell = sheet[address] as XLSX.CellObject | undefined;
+        if (!cell || cell.t === "z" || cell.v === undefined || cell.v === null) continue;
+        const { r, c } = XLSX.utils.decode_cell(address);
+        let row = cellsByRow.get(r);
+        if (!row) cellsByRow.set(r, (row = new Map()));
+        row.set(c, cell);
+    }
+    const [headerRow, ...dataRows] = Array.from(cellsByRow.keys()).sort((a, b) => a - b);
+    if (headerRow === undefined) return [];
+
+    const headers = new Map<number, string>();
+    for (const [column, cell] of cellsByRow.get(headerRow) ?? []) headers.set(column, cellText(cell.w ?? cell.v));
+    return dataRows.flatMap((r) => {
+        const row: SheetRow = {};
+        for (const [column, cell] of cellsByRow.get(r) ?? []) {
+            const header = headers.get(column);
+            if (header) row[header] = cell.v;
+        }
+        return Object.keys(row).length > 0 ? [row] : [];
+    });
+}
+
 /** CV de un respaldo del formato anterior: una hoja "CV" con las keywords del CV activo y su texto. */
 function legacyCv(sheet: XLSX.WorkSheet | undefined): ImportedCv[] {
-    const rows = sheet ? XLSX.utils.sheet_to_json<SheetRow>(sheet) : [];
+    const rows = sheet ? sheetRows(sheet) : [];
     const keywords = rows
         .map((row) => row["words"])
         .filter((w): w is string => typeof w === "string" && w.trim().length > 0);
@@ -272,10 +303,12 @@ function legacyCv(sheet: XLSX.WorkSheet | undefined): ImportedCv[] {
 
 export async function importFromExcel(file: File): Promise<ImportedBackup> {
     const data = await file.arrayBuffer();
-    const wb = XLSX.read(data);
+    // Más filas que las postulaciones que entran en un perfil no se leen: un archivo de 5 MB no fuerza a la
+    // pestaña a procesar cientos de miles de filas que después no se podrían cargar
+    const wb = XLSX.read(data, { sheetRows: LIMITS.applicationsPerProfile + 1 });
 
     const wsApps = wb.Sheets["Job Applications"];
-    const appsJson = wsApps ? XLSX.utils.sheet_to_json<SheetRow>(wsApps) : [];
+    const appsJson = wsApps ? sheetRows(wsApps) : [];
     const applications: ImportedApplication[] = appsJson.map((row) => {
         const status = importedStatus(row);
         return {
@@ -296,7 +329,7 @@ export async function importFromExcel(file: File): Promise<ImportedBackup> {
 
     const wsCvs = wb.Sheets["CVs"];
     const cvs: ImportedCv[] = wsCvs
-        ? XLSX.utils.sheet_to_json<SheetRow>(wsCvs).map((row) => ({
+        ? sheetRows(wsCvs).map((row) => ({
               name: cellText(row["Name"]).trim() || undefined,
               text: joinedText(row, "Text"),
               keywords: joinedText(row, "Keywords").split(KEYWORD_SEPARATOR).map((s) => s.trim()).filter(Boolean),

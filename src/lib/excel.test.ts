@@ -215,6 +215,29 @@ describe("respaldo en Excel", () => {
         expect(backup.cvs).toEqual([{ name: undefined, text: "Tester con experiencia", keywords: ["selenium", "jest"], isPrimary: true }]);
     });
 
+    it("un archivo que declara una hoja enorme se lee por las celdas que tiene, sin colgarse", async () => {
+        // Archivo armado a mano (la librería tampoco termina de escribirlo): cada hoja dice ocupar 16.384 columnas
+        // por 20.000 filas, y la de postulaciones tiene una celda suelta en la última
+        const zip = XLSX.CFB.read(Buffer.from(backupToBytes([application()], [cv()])), { type: "buffer" });
+        for (const path of ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet3.xml"]) {
+            const entry = zip.FileIndex[zip.FullPaths.findIndex((full) => full.endsWith(`/${path}`))];
+            if (!entry?.content) throw new Error(`Falta ${path}`);
+            let xml = Buffer.from(entry.content as Uint8Array).toString("utf8").replace(/<dimension ref="[^"]*"\/>/, '<dimension ref="A1:XFD20000"/>');
+            if (path.endsWith("sheet1.xml")) xml = xml.replace("</sheetData>", '<row r="20000"><c r="XFD20000" t="inlineStr"><is><t>lejos</t></is></c></row></sheetData>');
+            entry.content = Buffer.from(xml, "utf8");
+        }
+        const hostile = new File([XLSX.CFB.write(zip, { fileType: "zip", type: "buffer" }) as Buffer], "respaldo.xlsx");
+        expect(XLSX.read(await hostile.arrayBuffer()).Sheets["Job Applications"]["!ref"]).toBe("A1:XFD20000");
+
+        const start = performance.now();
+        const backup = await importFromExcel(hostile);
+
+        expect(performance.now() - start).toBeLessThan(3_000);
+        expect(backup.applications).toHaveLength(1);
+        expect(backup.applications[0]).toMatchObject({ jobTitle: "Desarrollador Backend", status: "APPLIED", detectedWords: ["Node.js", "PostgreSQL"] });
+        expect(backup.cvs).toEqual([{ name: "cv-es.pdf", text: "Desarrollador con experiencia en Node.", keywords: ["node.js"], isPrimary: true }]);
+    }, 20_000);
+
     it("un archivo sin hojas conocidas no trae nada", async () => {
         const workbook = XLSX.utils.book_new();
         XLSX.utils.book_append_sheet(workbook, XLSX.utils.json_to_sheet([{ a: 1 }]), "Otra");
