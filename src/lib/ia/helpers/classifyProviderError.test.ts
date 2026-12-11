@@ -1,4 +1,6 @@
 import { GoogleGenerativeAIAbortError, GoogleGenerativeAIFetchError, GoogleGenerativeAIRequestInputError, GoogleGenerativeAIResponseError } from "@google/generative-ai";
+import Groq from "groq-sdk";
+import OpenAI from "openai";
 import { describe, expect, it } from "vitest";
 
 import { ProviderTimeoutError, classifyProviderError, describeProviderError, retryAfterMsOf } from "./classifyProviderError";
@@ -50,6 +52,17 @@ describe("classifyProviderError", () => {
 
     it("un pedido abortado por el SDK de Gemini es un timeout", () => {
         expect(classifyProviderError(new GoogleGenerativeAIAbortError("Request aborted"))).toBe("timeout");
+    });
+
+    it("los timeouts y abortos de los SDK de OpenAI y Groq son timeouts, aunque no lo digan en el nombre", () => {
+        // Con las clases reales: su `name` vale "Error"
+        const errors = [new OpenAI.APIConnectionTimeoutError(), new OpenAI.APIUserAbortError(), new Groq.APIConnectionTimeoutError(), new Groq.APIUserAbortError()];
+        for (const error of errors) {
+            expect(classifyProviderError(error)).toBe("timeout");
+            expect(describeProviderError(error)).toBe("No respondió a tiempo");
+        }
+        // Un error de conexión que no es por tiempo sigue siendo caída
+        expect(classifyProviderError(new OpenAI.APIConnectionError({ message: "ECONNREFUSED" }))).toBe("outage");
     });
 
     it("los timeouts se distinguen de la caída", () => {

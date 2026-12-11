@@ -1,4 +1,6 @@
 import { GoogleGenerativeAIAbortError, GoogleGenerativeAIRequestInputError, GoogleGenerativeAIResponseError } from "@google/generative-ai";
+import Groq from "groq-sdk";
+import OpenAI from "openai";
 
 /** El proveedor no contestó dentro del tiempo que se le espera. */
 export class ProviderTimeoutError extends Error {
@@ -40,12 +42,22 @@ function statusOf(error: unknown): number | null {
     return null;
 }
 
+// Clases con las que los SDK de OpenAI y Groq avisan que el pedido venció o se abortó
+const SDK_TIMEOUT_ERRORS: unknown[] = [
+    OpenAI.APIConnectionTimeoutError,
+    OpenAI.APIUserAbortError,
+    Groq.APIConnectionTimeoutError,
+    Groq.APIUserAbortError,
+];
+
 export function classifyProviderError(error: unknown): ProviderErrorKind {
     const name = error instanceof Error ? error.name : "";
 
     if (error instanceof ProviderTimeoutError || name === "AbortError" || /timeout/i.test(name)) return "timeout";
     // El SDK de Gemini no asigna `name` en sus errores (vale "Error"): hay que reconocerlos por la clase
     if (error instanceof GoogleGenerativeAIAbortError) return "timeout";
+    // Los de OpenAI y Groq tampoco (los usan Groq, Cerebras, DeepSeek y OpenRouter): el pedido venció o se abortó
+    if (SDK_TIMEOUT_ERRORS.some((type) => typeof type === "function" && error instanceof type)) return "timeout";
     // Gemini lanza el primero al leer una respuesta que bloqueó por seguridad (el modelo sí contestó) y el segundo
     // cuando el contenido del pedido no es válido, antes de mandarlo
     if (error instanceof GoogleGenerativeAIResponseError || error instanceof GoogleGenerativeAIRequestInputError) return "request";
