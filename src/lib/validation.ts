@@ -232,12 +232,19 @@ export type TemplateOrigin = typeof TEMPLATE_ORIGINS[number];
 export const RESERVED_TEMPLATE_TAGS: readonly string[] = ["cv-file"];
 
 /**
- * Clave para saber si dos respuestas tipo son de la misma pregunta: sin espacios de más ni mayúsculas.
+ * Clave para saber si dos respuestas tipo son de la misma pregunta: sin mayúsculas, acentos, espacios de más
+ * (también los no separables) ni la puntuación de los extremos ("¿...?", "...:", "...*"). Así una pregunta casi
+ * igual no crea otra plantilla al lado de la del usuario.
  * Se compara en el código y no con un filtro insensible de la base, que trata % y _ como comodines y no
  * encuentra una pregunta que tenga una barra invertida.
  */
 export function templateQuestionKey(question: string): string {
-    return question.trim().toLowerCase();
+    return question
+        .normalize("NFKD")
+        .replace(/\p{M}/gu, "")
+        .replace(/\s+/g, " ")
+        .replace(/^[¿¡\s]+|[?!:.*\s]+$/g, "")
+        .toLowerCase();
 }
 
 /** De dónde salió una respuesta enviada: plantilla tal cual, plantilla adaptada, la dio el usuario en el chat, la escribió Claude desde el CV. */

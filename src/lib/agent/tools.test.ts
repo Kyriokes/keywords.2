@@ -742,6 +742,15 @@ describe("agentTools", () => {
         expect(result.templates[0].origin).toBe("AGENT");
     });
 
+    it("list_answer_templates pone primero las plantillas del usuario: ante preguntas parecidas gana la suya", async () => {
+        db.answerTemplate.findMany.mockResolvedValue([]);
+
+        await callTool("list_answer_templates", { query: "salarial" });
+
+        // "USER" va después de "AGENT" en orden alfabético: descendente las deja primero
+        expect(db.answerTemplate.findMany.mock.calls[0][0].orderBy).toEqual([{ origin: "desc" }, { updatedAt: "desc" }]);
+    });
+
     it("muestra los puestos deseados del perfil del token y los que se pueden elegir", async () => {
         positions.getDesiredRolesForProfile.mockResolvedValue({
             selected: ["Full Stack Developer"],

@@ -285,7 +285,7 @@ const getApplication = defineTool({
 const listAnswerTemplates = defineTool({
     name: "list_answer_templates",
     description:
-        "Respuestas tipo del usuario a preguntas frecuentes de los formularios. mode VERBATIM: copiala tal cual (traducila si el formulario está en otro idioma). mode ADAPT: reescribila para la oferta siguiendo writingGuide de get_candidate, sin cambiar los datos; lastAdapted es la última versión adaptada que se envió, para ser coherente. usedCount dice cuántas veces se usó. origin dice quién la guardó: USER (el usuario en la app) o AGENT (se guardó por save_answer_template).",
+        "Respuestas tipo del usuario a preguntas frecuentes de los formularios. mode VERBATIM: copiala tal cual (traducila si el formulario está en otro idioma). mode ADAPT: reescribila para la oferta siguiendo writingGuide de get_candidate, sin cambiar los datos; lastAdapted es la última versión adaptada que se envió, para ser coherente. usedCount dice cuántas veces se usó. origin dice quién la guardó: USER (el usuario en la app) o AGENT (se guardó por save_answer_template); vienen primero las USER: si dos plantillas responden la misma pregunta, usá la del usuario.",
     input: z.object({ query: z.string().trim().max(100).optional() }),
     run: async (ctx: AgentContext, input) => {
         const query = input.query || undefined;
@@ -302,7 +302,8 @@ const listAnswerTemplates = defineTool({
                       }
                     : {}),
             },
-            orderBy: { updatedAt: "desc" },
+            // Primero las del usuario ("USER" > "AGENT"): ante una pregunta parecida que guardó el agente, gana la suya
+            orderBy: [{ origin: "desc" }, { updatedAt: "desc" }],
             take: LIMITS.answerTemplates,
             select: { id: true, question: true, answer: true, tags: true, language: true, mode: true, origin: true },
         });

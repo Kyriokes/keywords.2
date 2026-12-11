@@ -10,6 +10,7 @@ import {
     preferenceSchema,
     sanitizeKeywords,
     sanitizeTerms,
+    templateQuestionKey,
     uploadCvSchema,
 } from "./validation";
 
@@ -228,5 +229,27 @@ describe("sanitizeTerms", () => {
 describe("sanitizeKeywords", () => {
     it("no cambia: minúsculas, sin vacíos ni repetidos, con los símbolos que traiga", () => {
         expect(sanitizeKeywords([" Sueldo $ ", "sueldo $", "C#", ""], 10)).toEqual(["sueldo $", "c#"]);
+    });
+});
+
+describe("templateQuestionKey", () => {
+    it("la misma pregunta con otra puntuación, acentos o espacios da la misma clave", () => {
+        const key = templateQuestionKey("Pretensión salarial");
+        for (const variant of [
+            "Pretensión salarial?",
+            "¿Pretensión salarial?",
+            "Pretension salarial",
+            "Pretensión  salarial",
+            "Pretensión salarial:",
+            "Pretensión salarial".normalize("NFD"),
+            "  PRETENSIÓN SALARIAL *  ",
+        ]) {
+            expect(templateQuestionKey(variant), variant).toBe(key);
+        }
+    });
+
+    it("preguntas distintas siguen siendo distintas", () => {
+        expect(templateQuestionKey("Pretensión salarial")).not.toBe(templateQuestionKey("Expectativa salarial"));
+        expect(templateQuestionKey("Años de experiencia en C")).not.toBe(templateQuestionKey("Años de experiencia en C++"));
     });
 });
