@@ -1,4 +1,5 @@
-// Estandariza los datos guardados antes del diccionario. Correr después de `dictionary:seed`.
+// Estandariza los datos guardados antes del diccionario. Correr después de `pnpm dictionary:seed --apply`
+// (en una base no local, también --target=<host>/<base>).
 //
 //   pnpm dictionary:backfill           simulación: informa qué haría, no escribe
 //   pnpm dictionary:backfill --apply   aplica los cambios
@@ -41,7 +42,7 @@ async function main() {
         select: { aliasText: true, exactText: true, keywordId: true },
     });
     if (dictionaryAliases.length === 0) {
-        console.error("El diccionario está vacío. Corré primero: pnpm dictionary:seed");
+        console.error("El diccionario está vacío. Corré primero: pnpm dictionary:seed --apply (en una base no local, también --target=<host>/<base>)");
         process.exitCode = 1;
         return;
     }
@@ -133,7 +134,7 @@ async function main() {
         select: { id: true, name: true, aliases: { select: { aliasText: true } } },
     });
     if (roles.length === 0) {
-        console.log("4. Roles: no hay roles cargados; corré primero dictionary:seed.");
+        console.log("4. Roles: no hay roles cargados; corré primero pnpm dictionary:seed --apply (en una base no local, también --target=<host>/<base>).");
     } else {
         const roleDictionary = buildRoleDictionary(roles.map((role) => ({
             id: role.id,
