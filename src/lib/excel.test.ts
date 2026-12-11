@@ -113,12 +113,14 @@ describe("respaldo en Excel", () => {
             jobTitle: "Desarrollador Backend",
             link: "https://empresa.example/oferta/1",
             detectedWords: ["Node.js", "PostgreSQL"],
-            status: "APPROVED",
+            // Vuelve a la cola, pero la aprobación de cuando se hizo el respaldo no vale: se pide de nuevo
+            status: "READY",
             company: "Empresa SA",
             applyUrl: "https://boards.greenhouse.io/empresa/jobs/1",
             positionId: "Backend",
         });
         expect(backup.applications[0].leftQueue).toBe(false);
+        expect(backup.applications[0].needsApproval).toBe(true);
     });
 
     it("trae todos los CV, con su nombre y el activo primero", async () => {
@@ -170,8 +172,10 @@ describe("respaldo en Excel", () => {
             []
         );
 
-        expect(backup.applications.map((app) => app.status)).toEqual(["READY", "APPROVED", "NEEDS_USER", "SAVED", "SAVED", "SAVED", "APPLIED"]);
+        // La aprobada vuelve pendiente de aprobación: el agente no la toma hasta que el usuario la apruebe otra vez
+        expect(backup.applications.map((app) => app.status)).toEqual(["READY", "READY", "NEEDS_USER", "SAVED", "SAVED", "SAVED", "APPLIED"]);
         expect(backup.applications.map((app) => app.leftQueue)).toEqual([false, false, false, true, true, true, false]);
+        expect(backup.applications.map((app) => app.needsApproval)).toEqual([false, true, false, false, false, false, false]);
     });
 
     it("lee un respaldo del formato anterior: un solo CV sin nombre y la cola como guardada", async () => {

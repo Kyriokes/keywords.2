@@ -29,6 +29,8 @@ export interface RestoreSummary {
     skippedApplications: number;
     /** Ofertas que estaban en la cola y entraron como guardadas. */
     movedToSaved: number;
+    /** Ofertas aprobadas que volvieron a la cola pendientes de aprobación. */
+    backToApproval: number;
     cvs: number;
     /** CV que ya estaban en el perfil o repetidos en el archivo. */
     repeatedCvs: number;
@@ -41,7 +43,15 @@ export interface RestoreSummary {
 const sameLineEnds = (text: string) => text.replace(/\r\n/g, "\n");
 
 export async function restoreBackup(backup: ImportedBackup, target: RestoreTarget, today: Date = new Date()): Promise<RestoreSummary> {
-    const summary: RestoreSummary = { applications: 0, skippedApplications: 0, movedToSaved: 0, cvs: 0, repeatedCvs: 0, failedCvs: 0 };
+    const summary: RestoreSummary = {
+        applications: 0,
+        skippedApplications: 0,
+        movedToSaved: 0,
+        backToApproval: 0,
+        cvs: 0,
+        repeatedCvs: 0,
+        failedCvs: 0,
+    };
 
     // Los CV van primero y el activo antes que los demás: en un perfil vacío el primero queda como activo,
     // y el match de cada postulación se calcula con el CV activo en el momento en que entra
@@ -81,6 +91,7 @@ export async function restoreBackup(backup: ImportedBackup, target: RestoreTarge
             });
             summary.applications++;
             if (app.leftQueue) summary.movedToSaved++;
+            if (app.needsApproval) summary.backToApproval++;
         } catch (error) {
             console.error("Failed to import app", error);
             summary.skippedApplications++;
@@ -107,6 +118,13 @@ export function describeRestore(summary: RestoreSummary): string {
             summary.movedToSaved === 1
                 ? "1 oferta que estaba en la cola volvió como guardada: el archivo no trae lo necesario para que la complete el agente."
                 : `${summary.movedToSaved} ofertas que estaban en la cola volvieron como guardadas: el archivo no trae lo necesario para que las complete el agente.`
+        );
+    }
+    if (summary.backToApproval > 0) {
+        parts.push(
+            summary.backToApproval === 1
+                ? "1 oferta aprobada volvió a la cola pendiente de aprobación: el agente no la toma hasta que la apruebes de nuevo."
+                : `${summary.backToApproval} ofertas aprobadas volvieron a la cola pendientes de aprobación: el agente no las toma hasta que las apruebes de nuevo.`
         );
     }
     if (summary.repeatedCvs > 0) {

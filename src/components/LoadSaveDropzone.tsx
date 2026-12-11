@@ -170,6 +170,7 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
         keywords, y los CV con su nombre y su texto. El match se calcula de nuevo con tu CV activo. No se restauran
         las notas, el motivo de descarte, las respuestas y cartas enviadas ni el archivo y el idioma de cada CV. Una
         oferta de la cola vuelve a la cola solo si su formulario lo completa el agente; si no, vuelve como guardada.
+        Las aprobadas vuelven pendientes de aprobación: el agente no las envía hasta que las apruebes de nuevo.
       </p>
 
       <input 

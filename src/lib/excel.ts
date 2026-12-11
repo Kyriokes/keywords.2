@@ -29,6 +29,8 @@ export interface ImportedCv {
 export interface ImportedApplication extends JobApplication {
     /** Estaba en la cola y vuelve como guardada (ver `importedStatus`). */
     leftQueue: boolean;
+    /** Estaba aprobada y vuelve a la cola pendiente de aprobación (ver `importedStatus`). */
+    needsApproval?: boolean;
 }
 
 export interface ImportedBackup {
@@ -157,13 +159,17 @@ function normalizeImportedStatus(value: unknown): string {
  * Estado con el que vuelve una fila. Lo que estaba en la cola sigue en la cola solo si el archivo dice que
  * el formulario lo completa el agente y trae un link para abrir; si no (un respaldo viejo, una oferta que
  * enviaba el usuario a mano) vuelve como guardada, que desde ahí se puede mandar a la cola de nuevo.
+ * Una aprobada vuelve lista para aprobar (READY): la aprobación es de cuando se hizo el respaldo (quizás ya se
+ * envió después) y el archivo no dice quién la dio, así que el agente no la toma hasta que el usuario la
+ * apruebe otra vez.
  */
 function importedStatus(row: SheetRow): string {
     const status = normalizeImportedStatus(row["Status"]);
     if (!QUEUE_STATUSES.has(status)) return status;
     const agentForm = cellText(row["Apply Mode"]).trim().toUpperCase() === "EXTERNAL_FORM";
     const hasLink = !!(cellText(row["Link"]).trim() || cellText(row["Apply URL"]).trim());
-    return agentForm && hasLink ? status : "SAVED";
+    if (!agentForm || !hasLink) return "SAVED";
+    return status === "APPROVED" ? "READY" : status;
 }
 
 const isActive = (value: unknown) => value === true || /^(true|verdadero|s[ií]|yes|1)$/i.test(cellText(value).trim());
@@ -269,7 +275,8 @@ export async function importFromExcel(file: File): Promise<ImportedBackup> {
             positionId: cellText(row["Position"]) || undefined,
             company: cellText(row["Company"]) || undefined,
             applyUrl: cellText(row["Apply URL"]) || undefined,
-            leftQueue: status !== normalizeImportedStatus(row["Status"]),
+            leftQueue: status === "SAVED" && status !== normalizeImportedStatus(row["Status"]),
+            needsApproval: status === "READY" && normalizeImportedStatus(row["Status"]) === "APPROVED",
         };
     });
 

@@ -106,7 +106,11 @@ describe("restoreBackup", () => {
 
     it("cuenta lo que no entró y sigue con el resto", async () => {
         const backup: ImportedBackup = {
-            applications: [application({ jobTitle: "Repetida" }), application({ jobTitle: "Nueva", status: "SAVED", leftQueue: true })],
+            applications: [
+                application({ jobTitle: "Repetida" }),
+                application({ jobTitle: "Nueva", status: "SAVED", leftQueue: true }),
+                application({ jobTitle: "Aprobada", status: "READY", needsApproval: true }),
+            ],
             cvs: [cv({ name: "falla.pdf" }), cv({ name: "entra.pdf", text: "Otro" })],
         };
         const { fake } = target();
@@ -116,9 +120,10 @@ describe("restoreBackup", () => {
         const summary = await restoreBackup(backup, fake, TODAY);
 
         expect(summary).toEqual({
-            applications: 1,
+            applications: 2,
             skippedApplications: 1,
             movedToSaved: 1,
+            backToApproval: 1,
             cvs: 1,
             repeatedCvs: 0,
             failedCvs: 1,
@@ -128,7 +133,7 @@ describe("restoreBackup", () => {
 });
 
 describe("describeRestore", () => {
-    const summary = { applications: 0, skippedApplications: 0, movedToSaved: 0, cvs: 0, repeatedCvs: 0, failedCvs: 0 };
+    const summary = { applications: 0, skippedApplications: 0, movedToSaved: 0, backToApproval: 0, cvs: 0, repeatedCvs: 0, failedCvs: 0 };
 
     it("resume lo que entró", () => {
         expect(describeRestore({ ...summary, applications: 12, cvs: 2 })).toBe("Datos cargados: 12 postulaciones y 2 CV.");
@@ -136,10 +141,11 @@ describe("describeRestore", () => {
     });
 
     it("avisa de todo lo que no volvió igual", () => {
-        const message = describeRestore({ applications: 3, skippedApplications: 2, movedToSaved: 1, cvs: 1, repeatedCvs: 1, failedCvs: 1 });
+        const message = describeRestore({ applications: 3, skippedApplications: 2, movedToSaved: 1, backToApproval: 2, cvs: 1, repeatedCvs: 1, failedCvs: 1 });
 
         expect(message).toContain("Se omitieron 2 postulaciones (duplicadas o inválidas).");
         expect(message).toContain("1 oferta que estaba en la cola volvió como guardada");
+        expect(message).toContain("2 ofertas aprobadas volvieron a la cola pendientes de aprobación");
         expect(message).toContain("1 CV ya estaba cargado.");
         expect(message).toContain("1 CV no se pudo cargar.");
     });
