@@ -1,22 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { APPLICATION_STATUSES, type ApplicationStatusValue } from "@/lib/validation";
-import { allowedSources, allowedTargets, canTransition, transitionPatch } from "./transitions";
+import { allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
 
 const NOW = new Date("2026-12-10T15:00:00.000Z");
 const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
 
-/** Todos los estados a los que el usuario puede llegar desde `from`, en uno o más pasos. */
-function reachableByUser(from: ApplicationStatusValue): Set<ApplicationStatusValue> {
-    const seen = new Set<ApplicationStatusValue>();
+type Row = { status: ApplicationStatusValue; appliedAt: Date | null };
+
+/**
+ * Todos los estados a los que el usuario puede llegar desde `from`, en uno o más pasos, siguiendo también la
+ * fecha de envío que escribe cada cambio (la que decide si algo ya enviado puede volver a la cola).
+ */
+function reachableByUser(from: Row): Set<ApplicationStatusValue> {
+    const seen = new Set<string>();
+    const reached = new Set<ApplicationStatusValue>();
     const pending = [from];
     while (pending.length) {
-        for (const next of allowedTargets("USER", pending.pop()!)) {
-            if (seen.has(next)) continue;
-            seen.add(next);
+        const row = pending.pop()!;
+        for (const to of APPLICATION_STATUSES) {
+            if (!canUserTransition(row, to)) continue;
+            const patch = transitionPatch(row, to, { now: NOW });
+            const next: Row = { status: to, appliedAt: patch.appliedAt === undefined ? row.appliedAt : patch.appliedAt };
+            const key = `${next.status}:${next.appliedAt ? "enviada" : "sin-enviar"}`;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            reached.add(to);
             pending.push(next);
         }
     }
-    return seen;
+    return reached;
 }
 
 describe("transiciones del usuario", () => {
@@ -55,11 +67,25 @@ describe("transiciones del usuario", () => {
         for (const sent of ["APPLIED", "INTERVIEW", "REJECTED"] as const) {
             expect(canTransition("USER", sent, "READY"), `${sent} -> READY`).toBe(false);
             expect(canTransition("USER", sent, "APPROVED"), `${sent} -> APPROVED`).toBe(false);
-            const reachable = reachableByUser(sent);
-            for (const queued of ["READY", "APPROVED", "NEEDS_USER"] as const) {
-                expect(reachable.has(queued), `${sent} ... -> ${queued}`).toBe(false);
+            // También las enviadas viejas, que quedaron sin fecha de envío
+            for (const appliedAt of [SENT_AT, null]) {
+                const reachable = reachableByUser({ status: sent, appliedAt });
+                for (const queued of ["READY", "APPROVED", "NEEDS_USER"] as const) {
+                    expect(reachable.has(queued), `${sent} (${appliedAt ? "con" : "sin"} fecha) ... -> ${queued}`).toBe(false);
+                }
             }
         }
+    });
+
+    it("una marcada enviada por error vuelve a guardada sin perder nada, pero no a la cola", () => {
+        expect(canTransition("USER", "APPLIED", "SAVED")).toBe(true);
+        const saved = { status: "SAVED", appliedAt: SENT_AT };
+        expect(canUserTransition(saved, "READY")).toBe(false);
+        expect(canUserTransition(saved, "APPROVED")).toBe(false);
+        expect(canUserTransition(saved, "APPLIED")).toBe(true);
+        expect(canUserTransition({ status: "SKIPPED", appliedAt: SENT_AT }, "READY")).toBe(false);
+        // Una guardada que nunca se envió sí vuelve a la cola
+        expect(canUserTransition({ status: "SAVED", appliedAt: null }, "READY")).toBe(true);
     });
 
     it("quedarse en el mismo estado no es una transición, y un estado desconocido no tiene salida", () => {
@@ -145,6 +171,12 @@ describe("transitionPatch", () => {
         expect(transitionPatch({ status: "READY", appliedAt: null }, "APPROVED", { approvedBy: "USER" })).toMatchObject({ approvedBy: "USER" });
         expect(transitionPatch({ status: "READY", appliedAt: null }, "APPROVED", { approvedBy: "AGENT" })).toMatchObject({ approvedBy: "AGENT" });
         expect(transitionPatch({ status: "NEEDS_USER", appliedAt: null }, "APPROVED")).toMatchObject({ approvedBy: null });
+    });
+
+    it("al pasar de enviada a guardada conserva la fecha de envío (si faltaba la anota) y quién aprobó", () => {
+        expect(transitionPatch({ status: "APPLIED", appliedAt: SENT_AT }, "SAVED")).toEqual({ status: "SAVED" });
+        expect(transitionPatch({ status: "APPLIED", appliedAt: null }, "SAVED", { now: NOW })).toEqual({ status: "SAVED", appliedAt: NOW });
+        expect(transitionPatch({ status: "READY", appliedAt: null }, "SAVED")).not.toHaveProperty("appliedAt");
     });
 
     it("al dejar de estar aprobada sin enviarse borra quién aprobó", () => {

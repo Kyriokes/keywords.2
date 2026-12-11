@@ -53,6 +53,38 @@ describe("changeApplicationStatus", () => {
         expect(skip.skipApplications).not.toHaveBeenCalled();
     });
 
+    it("una marcada enviada por error pasa a guardada sin perder la fecha de envío", async () => {
+        current("APPLIED", SENT_AT);
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "SAVED");
+
+        expect(result).toEqual({ ok: true, data: { id: "app-1", status: "SAVED" } });
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "SAVED" });
+    });
+
+    it.each(["SAVED", "SKIPPED"])("una %s que ya se había enviado no vuelve a la cola ni a aprobada", async (status) => {
+        current(status, SENT_AT);
+
+        for (const target of ["APPROVED", "READY"]) {
+            const result = await changeApplicationStatus("profile-1", "app-1", target);
+            expect(result).toMatchObject({ ok: false, code: "INVALID_TRANSITION" });
+            if (!result.ok) expect(result.message).toContain("ya figura como enviada");
+        }
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("el rechazo de lo enviado ofrece pasarla a guardada en vez de borrarla", async () => {
+        current("APPLIED", SENT_AT);
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "READY");
+
+        expect(result.ok).toBe(false);
+        if (!result.ok) {
+            expect(result.message).toContain("Guardada");
+            expect(result.message).not.toContain("borrala");
+        }
+    });
+
     it("aprobar desde la web anota que aprobó el usuario", async () => {
         current("READY");
 

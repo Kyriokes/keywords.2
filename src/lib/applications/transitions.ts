@@ -9,16 +9,17 @@ type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatus
  * Lo que el usuario puede hacer desde la web (botones de la cola y selector del historial).
  *
  *   Sin enviar                                        Enviadas
- *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED   -> INTERVIEW, REJECTED
+ *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED   -> INTERVIEW, REJECTED, SAVED
  *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED      INTERVIEW -> APPLIED, REJECTED
  *   NEEDS_USER -> APPLIED, APPROVED, READY,           REJECTED  -> APPLIED, INTERVIEW
  *                 SKIPPED, SAVED
  *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED
  *   SKIPPED    -> READY, SAVED, APPLIED
  *
- * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED) solo se mueve entre esos tres estados: nunca vuelve a
- * READY ni a APPROVED, ni dando un rodeo por SAVED o SKIPPED, porque entraría otra vez en la tanda que
- * completa el agente y se postularía dos veces. Si se marcó enviada por error, se borra y se carga de nuevo.
+ * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED) nunca vuelve a READY ni a APPROVED, porque entraría otra
+ * vez en la tanda que completa el agente y se postularía dos veces. Si se marcó enviada por error, puede pasar
+ * de APPLIED a SAVED sin perder carta, respuestas ni notas; la fecha de envío queda puesta y es la que impide
+ * el rodeo por SAVED o SKIPPED hacia la cola (`canUserTransition`).
  */
 const USER_TRANSITIONS: TransitionTable = {
     READY: ["APPROVED", "SKIPPED", "SAVED", "APPLIED"],
@@ -26,7 +27,7 @@ const USER_TRANSITIONS: TransitionTable = {
     NEEDS_USER: ["APPLIED", "APPROVED", "READY", "SKIPPED", "SAVED"],
     SAVED: ["READY", "APPROVED", "APPLIED", "SKIPPED"],
     SKIPPED: ["READY", "SAVED", "APPLIED"],
-    APPLIED: ["INTERVIEW", "REJECTED"],
+    APPLIED: ["INTERVIEW", "REJECTED", "SAVED"],
     INTERVIEW: ["APPLIED", "REJECTED"],
     REJECTED: ["APPLIED", "INTERVIEW"],
 };
@@ -75,6 +76,25 @@ export function canTransition(actor: TransitionActor, from: string, to: Applicat
 /** Estados de una postulación que ya se envió: entre ellos solo cambia la respuesta de la empresa. */
 const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED"];
 
+/** Si el estado es de una postulación enviada (APPLIED, INTERVIEW o REJECTED). */
+export function isSentStatus(status: string): boolean {
+    return SENT_STATUSES.includes(status);
+}
+
+/** Si la postulación ya se envió alguna vez: está en un estado de enviada o tiene fecha de envío. */
+export function wasSent(row: { status: string; appliedAt: Date | null }): boolean {
+    return isSentStatus(row.status) || row.appliedAt !== null;
+}
+
+/**
+ * Si el usuario puede pasar la postulación a `to`. Además de la tabla, mira la fecha de envío: una que se
+ * envió y se pasó a guardada (o de ahí a descartada) no vuelve a la cola ni a aprobada.
+ */
+export function canUserTransition(row: { status: string; appliedAt: Date | null }, to: ApplicationStatusValue): boolean {
+    if ((to === "READY" || to === "APPROVED") && wasSent(row)) return false;
+    return canTransition("USER", row.status, to);
+}
+
 /** Lo que se escribe junto con el estado nuevo. Las columnas que no aparecen no se tocan. */
 export interface TransitionPatch {
     status: ApplicationStatusValue;
@@ -91,7 +111,9 @@ export interface TransitionPatch {
  * - de vuelta en la cola o aprobada: no está enviada, la fecha de envío se borra;
  * - sale de descartada: el motivo y el detalle del descarte ya no corresponden;
  * - aprobada: queda anotado quién aprobó (`opts.approvedBy`; sin origen declarado, nadie);
- * - en la cola, guardada o descartada: ya no está aprobada, se borra quién la había aprobado.
+ * - en la cola, guardada o descartada: ya no está aprobada, se borra quién la había aprobado;
+ * - de enviada a guardada (corrección de un error): conserva la fecha de envío y quién aprobó; si no tenía
+ *   fecha se anota ahora, para que la guardada no pueda volver a la cola.
  * Enviada, trabada, entrevista y rechazada conservan quién aprobó lo que se envió.
  * No valida la transición: eso es `canTransition`.
  */
@@ -108,6 +130,10 @@ export function transitionPatch(
         patch.skipDetail = null;
     }
     if (to === "APPROVED") patch.approvedBy = opts.approvedBy ?? null;
+    if (to === "SAVED" && SENT_STATUSES.includes(from.status)) {
+        if (!from.appliedAt) patch.appliedAt = opts.now ?? new Date();
+        return patch;
+    }
     if (to === "READY" || to === "SAVED" || to === "SKIPPED") patch.approvedBy = null;
     return patch;
 }

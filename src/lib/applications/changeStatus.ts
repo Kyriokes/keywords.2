@@ -4,7 +4,7 @@ import prisma from "@/lib/prisma";
 import { parseApplicationStatus, type ActionResult, type ApplicationStatusValue } from "@/lib/validation";
 import { skipApplications } from "./skip";
 import { STATUS_LABELS, isApplicationStatus } from "./status";
-import { canTransition, transitionPatch } from "./transitions";
+import { canUserTransition, isSentStatus, transitionPatch, wasSent } from "./transitions";
 
 const changedMeanwhile = {
     ok: false,
@@ -12,13 +12,18 @@ const changedMeanwhile = {
     message: "La postulación cambió mientras tanto. Recargá la página y probá de nuevo.",
 } as const;
 
-function refusal(from: string, to: ApplicationStatusValue): string {
+function refusal(current: { status: string; appliedAt: Date | null }, to: ApplicationStatusValue): string {
+    const from = current.status;
     const fromLabel = isApplicationStatus(from) ? STATUS_LABELS[from] : from;
     const base = `Una postulación en "${fromLabel}" no puede pasar a "${STATUS_LABELS[to]}".`;
     // El caso que más se va a ver: querer devolver a la cola algo que ya se envió
-    return to === "READY" || to === "APPROVED"
-        ? `${base} Lo que ya se envió no vuelve a la cola: si la marcaste por error, borrala y cargala de nuevo.`
-        : base;
+    if ((to === "READY" || to === "APPROVED") && wasSent(current)) {
+        if (!isSentStatus(from)) {
+            return `Esta postulación ya figura como enviada: no vuelve a "${STATUS_LABELS[to]}", para que no te postules dos veces.`;
+        }
+        return `${base} Lo que ya se envió no vuelve a la cola, para que no te postules dos veces. Si la marcaste "${STATUS_LABELS.APPLIED}" por error, pasala a "${STATUS_LABELS.SAVED}": conserva la carta, las respuestas y las notas.`;
+    }
+    return base;
 }
 
 /**
@@ -42,8 +47,8 @@ export async function changeApplicationStatus(
     });
     if (!current) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
     if (current.status === to) return { ok: true, data: { id, status: to } };
-    if (!canTransition("USER", current.status, to)) {
-        return { ok: false, code: "INVALID_TRANSITION", message: refusal(current.status, to) };
+    if (!canUserTransition(current, to)) {
+        return { ok: false, code: "INVALID_TRANSITION", message: refusal(current, to) };
     }
 
     // Un descarte deja su línea en las notas igual que el de la cola; sin motivo no aprende nada
