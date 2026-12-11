@@ -23,6 +23,10 @@ function refusal(current: { status: string; appliedAt: Date | null }, to: Applic
         }
         return `${base} Lo que ya se envió no vuelve a la cola, para que no te postules dos veces. Si la marcaste "${STATUS_LABELS.APPLIED}" por error, pasala a "${STATUS_LABELS.SAVED}": conserva la carta, las respuestas y las notas.`;
     }
+    // Una descartada se aprueba en dos pasos: primero vuelve a la cola
+    if (from === "SKIPPED" && to === "APPROVED") {
+        return `${base} Devolvela primero a la cola ("${STATUS_LABELS.READY}") y después aprobala.`;
+    }
     return base;
 }
 

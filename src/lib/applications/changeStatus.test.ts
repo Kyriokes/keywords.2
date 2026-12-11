@@ -85,6 +85,18 @@ describe("changeApplicationStatus", () => {
         }
     });
 
+    it("una descartada no se aprueba directo: el rechazo no dice que se envió y explica el camino", async () => {
+        current("SKIPPED");
+
+        const result = await changeApplicationStatus("profile-1", "app-1", "APPROVED");
+
+        expect(result).toMatchObject({ ok: false, code: "INVALID_TRANSITION" });
+        if (!result.ok) {
+            expect(result.message).not.toContain("envi");
+            expect(result.message).toContain('Devolvela primero a la cola ("En cola") y después aprobala.');
+        }
+    });
+
     it("aprobar desde la web anota que aprobó el usuario", async () => {
         current("READY");
 
