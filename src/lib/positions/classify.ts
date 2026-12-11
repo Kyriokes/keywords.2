@@ -11,11 +11,13 @@ import {
 } from "../keywords/core";
 import {
     BACKEND_ROLE,
+    DEV_WORDS,
     EXACT_HINTS,
     FRONTEND_ROLE,
     FULL_STACK_ROLE,
     GENERIC_ROLE,
     NEEDS_TECH_SIGNAL,
+    NON_TECH_PHRASES,
     SENIORITY_TERMS,
     TECH_HINTS,
     TECH_SIGNALS,
@@ -95,6 +97,28 @@ const weakSeniorityKeys = new Set(WEAK_SENIORITY_TERMS.map(aliasKey));
 const noiseKeys = new Set(TITLE_NOISE.map(aliasKey));
 const needsSignalKeys = new Set(NEEDS_TECH_SIGNAL.map(aliasKey));
 const techSignalKeys = new Set(TECH_SIGNALS.map(aliasKey));
+const devWordKeys = new Set(DEV_WORDS.map(aliasKey));
+const nonTechIndex: AliasIndex = new Map(NON_TECH_PHRASES.map((phrase) => [aliasKey(phrase), { keywordId: phrase }]));
+// Conectores que pueden ir entre la palabra de desarrollo y la tecnología ("desarrollador en go")
+const connectorKeys = new Set(["de", "en"]);
+
+/**
+ * Un alias exacto en un título: la escritura exacta, la misma TODO EN MAYÚSCULAS (habitual en los
+ * portales) o, en minúsculas, si va pegada a una palabra de desarrollo ("desarrollador go").
+ */
+function matchesExactInTitle(tokens: TextToken[], position: number, exactText: string): boolean {
+    const token = tokens[position];
+    if (matchesExactAlias(token, exactText) || matchesExactAlias(token, exactText.toUpperCase())) return true;
+    if (!matchesExactAlias(token, exactText.toLowerCase())) return false;
+
+    const isDevWord = (index: number) => index >= 0 && index < tokens.length && devWordKeys.has(tokens[index].key);
+    const isConnector = (index: number) => index >= 0 && index < tokens.length && connectorKeys.has(tokens[index].key);
+    return (
+        isDevWord(position - 1) ||
+        isDevWord(position + 1) ||
+        (isConnector(position - 1) && isDevWord(position - 2))
+    );
+}
 
 /**
  * Todas las coincidencias posibles, también las que se solapan. Un título es corto y lo que
@@ -110,7 +134,7 @@ function allMentions(tokens: TextToken[], index: AliasIndex): Mention[] {
             const entry = index.get(key);
             if (!entry) continue;
             // Igual que en texto libre: un alias exacto es una sola palabra escrita tal cual
-            if (entry.exactText && (size > 1 || !matchesExactAlias(tokens[start], entry.exactText))) continue;
+            if (entry.exactText && (size > 1 || !matchesExactInTitle(tokens, start, entry.exactText))) continue;
             mentions.push({ keywordId: entry.keywordId, start, size });
         }
     }
@@ -164,8 +188,14 @@ export function classifyTitle(title: string, dictionary: RoleDictionary): TitleC
     // sola: hace falta una palabra técnica, o un rol o una tecnología que no estén en duda. Sin esa
     // señal todas las coincidencias del título están en duda y no se usa ninguna.
     const inDoubt = (mention: Mention) => mention.size === 1 && needsSignalKeys.has(tokens[mention.start].key);
-    const candidateRoles = allMentions(tokens, dictionary.index);
-    const candidateHints = allMentions(tokens, dictionary.hints);
+    // Dentro de una frase que no es IT ("Analista de Redes Sociales") la palabra ambigua no cuenta nunca
+    const nonTechTokens = new Set<number>();
+    for (const phrase of allMentions(tokens, nonTechIndex)) {
+        for (let offset = 0; offset < phrase.size; offset++) nonTechTokens.add(phrase.start + offset);
+    }
+    const usable = (mention: Mention) => !(inDoubt(mention) && nonTechTokens.has(mention.start));
+    const candidateRoles = allMentions(tokens, dictionary.index).filter(usable);
+    const candidateHints = allMentions(tokens, dictionary.hints).filter(usable);
     const hasTechSignal =
         tokens.some((token) => techSignalKeys.has(token.key)) ||
         [...candidateRoles, ...candidateHints].some((mention) => !inDoubt(mention));

@@ -85,11 +85,38 @@ export const NEEDS_TECH_SIGNAL = [
     "go", "rust", "swift", "node", "express", "spring", "rails", "unity", "oracle", "spark",
 ];
 
-/** Palabras que por sí solas no nombran un rol, pero confirman que el título es técnico. */
+/**
+ * Palabras que por sí solas no nombran un rol, pero confirman que el título es técnico. Incluye las
+ * palabras de puesto que, junto a una palabra ambigua, ya indican el rol IT ("Analista de Soporte",
+ * "Security Lead", "Soporte N1", "Consultor Oracle"). Lo que no es IT aunque traiga una de estas
+ * palabras ("Analista de Redes Sociales") se corta con NON_TECH_PHRASES.
+ */
 export const TECH_SIGNALS = [
     "engineer", "engineering", "ingeniero", "ingeniera", "ingeniería", "software", "it", "ti",
     "sistemas", "systems", "informática", "informático", "técnico", "técnica", "technical",
     "tecnología", "technology",
+    "analista", "analyst", "especialista", "specialist", "consultor", "consultora", "consultant",
+    "coordinador", "coordinadora", "lead", "líder", "developer", "desarrollador", "desarrolladora",
+    "programador", "programadora", "n1", "n2", "n3", "nivel",
+    "integración", "integration", "empresarial", "enterprise",
+];
+
+/**
+ * Frases que no son IT aunque contengan una palabra de NEEDS_TECH_SIGNAL: la palabra ambigua que cae
+ * dentro de una de ellas no cuenta como rol ni como tecnología, haya o no señal técnica en el título.
+ */
+export const NON_TECH_PHRASES = [
+    "redes sociales", "social media", "go to market", "soporte administrativo", "security guard",
+    "mobile marketing", "marketing mobile", "security officer",
+];
+
+/**
+ * Palabras de desarrollo: una tecnología de escritura exacta (EXACT_HINTS) escrita en minúsculas
+ * cuenta si va pegada a una de ellas ("desarrollador go", "spring developer").
+ */
+export const DEV_WORDS = [
+    "developer", "desarrollador", "desarrolladora", "programador", "programadora", "programmer",
+    "engineer", "ingeniero", "ingeniera", "dev",
 ];
 
 /** Palabras del título que no describen el puesto; se quitan para agrupar títulos parecidos. */

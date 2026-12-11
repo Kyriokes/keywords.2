@@ -165,6 +165,83 @@ describe("classifyTitle", () => {
         expect(classify(title)[0]).toBe(role);
     });
 
+    // Una palabra de puesto ("analista", "lead", "consultor", "N1") junto a la palabra ambigua
+    // ya alcanza como señal técnica
+    const withJobWord: Array<[string, string, string | null]> = [
+        ["Analista de Soporte", "IT Support", null],
+        ["Soporte N1", "IT Support", null],
+        ["Soporte Nivel 2", "IT Support", null],
+        ["Coordinador de Soporte", "IT Support", null],
+        ["Especialista en Soporte", "IT Support", null],
+        ["Security Lead", "Security Engineer", "LEAD"],
+        ["Security Specialist", "Security Engineer", null],
+        ["Consultor de Security", "Security Engineer", null],
+        ["Analista de Redes", "Network Engineer", null],
+        ["Analista de Redes Sr", "Network Engineer", "SENIOR"],
+        ["Mobile Lead", "Mobile Developer", "LEAD"],
+        ["Arquitecto de Integración", "Software Architect", null],
+        ["Arquitecto Empresarial", "Software Architect", null],
+        ["Consultor Oracle", "Database Administrator", null],
+        ["Oracle EBS Consultant", "Database Administrator", null],
+        ["Node Lead", "Backend Developer", "LEAD"],
+        ["Go Lead", "Backend Developer", "LEAD"],
+        ["Rust Specialist", "Backend Developer", null],
+    ];
+
+    it.each(withJobWord)("%s es %s", (title, role, seniority) => {
+        expect(classify(title)).toEqual([role, seniority]);
+    });
+
+    // Las tecnologías de escritura exacta también valen TODO EN MAYÚSCULAS, y en minúsculas
+    // pegadas a una palabra de desarrollo ("desarrollador go")
+    const exactVariants: Array<[string, string]> = [
+        ["NODE DEVELOPER", "Backend Developer"],
+        ["SWIFT DEVELOPER", "Mobile Developer"],
+        ["GO DEVELOPER SR", "Backend Developer"],
+        ["UNITY DEVELOPER", "Game Developer"],
+        ["ORACLE DEVELOPER", "Database Administrator"],
+        ["desarrollador go", "Backend Developer"],
+        ["spring developer", "Backend Developer"],
+        ["programador unity", "Game Developer"],
+        ["node developer", "Backend Developer"],
+        ["swift developer", "Mobile Developer"],
+        ["rust engineer", "Backend Developer"],
+        ["Desarrollador en Go", "Backend Developer"],
+    ];
+
+    it.each(exactVariants)("%s es %s", (title, role) => {
+        expect(classify(title)[0]).toBe(role);
+    });
+
+    // Frases que no son IT aunque el título traiga una palabra de puesto
+    const stillNotTech = [
+        "Analista de Redes Sociales",
+        "Especialista en Redes Sociales",
+        "Coordinador de Redes Sociales",
+        "Community Manager / Redes Sociales Lead",
+        "Social Media Analyst",
+        "Go To Market Lead",
+        "GO TO MARKET ANALYST",
+        "Go-To-Market Specialist",
+        "Analista de Soporte Administrativo",
+        "Coordinador de Soporte Administrativo",
+        "Security Guard Lead",
+        "Coordinador de Seguridad e Higiene",
+        "Lead Generation Specialist",
+        "Spark Driver",
+        "SPARK DRIVER",
+        "EXPRESS DELIVERY DRIVER",
+        "Security Officer",
+        "Analista de Marketing Mobile",
+        "Mobile Marketing Specialist",
+        "Arquitecto (obras civiles)",
+        "Consultor Inmobiliario",
+    ];
+
+    it.each(stillNotTech)("tampoco asigna un rol IT a %s", (title) => {
+        expect(classify(title)[0]).toBeNull();
+    });
+
     it("una tecnología de nombre ambiguo solo cuenta con su escritura exacta", () => {
         // "express" en minúscula es la palabra común: decide el rol genérico, no Backend
         expect(classify("Developer para app de delivery express")[0]).toBe("Software Developer");
