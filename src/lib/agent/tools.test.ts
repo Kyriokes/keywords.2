@@ -328,10 +328,21 @@ describe("agentTools", () => {
     it("save_preference guarda como del usuario y delete_preference avisa si no existe", async () => {
         preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "Go", created: true } });
         await callTool("save_preference", { kind: "AVOID_TECH", value: "Go" });
-        expect(preferences.savePreference).toHaveBeenCalledWith("profile-1", { kind: "AVOID_TECH", value: "Go", origin: "USER" });
+        expect(preferences.savePreference).toHaveBeenCalledWith("profile-1", { kind: "AVOID_TECH", value: "Go", origin: "USER" }, { confirmsSuggested: false });
 
         preferences.deletePreference.mockResolvedValue(false);
         expect((await callTool("delete_preference", { id: "p-de-otro" })).isError).toBe(true);
+    });
+
+    it("save_preference no confirma una sugerencia: sigue sugerida y le dice al agente que la confirma el usuario en la app", async () => {
+        preferences.savePreference.mockResolvedValue({ ok: true, data: { id: "p1", value: "CobolX", created: false, suggested: true } });
+
+        const result = await callTool("save_preference", { kind: "AVOID_TECH", value: "CobolX" });
+
+        expect(result.isError).toBe(false);
+        const data = JSON.parse(result.text);
+        expect(data).toMatchObject({ id: "p1", created: false, suggested: true });
+        expect(data.message).toContain("Lo que KeyWords aprendió de vos");
     });
 
     it("set_search_rules guarda solo lo que viene y rechaza valores fuera de rango", async () => {

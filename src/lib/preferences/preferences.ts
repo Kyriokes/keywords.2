@@ -36,11 +36,14 @@ export interface SavePreferenceInput {
  * Guarda una preferencia; si ya existía (misma clase y valor, sin importar mayúsculas), la devuelve sin tocarla.
  * La excepción es una que estaba solo sugerida por el agente: si ahora la guarda el usuario o sale de un
  * descarte suyo, pasa a estar activa y cuenta como recién guardada (`created: true`).
+ * Con `opts.confirmsSuggested` en false (lo que guarda el agente) una sugerida no se activa: solo la confirma el
+ * usuario en la app, y se devuelve `suggested: true` para avisarlo.
  */
 export async function savePreference(
     profileId: string,
-    input: SavePreferenceInput
-): Promise<ActionResult<{ id: string; value: string; created: boolean }>> {
+    input: SavePreferenceInput,
+    opts: { confirmsSuggested?: boolean } = {}
+): Promise<ActionResult<{ id: string; value: string; created: boolean; suggested?: true }>> {
     const value = input.value.trim().slice(0, LIMITS.preferenceValue);
     const valueKey = normalizePreferenceKey(value);
     if (!valueKey) return { ok: false, code: "INVALID_INPUT", message: "Escribí qué evitar." };
@@ -54,6 +57,9 @@ export async function savePreference(
             select: { id: true, value: true, origin: true },
         });
         if (existing) {
+            if (existing.origin === SUGGESTED_ORIGIN && opts.confirmsSuggested === false) {
+                return { ok: true, data: { id: existing.id, value: existing.value, created: false, suggested: true } };
+            }
             const activates = existing.origin === SUGGESTED_ORIGIN && origin !== SUGGESTED_ORIGIN;
             if (activates) await tx.searchPreference.update({ where: { id: existing.id }, data: { origin, ...(note ? { note } : {}) } });
             return { ok: true, data: { id: existing.id, value: existing.value, created: activates } };

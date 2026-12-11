@@ -88,6 +88,16 @@ describe("savePreference", () => {
         expect(tx.searchPreference.create).not.toHaveBeenCalled();
     });
 
+    it("sin poder confirmar sugerencias (el agente), una que estaba sugerida no se activa: se avisa que sigue sugerida", async () => {
+        tx.searchPreference.findUnique.mockResolvedValue({ id: "p1", value: "PHP", origin: "SUGGESTED" });
+
+        const result = await savePreference("profile-1", { kind: "AVOID_TECH", value: "php", origin: "USER" }, { confirmsSuggested: false });
+
+        expect(result).toEqual({ ok: true, data: { id: "p1", value: "PHP", created: false, suggested: true } });
+        expect(tx.searchPreference.update).not.toHaveBeenCalled();
+        expect(tx.searchPreference.create).not.toHaveBeenCalled();
+    });
+
     it("respeta el máximo de preferencias y rechaza un valor vacío", async () => {
         tx.searchPreference.findUnique.mockResolvedValue(null);
         tx.searchPreference.count.mockResolvedValue(LIMITS.preferences);
