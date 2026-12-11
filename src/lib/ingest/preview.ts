@@ -73,7 +73,7 @@ export async function previewSearch(
         return {
             ok: false,
             code: "TIMEOUT",
-            message: "La prueba tardó demasiado y se cortó. Lo que ya respondieron los portales quedó guardado: volvé a probar en un momento.",
+            message: "La prueba tardó demasiado y se cortó. Volvé a probar en un rato; puede que algunas fuentes ya respondan desde lo traído recién.",
         };
     } finally {
         clearTimeout(timer);
