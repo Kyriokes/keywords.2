@@ -39,7 +39,7 @@ const storageFull: Rejection = { ok: false, code: "STORAGE_FULL", message: STORA
  * es este mismo link.
  *
  * Los links se comparan acá, por su clave (linkKey), y no con un filtro de la base. Así la misma oferta con otra
- * escritura (barra final, parámetros de seguimiento, http, www, mayúsculas) no entra dos veces, y los caracteres
+ * escritura (barra final, parámetros de seguimiento, http, www, mayúsculas del dominio) no entra dos veces, y los caracteres
  * %, _ y \ de un link son texto: un filtro sin distinguir mayúsculas los tomaba como comodines, rechazaba
  * ofertas que no estaban y fallaba con un link terminado en barra invertida.
  * El formulario de la oferta nueva no se compara: dos ofertas distintas pueden compartir la página general de
