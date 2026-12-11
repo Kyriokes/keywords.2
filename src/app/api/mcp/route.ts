@@ -1,6 +1,7 @@
 import { authenticateAgent } from "@/lib/agent/auth";
 import { failedAuthKey, isAuthThrottled, recordFailedAuth } from "@/lib/agent/authThrottle";
 import { MAX_BATCH, handleMcpPayload } from "@/lib/agent/mcp";
+import { parseBearerToken } from "@/lib/agent/tokens";
 import { SERVER_INSTRUCTIONS, SERVER_VERSION, agentTools } from "@/lib/agent/tools";
 import { isRateLimitedShared } from "@/lib/rateLimit";
 
@@ -43,18 +44,26 @@ async function readBodyUpTo(request: Request, maxBytes: number): Promise<string 
     return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
+const unauthorized = () =>
+    Response.json(
+        { error: "Token inválido, vencido o revocado. Generá uno en KeyWords > Conectar Claude Code." },
+        { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="keywords"' } }
+    );
+
 export async function POST(request: Request) {
-    // Los pedidos sin token válido se cuentan por IP: pasado el cupo se frenan acá, antes de buscar el token en la base
+    // Sin un token con forma de token no hay nada que buscar en la base: 401 directo, sin contar ni frenar. Así un
+    // cliente mal configurado no gasta el cupo de su IP y no deja afuera a los demás usuarios de esa red
+    if (!parseBearerToken(request.headers.get("authorization"))) return unauthorized();
+
+    // Los tokens bien formados que no valen se cuentan por IP: pasado el cupo se frenan acá, antes de buscarlos en
+    // la base. Queda un caso: quien prueba tokens bien formados desde la misma IP frena también a los demás de ella
     const failedKey = failedAuthKey(request.headers);
     if (isAuthThrottled(failedKey)) return tooMany();
 
     const agent = await authenticateAgent(request);
     if (!agent) {
         recordFailedAuth(failedKey);
-        return Response.json(
-            { error: "Token inválido, vencido o revocado. Generá uno en KeyWords > Conectar Claude Code." },
-            { status: 401, headers: { "WWW-Authenticate": 'Bearer realm="keywords"' } }
-        );
+        return unauthorized();
     }
 
     // Por usuario y no por token: generar más tokens no multiplica el cupo. El contador vive en la base,

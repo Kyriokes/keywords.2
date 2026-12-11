@@ -17,13 +17,17 @@ import { POST } from "./route";
 
 const ping = { jsonrpc: "2.0", id: 1, method: "ping" };
 
-function post(body: unknown, headers: Record<string, string> = {}) {
+/** Un header con forma de token: si es válido o no lo decide authenticateAgent (simulado). */
+const WELL_FORMED = { authorization: `Bearer kw_${"a".repeat(43)}` };
+
+function post(body: unknown, headers: Record<string, string> = WELL_FORMED) {
     const request = new Request("https://kw.test/api/mcp", { method: "POST", body: JSON.stringify(body), headers });
     return { request };
 }
 
 /** Un pedido como llega en la plataforma: la IP del cliente la escribe ella, no quien hace el pedido. */
-const from = (ip: string) => post(ping, { "x-real-ip": ip, "x-forwarded-for": ip }).request;
+const from = (ip: string, auth: Record<string, string> = WELL_FORMED) =>
+    post(ping, { ...auth, "x-real-ip": ip, "x-forwarded-for": ip }).request;
 
 afterEach(() => {
     vi.unstubAllEnvs();
@@ -119,6 +123,18 @@ describe("POST /api/mcp sin token válido", () => {
         expect((await POST(from("198.51.100.1"))).status).toBe(401);
     });
 
+    it("un pedido sin token o con uno que no tiene forma de token recibe 401 sin consultar la base ni gastar el cupo de la IP", async () => {
+        for (let i = 0; i < FAILED_AUTH_LIMIT.max * 2; i++) {
+            expect((await POST(from("203.0.113.50", {}))).status).toBe(401);
+            expect((await POST(from("203.0.113.50", { authorization: "Bearer no-es-un-token" }))).status).toBe(401);
+        }
+        expect(auth.authenticateAgent).not.toHaveBeenCalled();
+
+        // Un cliente mal configurado en la misma red no deja afuera a quien tiene un token válido
+        auth.authenticateAgent.mockResolvedValue({ userId: "user-1", profileId: "profile-1", tokenId: "token-1" });
+        expect((await POST(from("203.0.113.50"))).status).toBe(200);
+    });
+
     it("las direcciones IPv6 de una misma red comparten el cupo: cambiar los últimos bloques no lo evade", async () => {
         for (let i = 0; i < FAILED_AUTH_LIMIT.max; i++) {
             expect((await POST(from(`2001:db8:aa:bb::${(i + 1).toString(16)}`))).status).toBe(401);
@@ -149,7 +165,7 @@ describe("POST /api/mcp con un cuerpo grande", () => {
             },
         });
         // Sin Content-Length, como llega un cuerpo enviado en partes
-        const request = new Request("https://kw.test/api/mcp", { method: "POST", body, duplex: "half" } as RequestInit);
+        const request = new Request("https://kw.test/api/mcp", { method: "POST", body, duplex: "half", headers: WELL_FORMED } as RequestInit);
         return { request, pulled: () => pulled };
     }
 
@@ -173,7 +189,7 @@ describe("POST /api/mcp con un cuerpo grande", () => {
                 controller.close();
             },
         });
-        const request = new Request("https://kw.test/api/mcp", { method: "POST", body, duplex: "half" } as RequestInit);
+        const request = new Request("https://kw.test/api/mcp", { method: "POST", body, duplex: "half", headers: WELL_FORMED } as RequestInit);
 
         expect((await POST(request)).status).toBe(200);
         expect(mcp.handleMcpPayload.mock.calls[0][0]).toEqual(ping);
@@ -182,7 +198,7 @@ describe("POST /api/mcp con un cuerpo grande", () => {
 
 describe("POST /api/mcp con un cuerpo de texto", () => {
     it("ignora la marca de orden de bytes del comienzo, como cualquier lector de texto", async () => {
-        const request = new Request("https://kw.test/api/mcp", { method: "POST", body: `﻿${JSON.stringify(ping)}` });
+        const request = new Request("https://kw.test/api/mcp", { method: "POST", body: `﻿${JSON.stringify(ping)}`, headers: WELL_FORMED });
 
         expect((await POST(request)).status).toBe(200);
         expect(mcp.handleMcpPayload.mock.calls[0][0]).toEqual(ping);
