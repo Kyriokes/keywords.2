@@ -18,6 +18,7 @@ import {
     GENERIC_ROLE,
     NEEDS_TECH_SIGNAL,
     NON_TECH_PHRASES,
+    SENIORITY_LEVELS,
     SENIORITY_TERMS,
     TECH_HINTS,
     TECH_SIGNALS,
@@ -51,6 +52,11 @@ export interface RoleDictionary {
 export interface TitleClassification {
     roleId: string | null;
     seniority: Seniority | null;
+    /**
+     * El nivel más alto que nombra el título. Con un solo nivel es el mismo que `seniority`; con un
+     * rango ("Sr/Ssr") `seniority` queda en null y este sirve solo para los filtros de nivel.
+     */
+    highestSeniority: Seniority | null;
     /** El título sin seniority ni palabras de relleno, en minúsculas: agrupa títulos parecidos. */
     core: string;
 }
@@ -235,6 +241,7 @@ export function classifyTitle(title: string, dictionary: RoleDictionary): TitleC
     // Con dos niveles distintos ("QA Senior/Junior") no se elige uno: queda sin nivel
     const levels = new Set(levelMentions.map((mention) => mention.keywordId));
     const seniority = levels.size === 1 ? (levelMentions[0].keywordId as Seniority) : null;
+    const highestSeniority = SENIORITY_LEVELS.filter((level) => levels.has(level)).at(-1) ?? null;
 
     const inSeniority = (position: number) =>
         levelMentions.some((mention) => position >= mention.start && position < mention.start + mention.size);
@@ -244,5 +251,5 @@ export function classifyTitle(title: string, dictionary: RoleDictionary): TitleC
         .map((token) => token.raw.toLowerCase())
         .join(" ");
 
-    return { roleId: role?.keywordId ?? null, seniority, core };
+    return { roleId: role?.keywordId ?? null, seniority, highestSeniority, core };
 }

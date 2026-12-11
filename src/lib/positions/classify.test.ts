@@ -306,6 +306,20 @@ describe("classifyTitle", () => {
         expect(classify("Senior Backend Developer (Sr)")).toEqual(["Backend Developer", "SENIOR"]);
     });
 
+    it("con dos niveles informa aparte el más alto, para los filtros de nivel", () => {
+        const highest = (title: string) => classifyTitle(title, dictionary).highestSeniority;
+        expect(highest("Sr/Ssr Developer")).toBe("SENIOR");
+        expect(highest("Ssr/Sr Java Developer")).toBe("SENIOR");
+        expect(highest("Semi Senior / Senior Frontend")).toBe("SENIOR");
+        expect(highest("Desarrollador Jr / Ssr")).toBe("SEMI_SENIOR");
+        expect(highest("Trainee / Junior QA")).toBe("JUNIOR");
+        expect(highest("Senior Staff Software Engineer")).toBe("LEAD");
+        // Con un solo nivel es ese nivel, y sin nivel queda null
+        expect(highest("Backend Developer Jr")).toBe("JUNIOR");
+        expect(highest("Backend Developer")).toBeNull();
+        expect(classifyTitle("Sr/Ssr Developer", dictionary).seniority).toBeNull();
+    });
+
     it("el núcleo conserva las palabras que no eran un nivel y pierde todas las que sí", () => {
         const core = (title: string) => classifyTitle(title, dictionary).core;
         expect(core("Lead Generation Specialist")).toBe("lead generation specialist");

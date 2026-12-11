@@ -459,7 +459,7 @@ export async function runJobSearch(
             continue;
         }
 
-        const { roleName, seniority: titleSeniority, core } = await classifyJobTitle(job.title);
+        const { roleName, seniority: titleSeniority, highestSeniority, core } = await classifyJobTitle(job.title);
         const companyKey = companyKeyOf(job.company);
 
         // La misma búsqueda ya llegó por otro portal: no se duplica. Si la que está no tiene el formulario y
@@ -516,7 +516,8 @@ export async function runJobSearch(
                 title: job.title,
                 location: job.location,
                 description,
-                seniority: titleSeniority,
+                // Con un rango de niveles ("Sr/Ssr") el título no tiene nivel, pero los filtros miran el más alto
+                seniority: titleSeniority ?? highestSeniority,
                 seniorityHint: job.seniorityHint,
                 roleName,
                 salaryUsdMonthly: job.salaryUsdMonthly,
@@ -524,7 +525,9 @@ export async function runJobSearch(
             },
             rules
         );
-        const role = { roleName, seniority: eligibility.seniority ?? titleSeniority };
+        // El nivel que se guarda no es el más alto de un rango: ese título queda con el que diga el portal, o sin nivel
+        const rangeOnly = titleSeniority === null && highestSeniority !== null;
+        const role = { roleName, seniority: rangeOnly ? job.seniorityHint ?? null : eligibility.seniority ?? titleSeniority };
         const reject = (reason: string, score: number | null = null) =>
             decide(job, role, { status: "REJECTED", reason, score, summary: eligibility.summary });
 

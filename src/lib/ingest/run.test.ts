@@ -38,7 +38,9 @@ vi.mock("@/lib/positions/dictionary", () => ({
     classifyJobTitle: async (title: string) => ({
         roleId: "role-fs",
         roleName: classified.roleName,
-        seniority: /senior/i.test(title) ? "SENIOR" : null,
+        // "Sr/Ssr ...": dos niveles, sin nivel para la estadística pero con el más alto para los filtros
+        seniority: /sr\/ssr/i.test(title) ? null : /senior/i.test(title) ? "SENIOR" : null,
+        highestSeniority: /sr\/ssr/i.test(title) ? "SENIOR" : /senior/i.test(title) ? "SENIOR" : null,
         core: title.toLowerCase(),
     }),
 }));
@@ -177,6 +179,16 @@ describe("runJobSearch", () => {
         expect(result.offers[0]).toMatchObject({ source: "remotive", board: null, company: "Acme 1", roleName: "Full Stack Developer", score: 100 });
         expect(result.fresh).toBe(4);
         expect(result.bySource).toEqual({ remotive: { fetched: 4, fresh: 4, matchedRole: 4, passed: 2, rejected: 2, error: null } });
+    });
+
+    it("un título con rango de niveles ('Sr/Ssr') se filtra por el nivel más alto, sin guardarlo como su nivel", async () => {
+        fetchAggregator.mockResolvedValue([job("8", { title: "Sr/Ssr Full Stack Developer" })]);
+
+        const result = await runJobSearch("profile-1", { ...settings, seniorityPolicy: "JUNIOR_ONLY" }, new Map(), { dryRun: true });
+
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision, offer.reason, offer.seniority])).toEqual([
+            ["remotive:8", "REJECTED", "Senior", null],
+        ]);
     });
 
     it("registra las de otros puestos con el rol detectado, sin contarlas como descartadas", async () => {

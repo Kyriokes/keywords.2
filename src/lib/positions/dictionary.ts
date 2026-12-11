@@ -64,6 +64,8 @@ export interface ClassifiedTitle {
     roleId: string | null;
     roleName: string | null;
     seniority: Seniority | null;
+    /** El nivel más alto del título, también con un rango ("Sr/Ssr"): solo para los filtros de nivel. */
+    highestSeniority: Seniority | null;
     core: string;
 }
 
