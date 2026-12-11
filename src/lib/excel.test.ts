@@ -220,13 +220,13 @@ describe("respaldo en Excel", () => {
         // por 20.000 filas, y la de postulaciones tiene una celda suelta en la última
         const zip = XLSX.CFB.read(Buffer.from(backupToBytes([application()], [cv()])), { type: "buffer" });
         for (const path of ["xl/worksheets/sheet1.xml", "xl/worksheets/sheet3.xml"]) {
-            const entry = zip.FileIndex[zip.FullPaths.findIndex((full) => full.endsWith(`/${path}`))];
+            const entry = zip.FileIndex[zip.FullPaths.findIndex((full: string) => full.endsWith(`/${path}`))];
             if (!entry?.content) throw new Error(`Falta ${path}`);
             let xml = Buffer.from(entry.content as Uint8Array).toString("utf8").replace(/<dimension ref="[^"]*"\/>/, '<dimension ref="A1:XFD20000"/>');
             if (path.endsWith("sheet1.xml")) xml = xml.replace("</sheetData>", '<row r="20000"><c r="XFD20000" t="inlineStr"><is><t>lejos</t></is></c></row></sheetData>');
             entry.content = Buffer.from(xml, "utf8");
         }
-        const hostile = new File([XLSX.CFB.write(zip, { fileType: "zip", type: "buffer" }) as Buffer], "respaldo.xlsx");
+        const hostile = new File([new Uint8Array(XLSX.CFB.write(zip, { fileType: "zip", type: "buffer" }) as Buffer)], "respaldo.xlsx");
         expect(XLSX.read(await hostile.arrayBuffer()).Sheets["Job Applications"]["!ref"]).toBe("A1:XFD20000");
 
         const start = performance.now();
