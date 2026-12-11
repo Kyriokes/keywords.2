@@ -9,6 +9,7 @@ import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { isManualOffer } from "./applyMode";
 import { linkKey } from "./linkKey";
 import { computeMatchScore } from "./prepare";
+import { isSentStatus } from "./transitions";
 import type { ApprovalOrigin } from "./status";
 import { LIMITS, createApplicationSchema, firstIssueMessage, parseApplicationStatus, type ActionResult } from "@/lib/validation";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
@@ -145,6 +146,9 @@ export async function createApplicationForProfile(
                 date: input.date,
                 status: input.status,
                 approvedBy: input.status === "APPROVED" ? (opts.approvedBy ?? null) : null,
+                // Una que entra enviada (sin estado, la base la deja enviada) se envió en su fecha o ahora: así
+                // figura entre las enviadas igual que las que se marcan después
+                ...(isSentStatus(input.status ?? "APPLIED") ? { appliedAt: input.date ?? new Date() } : {}),
 
                 company: input.company,
                 source: input.source,

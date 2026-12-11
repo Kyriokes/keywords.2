@@ -333,6 +333,23 @@ describe("createApplicationFromWeb", () => {
         expect(created().approvedBy).toBeNull();
     });
 
+    it("'Ya me postulé' deja la fecha de envío, para que aparezca entre las enviadas", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPLIED", link: "https://acme.com/1" });
+        // Sin estado, la base la deja enviada
+        await createApplicationFromWeb("profile-1", { ...base, link: "https://acme.com/2" });
+
+        for (const [call] of db.jobApplication.create.mock.calls) expect(call.data.appliedAt).toBeInstanceOf(Date);
+    });
+
+    it("una enviada con fecha (un respaldo) se envió ese día; una sin enviar no lleva fecha de envío", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, date: "2026-01-15", status: "REJECTED", link: "https://acme.com/1" });
+        await createApplicationFromWeb("profile-1", { ...base, status: "SAVED", link: "https://acme.com/2" });
+
+        const [rejected, saved] = db.jobApplication.create.mock.calls.map(([call]) => call.data);
+        expect(rejected.appliedAt.toISOString().slice(0, 10)).toBe("2026-01-15");
+        expect(saved).not.toHaveProperty("appliedAt");
+    });
+
     it("restaurar un respaldo conserva lo que es del usuario: fecha, estado, link, empresa y keywords", async () => {
         resolveTerms.mockResolvedValue(["kw-zig"]);
 
