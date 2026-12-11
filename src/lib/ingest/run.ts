@@ -483,6 +483,7 @@ export async function runJobSearch(
             const canEnrich = (OPEN_STATUSES as readonly string[]).includes(duplicate.status) && !duplicate.applyUrl && isAtsSource(job.source) && job.applyUrl;
             if (canEnrich && !opts.dryRun) {
                 const current = await prisma.jobApplication.findUnique({ where: { id: duplicate.id }, select: { notes: true } });
+                opts.signal?.throwIfAborted();
                 await prisma.jobApplication.update({
                     where: { id: duplicate.id },
                     data: {
@@ -630,7 +631,9 @@ export async function runJobSearch(
             positionTitle: roleName,
             detectedWords: [],
         };
-        // La aprobación automática queda anotada como tal: no la dio el usuario ni el agente
+        // La aprobación automática queda anotada como tal: no la dio el usuario ni el agente. Lo de arriba espera
+        // al diccionario: si la corrida se soltó mientras tanto, no se crea.
+        opts.signal?.throwIfAborted();
         const created = autoApprove
             ? await createApplicationForProfile(profileId, input, { approvedBy: "AUTO" })
             : await createApplicationForProfile(profileId, input);
@@ -686,7 +689,7 @@ export async function runJobSearch(
 
     // 4. Las ofertas que seguíamos en un ATS y ya no aparecen en él están cerradas
     opts.signal?.throwIfAborted();
-    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, published, unique);
+    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, published, unique, opts.signal);
 
     // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
     const failedRequests = result.errors.map((error) => error.split(":")[0]);
@@ -744,7 +747,8 @@ async function closeMissingBoardOffers(
     boards: { source: AtsSource; board: string }[],
     bySource: Record<string, SourceStats>,
     published: Map<string, string[]>,
-    fetched: Map<string, IngestedJob>
+    fetched: Map<string, IngestedJob>,
+    signal?: AbortSignal
 ): Promise<number> {
     const complete = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error && published.has(`${source}:${board}`));
     if (complete.length === 0) return 0;
@@ -784,6 +788,8 @@ async function closeMissingBoardOffers(
     }
     if (stale.length === 0) return 0;
 
+    // Las lecturas de arriba pueden tardar: una corrida ya soltada por tiempo no cierra nada
+    signal?.throwIfAborted();
     const { skipped } = await skipApplications(
         profileId,
         stale.map((app) => ({
@@ -806,6 +812,8 @@ export async function runAndRecord(
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
     const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal });
+    // Si el tope venció en el último paso, el cron ya la dio por cortada y lo dejó anotado: no se pisa con el resumen
+    opts.signal?.throwIfAborted();
     const durationMs = Date.now() - startedAt;
     if (result.errors.length) console.warn(`Job search for ${profileId}:`, result.errors);
     await prisma.jobSearchSettings.update({
@@ -814,6 +822,7 @@ export async function runAndRecord(
     });
     // Las estadísticas nunca rompen la búsqueda: las ofertas ya están en la cola
     try {
+        opts.signal?.throwIfAborted();
         await saveSearchRun(profileId, trigger, result, durationMs);
     } catch (error) {
         console.error("Search stats not saved:", error);

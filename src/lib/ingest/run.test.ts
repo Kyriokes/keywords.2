@@ -809,6 +809,34 @@ describe("runJobSearch", () => {
             expect(result.bySource["greenhouse:acme"].missing).toEqual(["greenhouse:acme:999", "greenhouse:acme:1000"]);
         });
 
+        it("si la corrida se cortó mientras leía la búsqueda anterior, no cierra ofertas", async () => {
+            openInAccount("1", "999");
+            const controller = new AbortController();
+            db.searchRun.findFirst.mockImplementation(async () => {
+                controller.abort(new Error("tardó demasiado"));
+                return { bySource: { "greenhouse:acme": { ...stats, missing: ["greenhouse:acme:999"] } } };
+            });
+
+            await expect(runJobSearch("profile-1", ats, new Map(), { signal: controller.signal })).rejects.toThrow("tardó demasiado");
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
+
+        it("si el tope vence mientras cierra ofertas, la corrida soltada no guarda su resultado", async () => {
+            openInAccount("1", "999");
+            previousRun({ missing: ["greenhouse:acme:999"] });
+            const controller = new AbortController();
+            skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => {
+                controller.abort(new Error("tardó demasiado"));
+                return { skipped: items.map((item) => item.id), learned: [] };
+            });
+
+            await expect(runAndRecord("profile-1", ats, new Map(), "CRON", { signal: controller.signal })).rejects.toThrow("tardó demasiado");
+            // El cierre ya se hizo; lo que no se escribe es el resumen ni la corrida, que el cron ya dio por cortada
+            expect(skip.skipApplications).toHaveBeenCalledTimes(1);
+            expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+            expect(record.saveSearchRun).not.toHaveBeenCalled();
+        });
+
         it("una publicación que sigue en la lista del ATS no se cierra aunque no se haya podido leer", async () => {
             fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1", "acme:999"] });
             openInAccount("1", "999");
@@ -1171,6 +1199,27 @@ describe("runScheduledSearch", () => {
         await vi.advanceTimersByTimeAsync(10);
         expect(create).not.toHaveBeenCalled();
         expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+    });
+
+    it("si el tope vence en el último paso, la corrida soltada no guarda su resultado al terminar", async () => {
+        vi.useFakeTimers();
+        fetchAggregator.mockResolvedValue([job("1", {})]);
+        // La única oferta se termina de crear después del tope
+        create.mockImplementation(
+            (_profileId: string, input: { externalId: string }) =>
+                new Promise((resolve) => setTimeout(() => resolve({ ok: true, data: { application: { id: `app-${input.externalId}` } } }), 60_050))
+        );
+
+        const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+        await vi.advanceTimersByTimeAsync(60_000);
+        await expect(pending).resolves.toEqual({ status: "TIMEOUT" });
+
+        await vi.advanceTimersByTimeAsync(500);
+        expect(create).toHaveBeenCalledTimes(1);
+        // Queda la corrida fallida y el aviso de que no terminó: nada los pisa
+        expect(db.jobSearchSettings.update).not.toHaveBeenCalled();
+        expect(record.saveSearchRun).not.toHaveBeenCalled();
+        expect(record.saveFailedSearchRun).toHaveBeenCalledTimes(1);
     });
 
     it("un perfil que se corta por tiempo deja la corrida en las estadísticas, con lo que pasó", async () => {
