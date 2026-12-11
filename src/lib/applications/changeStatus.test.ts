@@ -13,7 +13,7 @@ import { changeApplicationStatus } from "./changeStatus";
 const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
 
 const current = (status: string, appliedAt: Date | null = null) =>
-    db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt });
+    db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt, applyMode: "EXTERNAL_FORM", link: null, applyUrl: null });
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -95,6 +95,34 @@ describe("changeApplicationStatus", () => {
             expect(result.message).not.toContain("envi");
             expect(result.message).toContain('Devolvela primero a la cola ("En cola") y después aprobala.');
         }
+    });
+
+    it("una guardada sin modo que se aprueba o vuelve a la cola recibe el modo según su dominio, en la misma escritura", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "SAVED", appliedAt: null, applyMode: null, link: "https://boards.greenhouse.io/acme/jobs/1", applyUrl: null,
+        });
+        await changeApplicationStatus("profile-1", "app-1", "APPROVED");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toMatchObject({ status: "APPROVED", applyMode: "EXTERNAL_FORM" });
+
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "SAVED", appliedAt: null, applyMode: null, link: "https://www.linkedin.com/jobs/view/1/", applyUrl: null,
+        });
+        await changeApplicationStatus("profile-1", "app-1", "READY");
+        expect(db.jobApplication.updateMany.mock.calls[1][0].data).toMatchObject({ status: "READY", applyMode: "UNSUPPORTED" });
+    });
+
+    it("no toca el modo que ya tenía, ni lo pone al pasar a un estado fuera de la cola", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "SAVED", appliedAt: null, applyMode: "UNSUPPORTED", link: "https://boards.greenhouse.io/acme/jobs/1", applyUrl: null,
+        });
+        await changeApplicationStatus("profile-1", "app-1", "APPROVED");
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).not.toHaveProperty("applyMode");
+
+        db.jobApplication.findFirst.mockResolvedValue({
+            id: "app-1", status: "SAVED", appliedAt: null, applyMode: null, link: "https://boards.greenhouse.io/acme/jobs/1", applyUrl: null,
+        });
+        await changeApplicationStatus("profile-1", "app-1", "APPLIED");
+        expect(db.jobApplication.updateMany.mock.calls[1][0].data).not.toHaveProperty("applyMode");
     });
 
     it("aprobar desde la web anota que aprobó el usuario", async () => {

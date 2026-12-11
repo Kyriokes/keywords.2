@@ -2,6 +2,7 @@ import "server-only";
 
 import prisma from "@/lib/prisma";
 import { parseApplicationStatus, type ActionResult, type ApplicationStatusValue } from "@/lib/validation";
+import { isManualOffer } from "./applyMode";
 import { skipApplications } from "./skip";
 import { STATUS_LABELS, isApplicationStatus } from "./status";
 import { canUserTransition, isSentStatus, transitionPatch, wasSent } from "./transitions";
@@ -47,7 +48,7 @@ export async function changeApplicationStatus(
 
     const current = await prisma.jobApplication.findFirst({
         where: { id, profileId },
-        select: { id: true, status: true, appliedAt: true },
+        select: { id: true, status: true, appliedAt: true, applyMode: true, link: true, applyUrl: true },
     });
     if (!current) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
     if (current.status === to) return { ok: true, data: { id, status: to } };
@@ -61,10 +62,17 @@ export async function changeApplicationStatus(
         return skipped.length === 1 ? { ok: true, data: { id, status: to } } : changedMeanwhile;
     }
 
+    // Una guardada (o una vieja) que entra a la cola sin modo lo recibe según su dominio, igual que al crearse:
+    // sin él el agente no la ve en su tanda y la cola la trata como manual sin que nadie lo haya decidido
+    const applyMode =
+        (to === "READY" || to === "APPROVED") && current.applyMode === null
+            ? { applyMode: isManualOffer(current.link, current.applyUrl) ? "UNSUPPORTED" : "EXTERNAL_FORM" }
+            : {};
+
     // Solo se escribe si sigue en el estado que se leyó: el agente o la búsqueda pudieron cambiarlo recién
     const { count } = await prisma.jobApplication.updateMany({
         where: { id, profileId, status: current.status },
-        data: transitionPatch(current, to, { approvedBy: "USER" }),
+        data: { ...transitionPatch(current, to, { approvedBy: "USER" }), ...applyMode },
     });
     return count === 1 ? { ok: true, data: { id, status: to } } : changedMeanwhile;
 }
