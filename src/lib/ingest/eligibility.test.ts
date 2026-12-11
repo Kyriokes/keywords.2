@@ -446,9 +446,14 @@ describe("región, sueldo y preferencias", () => {
         expect(checkEligibility(offer({ description: "Backend in Java, with Spring." }), techs).blockers).toEqual(["Evitás: java"]);
     });
 
-    it("una frase de una o dos letras no descarta nada", () => {
-        const short: EligibilityRules = { ...rules, avoidPhrases: ["a", "go", "  "] };
-        expect(checkEligibility(offer({ description: "We go the extra mile. A great team. React, Node." }), short).blockers).toEqual([]);
+    it("una frase corta ya guardada (las nuevas se frenan al guardar) sigue descartando como palabra entera", () => {
+        const short: EligibilityRules = { ...rules, avoidPhrases: ["QA", "C#", "UX", "  ", "--"] };
+        expect(checkEligibility(offer({ title: "QA Analyst", description: "Manual QA testing. React, Node." }), short).blockers).toEqual(["Evitás: QA"]);
+        expect(checkEligibility(offer({ description: "Experience with C# and .NET. React, Node." }), short).blockers).toEqual(["Evitás: C#"]);
+        // Como palabra entera: no adentro de otra ("aqua", "Linux"), y sin letras ni números no filtra
+        expect(checkEligibility(offer({ description: "Aqua team on Linux. React, Node." }), short).blockers).toEqual([]);
+        expect(mentionsPhrase("We use Go and Kubernetes", "go")).toBe(true);
+        expect(mentionsPhrase("Google Cloud", "go")).toBe(false);
     });
 
     it("mentionsPhrase ignora mayúsculas, acentos y espacios de más, y respeta los signos de la frase", () => {

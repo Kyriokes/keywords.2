@@ -202,14 +202,17 @@ const YEARS_PATTERNS = [
 /** Una frase más corta que esto ("go", "a") no sirve de filtro: descartaría casi todas las ofertas. */
 export const MIN_AVOID_PHRASE_LENGTH = 3;
 
-/** La frase lista para comparar; null si es demasiado corta o no tiene letras ni números. */
+/**
+ * La frase lista para comparar; null si no tiene letras ni números. El largo no se mira acá: como se compara por
+ * palabra entera, una corta que ya estaba guardada ("QA", "C#") sigue filtrando. Las nuevas se frenan al guardar.
+ */
 function phraseKey(phrase: string): string | null {
     const key = normalize(phrase).trim().replace(/\s+/g, " ");
-    return key.length >= MIN_AVOID_PHRASE_LENGTH && /[\p{L}\p{N}]/u.test(key) ? key : null;
+    return /[\p{L}\p{N}]/u.test(key) ? key : null;
 }
 
-/** Si una frase sirve para descartar ofertas: al menos tres caracteres y alguna letra o número. */
-export const isValidAvoidPhrase = (phrase: string) => phraseKey(phrase) !== null;
+/** Si una frase nueva se puede guardar para descartar ofertas: al menos tres caracteres y alguna letra o número. */
+export const isValidAvoidPhrase = (phrase: string) => (phraseKey(phrase)?.length ?? 0) >= MIN_AVOID_PHRASE_LENGTH;
 
 /** Expresión que encuentra la frase como palabras enteras: "sap" no está en "asap" ni en "WhatsApp". */
 function phrasePattern(phrase: string): RegExp | null {
