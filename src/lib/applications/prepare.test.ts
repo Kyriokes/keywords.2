@@ -236,4 +236,37 @@ describe("findForeignContacts", () => {
     it("no repite el mismo dato", () => {
         expect(findForeignContacts("Entrá a https://x.example y de nuevo a https://x.example.", own)).toEqual(["https://x.example"]);
     });
+
+    describe("con los datos propios escritos de otra forma", () => {
+        const cv = "Juan Pérez · juan.perez@gmail.com · +54 9 11 1234-5678 · https://www.linkedin.com/in/juan-perez/ · github.com/juanp";
+
+        it.each([
+            ["el teléfono sin el 9", "Llamame al +54 11 1234-5678."],
+            ["el teléfono en formato local con 15", "Llamame al 011 15 1234-5678."],
+            ["un repo dentro del GitHub propio", "El código está en https://github.com/juanp/proyecto."],
+            ["el LinkedIn con parámetros", "Mi perfil: https://www.linkedin.com/in/juan-perez?trk=x"],
+            ["el LinkedIn con fragmento y mayúsculas", "Mi perfil: HTTPS://LinkedIn.com/in/juan-perez/#experiencia"],
+        ])("no avisa %s", (_label, letter) => {
+            expect(findForeignContacts(letter, cv)).toEqual([]);
+        });
+
+        it.each([
+            ["un rango salarial con separador de miles", "Pretendo $ 1.200.000 - 1.500.000 brutos."],
+            ["un rango salarial sin separador", "Busco USD 150000 - 200000 al año."],
+            ["una serie de años", "Trabajé entre 2015 - 2018 - 2021 en tres equipos."],
+        ])("no toma por teléfono %s", (_label, letter) => {
+            expect(findForeignContacts(letter, cv)).toEqual([]);
+        });
+
+        it("un teléfono ajeno con guiones sigue avisándose", () => {
+            expect(findForeignContacts("Llamá al +54 11 4999-0000.", cv)).toEqual(["+54 11 4999-0000"]);
+        });
+    });
+
+    it("un link o mail que solo es un pedazo de un dato propio se avisa", () => {
+        const cv = "juan.perez@gmail.com · github.com/juanp";
+        const letter = "Visitá https://juan.pe, https://github.com/juan y https://github.com o escribí a perez@gmail.com.";
+
+        expect(findForeignContacts(letter, cv)).toEqual(["https://juan.pe", "https://github.com/juan", "https://github.com", "perez@gmail.com"]);
+    });
 });

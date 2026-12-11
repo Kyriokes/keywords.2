@@ -186,30 +186,66 @@ const GROUPED_NUMBER = /^\d{1,3}(?:[.,]\d{3})+$/;
 const MAX_FOREIGN_CONTACTS = 5;
 
 const digitsOf = (text: string) => text.replace(/\D/g, "");
+// Links propios: en un CV suelen ir sin esquema ("github.com/juanp"); se buscan después de sacar los mails
+const OWN_LINK_PATTERN = /(?:https?:\/\/)?[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>"')\]]*)?/gi;
+// Un teléfono propio escrito de otra forma (sin el 9, con 0 y 15) termina con los mismos 8 dígitos
+const PHONE_TAIL_DIGITS = 8;
+
+const withoutTail = (found: string) => found.replace(/[/.,;:!?]+$/, "");
+
+/** Un link como segmentos comparables: sin esquema, sin www, sin parámetros ni fragmento, en minúsculas. */
+function linkSegments(link: string): string[] {
+    const bare = link
+        .toLowerCase()
+        .replace(/^https?:\/\//, "")
+        .replace(/^www\./, "")
+        .replace(/[?#].*$/, "");
+    return bare.split("/").filter(Boolean);
+}
+
+/** Si `link` es uno de los propios o una ruta adentro de uno (github.com/juanp cubre github.com/juanp/repo). */
+const isWithin = (link: string[], own: string[]) => own.length > 0 && own.length <= link.length && own.every((part, i) => part === link[i]);
+
+/**
+ * Un candidato a teléfono que en realidad es un rango de cifras o de años separado por " - " ("1.200.000 -
+ * 1.500.000", "2015 - 2018"): cada parte es una cifra con separador de miles o un número suelto demasiado corto
+ * para ser un teléfono.
+ */
+function isNumberRange(candidate: string): boolean {
+    const parts = candidate.trim().split(/\s+-\s+/);
+    return parts.length > 1 && parts.every((part) => GROUPED_NUMBER.test(part) || (/^\d+$/.test(part) && part.length < MIN_PHONE_DIGITS.plain));
+}
 
 /**
  * Links, mails y teléfonos de la carta que no están en lo que escribió el candidato (su CV y su carta modelo).
  * Una carta no necesita otros: si aparecen, los inventó el modelo o los arrastró del texto de la oferta, y el
  * usuario tiene que verlos antes de enviarla. Solo reconoce links con http(s) o www: un dominio suelto se
  * confunde con nombres de tecnologías (Node.js, ASP.NET).
+ *
+ * Se compara contra los datos propios uno por uno, no contra el texto entero: un link que es solo un pedazo de
+ * un dato propio (github.com/juan frente a github.com/juanp) es otro link.
  */
 export function findForeignContacts(letter: string, own: string): string[] {
-    const ownText = own.toLowerCase();
+    const ownMails = new Set((own.match(EMAIL_PATTERN) ?? []).map((mail) => withoutTail(mail).toLowerCase()));
+    const ownWithoutMails = own.replace(EMAIL_PATTERN, " ");
+    const ownLinks = (ownWithoutMails.match(OWN_LINK_PATTERN) ?? []).map((link) => linkSegments(withoutTail(link)));
     const ownDigits = digitsOf(own);
-    const withoutTail = (found: string) => found.replace(/[/.,;:!?]+$/, "");
+    const ownPhones = (ownWithoutMails.replace(OWN_LINK_PATTERN, " ").match(PHONE_PATTERN) ?? []).map(digitsOf);
 
     const links = (letter.match(URL_PATTERN) ?? []).map(withoutTail).filter((link) => {
-        const bare = link.toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "");
-        return !ownText.includes(bare);
+        const segments = linkSegments(link);
+        return !ownLinks.some((mine) => isWithin(segments, mine));
     });
     // Los mails y teléfonos se buscan en lo que queda, para no contar dos veces un pedazo de un link
     let rest = letter.replace(URL_PATTERN, " ");
-    const mails = (rest.match(EMAIL_PATTERN) ?? []).map(withoutTail).filter((mail) => !ownText.includes(mail.toLowerCase()));
+    const mails = (rest.match(EMAIL_PATTERN) ?? []).map(withoutTail).filter((mail) => !ownMails.has(mail.toLowerCase()));
     rest = rest.replace(EMAIL_PATTERN, " ");
     const phones = (rest.match(PHONE_PATTERN) ?? []).filter((phone) => {
         const digits = digitsOf(phone);
         const enough = digits.length >= (phone.startsWith("+") ? MIN_PHONE_DIGITS.withPlus : MIN_PHONE_DIGITS.plain);
-        return enough && !GROUPED_NUMBER.test(phone) && !ownDigits.includes(digits);
+        if (!enough || GROUPED_NUMBER.test(phone) || isNumberRange(phone)) return false;
+        const tail = digits.slice(-PHONE_TAIL_DIGITS);
+        return !ownDigits.includes(digits) && !ownPhones.some((mine) => mine.includes(tail));
     });
 
     return Array.from(new Set([...links, ...mails, ...phones])).slice(0, MAX_FOREIGN_CONTACTS);
