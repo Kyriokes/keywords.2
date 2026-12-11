@@ -170,6 +170,12 @@ describe("deshacer una aprobación", () => {
         expect(store.aliases.filter((row) => row.keywordId === "k-make")).toHaveLength(2);
     });
 
+    it("unapproveKeyword deja anotado que fue decisión de un admin, para que la semilla no la vuelva a aprobar", async () => {
+        await expect(unapproveKeyword("k-react")).resolves.toEqual({ ok: true, data: undefined });
+
+        expect(keyword("k-react")).toMatchObject({ isApproved: false, isBlocked: false, source: "admin" });
+    });
+
     it("unapproveKeyword avisa si la entrada no está aprobada o el id no sirve", async () => {
         await expect(unapproveKeyword("k-rest")).resolves.toMatchObject({ ok: false, code: "NOT_FOUND" });
         await expect(unapproveKeyword("")).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });

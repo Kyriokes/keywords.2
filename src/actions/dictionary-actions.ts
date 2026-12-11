@@ -276,7 +276,8 @@ export async function unapproveKeyword(id: string): Promise<ActionResult> {
 
   const { count } = await prisma.keyword.updateMany({
     where: { id, isApproved: true },
-    data: { isApproved: false }
+    // source "admin" sin aprobar es la marca de esta decisión: la semilla no la vuelve a aprobar
+    data: { isApproved: false, source: "admin" }
   })
   if (count === 0) {
     return { ok: false, code: "NOT_FOUND", message: "Esa entrada ya no está en el diccionario." }

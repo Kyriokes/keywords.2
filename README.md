@@ -99,7 +99,7 @@ Las semillas están en `prisma/dictionary`: `tech.json` (tecnologías, herramien
 pnpm dictionary:seed           # simulación: informa, no escribe
 pnpm dictionary:seed --apply   # aplica los cambios
 ```
-Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin (tampoco lo que bloqueó).
+Se puede correr todas las veces que haga falta: no pisa lo que ya editó un admin. No vuelve a aprobar lo que un admin desaprobó ni toca lo que bloqueó, y no cambia la escritura exacta de un alias que ya existe (si difiere de `tech.json`, lo informa como conflicto). Un alias de la semilla que un admin borró a mano sí se vuelve a crear: si no tiene que volver, sacalo también de `tech.json`.
 
 Si la base tiene datos anteriores al diccionario, este script los estandariza: fusiona variantes de keywords, recalcula las keywords de cada CV desde su texto, borra las que quedan sin uso y le asigna un rol a cada postulación. En simulación informa qué porcentaje de los títulos queda clasificado:
 ```bash
