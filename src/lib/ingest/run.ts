@@ -210,10 +210,11 @@ export interface SearchRunOptions {
     /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
     listings?: Pick<ListingStore, "get" | "set">;
     /**
-     * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse"). Si tira, esa fuente no
-     * se consulta y queda anotada como caída con ese mensaje; las demás siguen.
+     * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse") y la clave del pedido
+     * ("greenhouse:acme"; la misma del caché). Si tira, esa fuente no se consulta y queda anotada como caída con ese
+     * mensaje; las demás siguen.
      */
-    admit?: (source: string) => Promise<void>;
+    admit?: (source: string, key: string) => Promise<void>;
 }
 
 /**
@@ -268,7 +269,7 @@ export async function runJobSearch(
         cached(cache, key, async () => {
             const stored = opts.listings?.get(key);
             if (stored) return stored;
-            await opts.admit?.(source);
+            await opts.admit?.(source, key);
             const listing = await fetchListing();
             // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
             requestSignal?.throwIfAborted();

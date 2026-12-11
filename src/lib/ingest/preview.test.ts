@@ -11,6 +11,8 @@ vi.mock("@/lib/rateLimit", () => rateLimit);
 import {
     PREVIEW_AGGREGATOR_LOADS,
     PREVIEW_ATS_LOADS,
+    PREVIEW_PROFILE_LOADS,
+    PREVIEW_REQUEST_LOADS,
     PREVIEW_SOURCE_WINDOW_MS,
     PREVIEW_TIMEOUT_MS,
     previewSearch,
@@ -47,26 +49,48 @@ describe("previewSearch", () => {
         expect(run.runJobSearch.mock.calls[1][2]).not.toBe(run.runJobSearch.mock.calls[0][2]);
     });
 
-    it("cada fuente tiene un tope global de consultas, compartido entre todos los usuarios", async () => {
+    it("cuenta cada consulta primero en el perfil, después en el pedido y después en la fuente", async () => {
         await previewSearch("profile-1", settings);
         const { admit } = optionsOf();
 
-        await expect(admit("remotive")).resolves.toBeUndefined();
-        await expect(admit("greenhouse")).resolves.toBeUndefined();
+        await expect(admit("remotive", "remotive")).resolves.toBeUndefined();
+        await expect(admit("greenhouse", "greenhouse:acme")).resolves.toBeUndefined();
 
-        // La clave es la fuente, no el perfil; un ATS admite más porque cada empresa es una consulta
+        // La fuente admite más que el perfil: un usuario solo no puede gastar el cupo de los demás
         expect(rateLimit.isRateLimitedShared.mock.calls).toEqual([
+            ["job-search-preview-loads:profile-1", PREVIEW_PROFILE_LOADS, PREVIEW_SOURCE_WINDOW_MS],
+            ["job-search-preview-request:remotive", PREVIEW_REQUEST_LOADS, PREVIEW_SOURCE_WINDOW_MS],
             ["job-search-preview-source:remotive", PREVIEW_AGGREGATOR_LOADS, PREVIEW_SOURCE_WINDOW_MS],
+            ["job-search-preview-loads:profile-1", PREVIEW_PROFILE_LOADS, PREVIEW_SOURCE_WINDOW_MS],
+            ["job-search-preview-request:greenhouse:acme", PREVIEW_REQUEST_LOADS, PREVIEW_SOURCE_WINDOW_MS],
             ["job-search-preview-source:greenhouse", PREVIEW_ATS_LOADS, PREVIEW_SOURCE_WINDOW_MS],
         ]);
         expect(PREVIEW_ATS_LOADS).toBeGreaterThan(PREVIEW_AGGREGATOR_LOADS);
+        expect(PREVIEW_ATS_LOADS).toBeGreaterThan(2 * PREVIEW_PROFILE_LOADS);
+        expect(PREVIEW_AGGREGATOR_LOADS).toBeGreaterThan(2 * PREVIEW_REQUEST_LOADS);
+    });
+
+    it("un perfil que pasó su tope no gasta el cupo compartido de los demás", async () => {
+        await previewSearch("profile-1", settings);
+        rateLimit.isRateLimitedShared.mockImplementation(async (key: string) => key.startsWith("job-search-preview-loads:"));
+
+        await expect(optionsOf().admit("greenhouse", "greenhouse:acme")).rejects.toThrow(/esperá un rato/);
+        expect(rateLimit.isRateLimitedShared).toHaveBeenCalledTimes(1);
+    });
+
+    it("un pedido repetido muchas veces no gasta el cupo de la fuente", async () => {
+        await previewSearch("profile-1", settings);
+        rateLimit.isRateLimitedShared.mockImplementation(async (key: string) => key.startsWith("job-search-preview-request:"));
+
+        await expect(optionsOf().admit("greenhouse", "greenhouse:acme")).rejects.toThrow(/demasiadas veces/);
+        expect(rateLimit.isRateLimitedShared.mock.calls.map(([key]) => key)).not.toContain("job-search-preview-source:greenhouse");
     });
 
     it("una fuente que pasó su tope se rechaza con un mensaje para el usuario", async () => {
         await previewSearch("profile-1", settings);
-        rateLimit.isRateLimitedShared.mockResolvedValue(true);
+        rateLimit.isRateLimitedShared.mockImplementation(async (key: string) => key.startsWith("job-search-preview-source:"));
 
-        await expect(optionsOf().admit("remotive")).rejects.toThrow(/demasiadas veces/);
+        await expect(optionsOf().admit("remotive", "remotive")).rejects.toThrow(/demasiadas veces/);
     });
 
     it("tiene un tope de tiempo: pasado ese tiempo corta los pedidos y avisa, en vez de seguir buscando", async () => {

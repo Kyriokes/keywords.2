@@ -990,7 +990,8 @@ describe("runJobSearch en \"Probar filtros\"", () => {
 
         const result = await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, admit });
 
-        expect(admit.mock.calls.map(([source]) => source)).toEqual(["remotive", "greenhouse"]);
+        // Con la fuente y la clave del pedido: el tope global se cuenta por pedido y no solo por fuente
+        expect(admit.mock.calls).toEqual([["remotive", "remotive"], ["greenhouse", "greenhouse:acme"]]);
         expect(fetchAggregator).not.toHaveBeenCalled();
         expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
         expect(result.errors).toEqual(["remotive: Se probó demasiadas veces"]);
