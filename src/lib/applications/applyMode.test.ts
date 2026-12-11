@@ -20,6 +20,17 @@ describe("applyModeForUrl", () => {
         expect(applyModeForUrl("https://ar.indeed.com/viewjob?jk=1")).toBe("UNSUPPORTED");
     });
 
+    it("un dominio escrito con punto final (o %2e) es el mismo portal, y el acortador de LinkedIn también es LinkedIn", () => {
+        expect(applyModeForUrl("https://www.linkedin.com./jobs/view/77")).toBe("UNSUPPORTED");
+        expect(applyModeForUrl("https://LINKEDIN.com./jobs/1")).toBe("UNSUPPORTED");
+        expect(applyModeForUrl("https://www.linkedin.com%2e/jobs")).toBe("UNSUPPORTED");
+        expect(applyModeForUrl("https://wd5.myworkdayjobs.com./acme/job/1")).toBe("UNSUPPORTED");
+        expect(applyModeForUrl("https://lnkd.in/abc")).toBe("UNSUPPORTED");
+        expect(isManualOffer("https://acme.com/careers/2", "https://wd5.myworkdayjobs.com./acme/job/1")).toBe(true);
+        expect(applyDestination("https://jobs.lever.co./acme/1")).toEqual({ host: "jobs.lever.co", knownAts: true });
+        expect(isKnownFormDestination("https://acme.com./apply", "https://acme.com/jobs/1")).toBe(true);
+    });
+
     it("marca como manuales los portales con CAPTCHA, cuenta obligatoria o suscripción paga", () => {
         expect(applyModeForUrl("https://www.empleosit.com.ar/apply-now/?listing_id=108655")).toBe("UNSUPPORTED");
         expect(applyModeForUrl("https://www.jobleads.com/register/ar/74/abc")).toBe("UNSUPPORTED");

@@ -19,6 +19,8 @@ const MANUAL_DOMAINS = [
     "careers.capgemini.com",
     "oraclecloud.com",
     "linkedin.com",
+    // El acortador de LinkedIn: sus links llevan a LinkedIn
+    "lnkd.in",
     "indeed.com",
     "empleosit.com.ar",
     "jobleads.com",
@@ -50,12 +52,16 @@ const KNOWN_ATS_DOMAINS = [
 
 const isUnder = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 
-/** Dominio de un link http(s), en minúsculas; null si no es un link válido. */
+/**
+ * Dominio de un link http(s), en minúsculas y sin el punto final de un nombre completo ("linkedin.com." es
+ * linkedin.com: sin quitarlo esquivaba las listas); null si no es un link válido.
+ */
 function hostOf(url: string | null | undefined): string | null {
     if (!url) return null;
     try {
         const parsed = new URL(url);
-        return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.hostname.toLowerCase() : null;
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+        return parsed.hostname.toLowerCase().replace(/\.+$/, "") || null;
     } catch {
         return null;
     }
