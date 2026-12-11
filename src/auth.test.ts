@@ -120,6 +120,14 @@ describe("alta del usuario", () => {
     });
 });
 
+describe("duración de la sesión", () => {
+    it("la cookie vence a los 7 días sin uso, igual en el proxy y en el servidor", async () => {
+        const { default: authConfig } = await import("./auth.config");
+        expect(authConfig.session).toEqual({ strategy: "jwt", maxAge: 7 * 24 * 60 * 60 });
+        expect(config.session).toEqual(authConfig.session);
+    });
+});
+
 describe("callback signIn", () => {
     it("Google con email verificado y sin usuario previo: deja crear el usuario", async () => {
         expect(await signIn({ profile: googleProfile() })).toBe(true);

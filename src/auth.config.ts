@@ -18,6 +18,10 @@ export default {
       },
     }),
   ],
+  // JWT sin estado en el servidor: cerrar sesión solo borra la cookie de ese navegador y una copia
+  // sigue valiendo. Vence a los 7 días sin uso (no 30, el valor por defecto); con uso se renueva.
+  // Va acá y no en auth.ts para que el proxy, que también vuelve a firmar la cookie, use el mismo plazo.
+  session: { strategy: "jwt", maxAge: 7 * 24 * 60 * 60 },
   pages: {
     signIn: "/login",
     // Los errores que no son del ingreso en sí (acceso denegado, falla del servidor) también

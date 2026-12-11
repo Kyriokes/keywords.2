@@ -45,7 +45,7 @@ const adapter: Adapter = {
 
 const config: NextAuthConfig = {
   adapter,
-  session: { strategy: "jwt" },
+  // La sesión (JWT y su duración) viene de authConfig, compartida con el proxy
   ...authConfig,
   callbacks: {
     ...authConfig.callbacks,

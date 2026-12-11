@@ -49,7 +49,7 @@ El sistema está construido sobre un modelo de datos relacional robusto y altame
 - **Gestión de Estado:** Zustand (para un estado global ligero y predecible).
 - **Backend/API:** Server Actions & Route Handlers de Next.js para comunicación fluida cliente-servidor.
 - **Base de Datos:** PostgreSQL gestionado a través de Prisma ORM.
-- **Autenticación:** Auth.js (NextAuth v5 beta) para inicio de sesión seguro con OAuth (Google; LinkedIn configurado pero oculto en la UI).
+- **Autenticación:** Auth.js (NextAuth v5 beta) para inicio de sesión seguro con OAuth (Google; LinkedIn configurado pero oculto en la UI). La sesión es un JWT en una cookie: vence a los 7 días sin uso y se renueva con el uso; el rol se relee de la base cada pocos minutos y la sesión se corta si el usuario se borra. No hay revocación de una sesión puntual: cerrar sesión borra la cookie de ese navegador, pero una copia sigue valiendo hasta que vence (revocarla pediría guardar sesiones en el servidor o una versión de sesión en `User`).
 - **Integración de IA:** Patrón de Controlador de IA Unificado con selección ponderada entre Groq, Gemini, DeepSeek, OpenRouter, HuggingFace, Cerebras, Mistral y Cohere, y Ollama (IA Local) como último recurso.
 - **Procesamiento de Archivos:** `pdf2json` y `mammoth` para el análisis robusto de documentos en el servidor.
 
