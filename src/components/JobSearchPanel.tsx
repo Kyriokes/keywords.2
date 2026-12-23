@@ -220,7 +220,7 @@ function PreviewResults({ preview }: { preview: Preview }) {
         <div className="space-y-3 rounded-md border p-3 text-sm">
             <p className="font-medium">{preview.summary}</p>
             {preview.errors.length > 0 && (
-                <p className="text-xs text-muted-foreground">No respondieron: {preview.errors.join(' · ')}</p>
+                <p className="text-xs text-muted-foreground">Problemas: {preview.errors.join(' · ')}</p>
             )}
             {[
                 { title: `Entrarían (${passes.length})`, items: passes },

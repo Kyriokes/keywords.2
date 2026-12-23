@@ -22,6 +22,10 @@
     },
     "modalidadTrabajo": {
       "nombre": "Presencial"
+    },
+    "localizacion": {
+      "detalle": "Capital Federal, Buenos Aires, Argentina",
+      "paisDetalle": "Argentina"
     }
   }
 }

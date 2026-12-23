@@ -11,6 +11,7 @@ import {
     parseBumeranList,
     type BumeranRequest,
 } from "./bumeran";
+import { checkEligibility } from "./eligibility";
 
 // Fixtures recortadas de las de freehire (MIT, ver THIRD_PARTY_NOTICES.md)
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, "fixtures", name), "utf8"));
@@ -128,7 +129,7 @@ describe("links y términos", () => {
 
     it("busca cada puesto como se publica acá, sin repetir y con tope", () => {
         expect(bumeranQueries(["Full Stack Developer", "Software Developer", "Data Analyst"])).toEqual([
-            "full stack", "desarrollador", "programador", "Data Analyst",
+            "Data Analyst", "full stack", "desarrollador", "programador",
         ]);
         expect(bumeranQueries(Array.from({ length: 30 }, (_, index) => `Puesto ${index}`))).toHaveLength(6);
     });
@@ -162,7 +163,7 @@ describe("fetchBumeran", () => {
             company: "Acme",
             applyUrl: null,
             url: "https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1.html",
-            location: "Híbrido · Capital Federal, Buenos Aires",
+            location: "Híbrido · Capital Federal, Buenos Aires, Argentina",
             publishedAt: "2026-10-28T13:00:00.000Z",
         });
         expect(job.description).toContain("Sueldo publicado: $ 1.200.000 a $ 1.300.000 por mes");
@@ -244,6 +245,65 @@ describe("fetchBumeran", () => {
         expect(get).toHaveBeenCalledTimes(1);
     });
 
+    it.each([403, 429])("un %i a mitad de los detalles deja lo que ya se leyó y avisa", async (status) => {
+        const warn = vi.fn();
+        const post = vi.fn(async () => listOf(...[6, 4, 2, 1].map((id) => listCard({ id, fechaHoraPublicacion: `28-10-2026 1${id}:00:00` }))));
+        const request = fakeRequest({ post, get: vi.fn<BumeranRequest["get"]>(async (url) => {
+            if (url.endsWith("/2")) throw httpError(status);
+            return detailOf();
+        }), warn });
+
+        const jobs = await fetchBumeran(["Full Stack Developer"], request);
+
+        expect(jobs.map((job) => job.externalId)).toEqual(["6", "4"]);
+        expect(request.get).toHaveBeenCalledTimes(3);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining(String(status)), false);
+    });
+
+    it("los puestos que no entran en las 6 búsquedas quedan anotados, siempre los mismos", async () => {
+        const terms = ["h", "g", "f", "e", "d", "c", "b", "a"];
+        const warn = vi.fn();
+        const request = fakeRequest({ warn });
+
+        await fetchBumeran(terms, request);
+
+        expect(request.post.mock.calls.map(([, body]) => (body.json as { query: string }).query)).toEqual(["a", "b", "c", "d", "e", "f"]);
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining("g, h"), false);
+    });
+
+    it("el país es el que dice el detalle, y un remoto del interior no se descarta", async () => {
+        const at = async (detalle: string, paisDetalle: string) => {
+            const [job] = await fetchBumeran(
+                ["Full Stack Developer"],
+                fakeRequest({
+                    post: vi.fn(async () => listOf(listCard({ titulo: "Desarrollador Full Stack (Remoto)", localizacion: "Rosario, Santa Fe" }))),
+                    get: vi.fn(async () => detailOf({ localizacion: { detalle, paisDetalle } })),
+                })
+            );
+            const { blockers } = checkEligibility(
+                { ...job, seniority: null },
+                { workModes: ["REMOTE"], seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null }
+            );
+            return { location: job.location, blockers };
+        };
+
+        expect(await at("Rosario, Santa Fe, Argentina", "Argentina")).toEqual({ location: "Rosario, Santa Fe, Argentina", blockers: [] });
+        expect(await at("Rosario, Santa Fe", "Argentina")).toEqual({ location: "Rosario, Santa Fe, Argentina", blockers: [] });
+        expect(await at("Montevideo", "Uruguay")).toEqual({ location: "Montevideo, Uruguay", blockers: ["Solo para Montevideo, Uruguay"] });
+        // Sin país en el detalle no se inventa uno
+        expect((await at("", "")).location).toBe("Rosario, Santa Fe");
+    });
+
+    it("la empresa que el detalle marca como confidencial no se nombra, ni en el link", async () => {
+        const [job] = await fetchBumeran(
+            ["Full Stack Developer"],
+            fakeRequest({ get: vi.fn(async () => detailOf({ empresa: { denominacion: "Acme", confidencial: true } })) })
+        );
+
+        expect(job.company).toBeNull();
+        expect(job.url).toBe("https://www.bumeran.com.ar/empleos/desarrollador-full-stack-1.html");
+    });
+
     it("si ningún detalle se pudo leer, es un error y no una lista vacía", async () => {
         await expect(fetchBumeran(["Full Stack Developer"], fakeRequest({ get: vi.fn(async () => ({ otra: "forma" })) }))).rejects.toThrow(/Bumeran/);
     });
@@ -273,6 +333,50 @@ describe("ritmo y tiempo", () => {
         });
         return { sent, request };
     };
+
+    it("si el tiempo no alcanza, lo dice junto con lo que leyó", async () => {
+        const { request } = startTimes();
+        const warn = vi.fn();
+
+        const pending = fetchBumeran(["Full Stack Developer"], { ...request, warn, deadline: NOW.getTime() + 30_000 });
+        await vi.advanceTimersByTimeAsync(60_000);
+
+        expect((await pending).length).toBeGreaterThan(0);
+        expect(warn).toHaveBeenCalledWith(expect.stringMatching(/tiempo/), true);
+    });
+
+    it("una lectura completa no avisa nada", async () => {
+        const warn = vi.fn();
+
+        await fetchBumeran(["Full Stack Developer"], fakeRequest({ warn }));
+
+        expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("con candidatos y sin turno para ningún detalle, es un error y no 'no hay ofertas'", async () => {
+        const request = fakeRequest({ pace: vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false) });
+
+        await expect(fetchBumeran(["Full Stack Developer"], request)).rejects.toMatchObject({
+            message: expect.stringMatching(/No alcanzó el tiempo/),
+            outOfTime: true,
+        });
+        expect(request.get).not.toHaveBeenCalled();
+    });
+
+    it("varias búsquedas a la vez con poco tiempo guardan turnos para los detalles", async () => {
+        const { request } = startTimes();
+        const search = (name: string) =>
+            fetchBumeran([1, 2, 3, 4].map((n) => `${name} ${n}`), { ...request, deadline: NOW.getTime() + 30_000 }).then(
+                (jobs) => jobs.length,
+                () => 0
+            );
+
+        const pending = Promise.all(["a", "b", "c", "d"].map(search));
+        await vi.advanceTimersByTimeAsync(60_000);
+        const counts = await pending;
+
+        expect(counts.every((count) => count > 0), String(counts)).toBe(true);
+    });
 
     it("sale un pedido por segundo y con 6 términos entran los 40 detalles", async () => {
         const { sent, request } = startTimes();

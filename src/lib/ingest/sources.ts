@@ -748,12 +748,13 @@ export async function fetchGetOnBoard(terms: string[], get: GetJson): Promise<In
     return [...searches, ...categories.flat()].flatMap(parseGetOnBoard);
 }
 
-export type AggregatorOptions = Partial<Pick<BumeranRequest, "wantsTitle" | "deadline">>;
+export type AggregatorOptions = Partial<Pick<BumeranRequest, "wantsTitle" | "deadline" | "warn">>;
 
 /**
  * Ofertas recientes de un portal agregador. `terms` son los puestos buscados. Con `abort`, los pedidos se cortan
  * (y no sale ninguno más) cuando se corta la búsqueda que los pidió; pasarlo solo si nadie más espera estos pedidos.
- * `options` es lo que necesita Bumeran: su filtro de puestos y cuándo se le corta el tiempo a la búsqueda.
+ * `options` es lo que necesita Bumeran: su filtro de puestos, cuándo se le corta el tiempo a la búsqueda y dónde
+ * avisar si no leyó todo.
  */
 export async function fetchAggregator(
     source: AggregatorSource,
@@ -798,7 +799,7 @@ export async function fetchAggregator(
             return compact(jobs.map(job));
         }
         case "bumeran": {
-            const { wantsTitle, deadline } = options;
+            const { wantsTitle, deadline, warn } = options;
             // Pide un detalle por aviso: sin saber cuáles son de los puestos buscados no se pide ninguno
             if (!wantsTitle) throw new Error("Bumeran necesita el filtro de puestos");
             const jobs = await fetchBumeran(terms, {
@@ -807,6 +808,7 @@ export async function fetchAggregator(
                 wantsTitle,
                 signal: abort,
                 deadline,
+                warn,
             });
             return compact(jobs.map(job));
         }
@@ -822,6 +824,10 @@ export interface AtsListing {
      * podido leer o no. null si la lista no vino completa: con eso no se puede decir que una oferta ya no está.
      */
     openIds: string[] | null;
+    /** La fuente no pudo leer todo: las ofertas que trae valen, y esto se anota como su problema. */
+    warning?: string;
+    /** Lo que faltó fue solo por tiempo: no se comparte con otras búsquedas ni se guarda. */
+    outOfTime?: boolean;
 }
 
 /** Dónde viene la lista de publicaciones en la respuesta de cada ATS (null: la respuesta es la lista) y cuál es su id. */

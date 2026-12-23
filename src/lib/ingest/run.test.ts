@@ -1422,4 +1422,56 @@ describe("Bumeran y ZonaJobs", () => {
         expect(result.created).toBe(3);
         for (const call of create.mock.calls) expect(call[1]).toMatchObject({ company: undefined, applyMode: "UNSUPPORTED" });
     });
+
+    /** La fuente avisa que no leyó todo: por el portal (false) o porque no alcanzó el tiempo (true). */
+    const partial = (message: string, outOfTime: boolean) =>
+        fetchAggregator.mockImplementation(async (_source, _terms, _abort, options) => {
+            options.warn(message, outOfTime);
+            return [offer("1")];
+        });
+
+    it("una lectura parcial deja las ofertas y queda anotada como problema de la fuente", async () => {
+        partial("el sitio respondió 429 y no se pidió más", false);
+
+        const result = await runJobSearch("profile-1", bumeran);
+
+        expect(result.created).toBe(1);
+        expect(result.bySource.bumeran.error).toBe("el sitio respondió 429 y no se pidió más");
+        expect(result.errors).toEqual(["bumeran: el sitio respondió 429 y no se pidió más"]);
+        expect(result.summary).toContain("Llegaron incompletas: bumeran.");
+        expect(result.summary).not.toContain("Fallaron");
+    });
+
+    it("lo cortado por tiempo no se comparte ni se guarda: el perfil que sigue lo vuelve a pedir", async () => {
+        partial("no alcanzó el tiempo para leer todo", true);
+        const cache = new Map();
+        const listings = { get: vi.fn(), set: vi.fn() };
+
+        await runJobSearch("profile-1", bumeran, cache, { dryRun: true, listings });
+        await runJobSearch("profile-2", bumeran, cache, { dryRun: true, listings });
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+        expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    it("un error por falta de tiempo tampoco se comparte", async () => {
+        fetchAggregator.mockRejectedValue(Object.assign(new Error("No alcanzó el tiempo"), { outOfTime: true }));
+        const cache = new Map();
+
+        await runJobSearch("profile-1", bumeran, cache);
+        await runJobSearch("profile-2", bumeran, cache);
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+    });
+
+    it("lo que frenó el portal sí se comparte, con su aviso: no se insiste", async () => {
+        partial("el sitio respondió 403 y no se pidió más", false);
+        const cache = new Map();
+
+        await runJobSearch("profile-1", bumeran, cache);
+        const second = await runJobSearch("profile-2", bumeran, cache);
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(1);
+        expect(second.bySource.bumeran.error).toContain("403");
+    });
 });

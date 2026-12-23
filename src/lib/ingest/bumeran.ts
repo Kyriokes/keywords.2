@@ -43,8 +43,17 @@ const QUERIES: Record<string, string[]> = {
     "AI/ML Engineer": ["inteligencia artificial"],
 };
 
-export const bumeranQueries = (terms: string[]): string[] =>
-    Array.from(new Set(terms.flatMap((term) => (Object.hasOwn(QUERIES, term) ? QUERIES[term] : [term])))).slice(0, MAX_QUERIES);
+/** Todas las búsquedas de los puestos, siempre en el mismo orden: los de la base vienen sin orden fijo. */
+const allQueries = (terms: string[]): string[] =>
+    Array.from(
+        new Set(
+            [...terms]
+                .sort((a, b) => a.localeCompare(b, "es"))
+                .flatMap((term) => (Object.hasOwn(QUERIES, term) ? QUERIES[term] : [term]))
+        )
+    );
+
+export const bumeranQueries = (terms: string[]): string[] => allQueries(terms).slice(0, MAX_QUERIES);
 
 export interface BumeranCard {
     id: string;
@@ -119,10 +128,28 @@ function salaryOf(requirements: unknown): { min: number; max: number } | undefin
     return { min, max };
 }
 
+const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+/** El lugar del detalle, con su país: el de la lista no lo dice. Sin país en el aviso no se agrega ninguno. */
+function placeOf(value: unknown): string | undefined {
+    if (!isObject(value)) return undefined;
+    const place = line(value.detalle);
+    const country = line(value.paisDetalle);
+    if (!country || plain(place).includes(plain(country))) return place || undefined;
+    return place ? `${place}, ${country}` : country;
+}
+
+interface BumeranDetail {
+    description: string;
+    closed: boolean;
+    location?: string;
+    /** El aviso oculta la empresa, aunque la lista no lo haya dicho. */
+    confidential?: boolean;
+    salaryArs?: { min: number; max: number };
+}
+
 /** El detalle de un aviso: su texto y si ya no está activo. null si la respuesta no trae un aviso que sirva. */
-export function parseBumeranDetail(
-    data: unknown
-): { description: string; closed: boolean; salaryArs?: { min: number; max: number } } | null {
+export function parseBumeranDetail(data: unknown): BumeranDetail | null {
     const posting = isObject(data) && isObject(data.aviso) ? data.aviso : null;
     if (!posting) return null;
     const state = line(posting.estado).toLowerCase();
@@ -130,7 +157,9 @@ export function parseBumeranDetail(
     const description = typeof posting.descripcion === "string" ? htmlToText(posting.descripcion) : "";
     if (!description && !closed) return null;
     const salaryArs = salaryOf(posting.requisitos);
-    return { description, closed, ...(salaryArs && { salaryArs }) };
+    const location = placeOf(posting.localizacion);
+    const confidential = isObject(posting.empresa) && posting.empresa.confidencial === true;
+    return { description, closed, ...(location && { location }), ...(confidential && { confidential }), ...(salaryArs && { salaryArs }) };
 }
 
 const slugify = (text: string) =>
@@ -176,7 +205,13 @@ export interface BumeranRequest {
     deadline?: number;
     pace?: Pacer;
     now?: () => Date;
+    /** Se llama si lo devuelto no es todo lo que había para leer; `outOfTime` si fue solo por falta de tiempo. */
+    warn?(message: string, outOfTime: boolean): void;
 }
+
+const NO_TIME = "No alcanzó el tiempo para consultar Bumeran";
+/** Marcado para que no se le dé a otra búsqueda, con más tiempo, como la respuesta del sitio. */
+const noTimeError = () => Object.assign(new Error(NO_TIME), { outOfTime: true });
 
 const statusOf = (error: unknown) => (isObject(error) || error instanceof Error ? (error as { status?: unknown }).status : undefined);
 
@@ -188,29 +223,39 @@ function describe(description: string, salary: { min: number; max: number } | un
     return `${description}\n\nSueldo publicado: ${range} por mes`;
 }
 
-function locationOf({ workMode, location }: BumeranCard): string | null {
+function locationOf({ workMode, location }: Pick<BumeranCard, "workMode" | "location">): string | null {
     if (workMode === "Remoto") return "Remoto";
     if (workMode === "Híbrido") return location ? `Híbrido · ${location}` : "Híbrido";
     return location;
 }
 
 /**
- * Ofertas recientes de Bumeran y ZonaJobs para los puestos buscados. Si el tiempo no alcanza, devuelve las que ya
- * leyó. Un 403 o un 429 corta los pedidos y es un error de la fuente: no se insiste.
+ * Ofertas recientes de Bumeran y ZonaJobs para los puestos buscados. Un 403 o un 429 corta los pedidos (no se
+ * insiste) y el tiempo también: se devuelve lo leído y se avisa con `warn`. Es un error solo si no se leyó nada.
  */
 export async function fetchBumeran(terms: string[], request: BumeranRequest): Promise<IngestedJob[]> {
     const now = request.now?.() ?? new Date();
     const pace = request.pace ?? sitePacer;
     const end = Math.min(Date.now() + TIME_BUDGET_MS, (request.deadline ?? Infinity) - AFTER_SOURCES_MS);
     const startBy = end - LAST_REQUEST_MS;
+    // Las listas largan en la primera mitad: lo que queda es para los detalles, aunque haya otras búsquedas a la vez
+    const listStartBy = Date.now() + (startBy - Date.now()) / 2;
     let blocked: unknown;
+    let cut = false;
     const errors: unknown[] = [];
 
-    /** Larga cada pedido cuando le toca, sin esperar la respuesta del anterior; para si el portal frenó o no hay tiempo. */
-    async function sendPaced<T>(items: T[], send: (item: T, abort: AbortSignal) => Promise<void>): Promise<void> {
+    /**
+     * Larga cada pedido cuando le toca, sin esperar la respuesta del anterior; para si el portal frenó o no hay tiempo.
+     * Devuelve cuántos salieron.
+     */
+    async function sendPaced<T>(items: T[], until: number, send: (item: T, abort: AbortSignal) => Promise<void>): Promise<number> {
         const pending: Promise<void>[] = [];
         for (const item of items) {
-            if (blocked || !(await pace(startBy))) break;
+            if (blocked) break;
+            if (!(await pace(until))) {
+                cut = true;
+                break;
+            }
             request.signal?.throwIfAborted();
             // Puede haber llegado el rechazo mientras se esperaba el turno
             if (blocked) break;
@@ -220,6 +265,8 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
                 send(item, abort).catch((error: unknown) => {
                     const status = statusOf(error);
                     if (status === 403 || status === 429) blocked = error;
+                    // Se cortó porque se acabó el tiempo de la fuente, no porque el sitio haya fallado
+                    else if (timeout.aborted) cut = true;
                     // Un 404 en un detalle es un aviso que ya no está
                     else if (status !== 404) errors.push(error);
                 })
@@ -227,16 +274,18 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
         }
         await Promise.all(pending);
         request.signal?.throwIfAborted();
-        if (blocked) throw blocked;
+        return pending.length;
     }
 
     const pages: BumeranCard[][] = [];
-    const queries = bumeranQueries(terms);
-    await sendPaced(queries, async (query, abort) => {
+    const every = allQueries(terms);
+    const queries = every.slice(0, MAX_QUERIES);
+    await sendPaced(queries, listStartBy, async (query, abort) => {
         const body = { json: { filtros: [], query, internacional: false } };
         pages.push(parseBumeranList(await request.post(LIST_URL, body, HEADERS, abort)));
     });
-    if (!pages.length && queries.length) throw errors[0] ?? new Error("No alcanzó el tiempo para consultar Bumeran");
+    if (blocked && !pages.length) throw blocked;
+    if (!pages.length && queries.length) throw errors[0] ?? noTimeError();
 
     // Se mira cada título acá: no se puede dar por hecho que el sitio filtró por el término
     const byId = new Map(pages.flat().map((card) => [card.id, card]));
@@ -250,9 +299,9 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
         .slice(0, BUMERAN_MAX_DETAILS);
 
     errors.length = 0;
-    const details = new Map<string, NonNullable<ReturnType<typeof parseBumeranDetail>>>();
+    const details = new Map<string, BumeranDetail>();
     let answered = 0;
-    await sendPaced(candidates, async (card, abort) => {
+    const requested = await sendPaced(candidates, startBy, async (card, abort) => {
         const detail = await request.get(`${DETAIL_URL}${card.id}`, HEADERS, abort).catch((error: unknown) => {
             if (statusOf(error) === 404) answered++;
             throw error;
@@ -262,25 +311,42 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
         answered++;
         details.set(card.id, parsed);
     });
-    // Si no respondió ni uno, algo está roto: que se vea en las estadísticas
-    if (!answered && errors.length) throw errors[0];
-
-    return candidates.flatMap((card) => {
+    const jobs = candidates.flatMap((card) => {
         const detail = details.get(card.id);
         if (!detail || detail.closed) return [];
+        const company = detail.confidential ? null : card.company;
         return [
             {
                 source: "bumeran",
                 externalId: card.id,
                 title: card.title,
-                company: card.company,
-                url: bumeranPostingUrl(card.id, card.title, card.company),
+                company,
+                url: bumeranPostingUrl(card.id, card.title, company),
                 // Postular pide la cuenta del usuario: no hay formulario aparte
                 applyUrl: null,
                 description: describe(detail.description, detail.salaryArs),
-                location: locationOf(card),
+                location: locationOf({ workMode: card.workMode, location: detail.location ?? card.location }),
                 publishedAt: card.publishedAt!,
             },
         ];
     });
+
+    // Sin nada leído, que se vea como un error y no como "no hay ofertas"
+    if (!jobs.length) {
+        if (blocked) throw blocked;
+        if (cut && candidates.length && (!requested || !answered)) throw noTimeError();
+        // Si no respondió ni uno, algo está roto
+        if (!answered && errors.length) throw errors[0];
+    }
+
+    const left = every.slice(MAX_QUERIES);
+    const problems = [
+        blocked ? `el sitio respondió ${statusOf(blocked)} y no se pidió más` : null,
+        cut ? "no alcanzó el tiempo para leer todo" : null,
+        // Sin paréntesis al final: las estadísticas se los sacan al mensaje
+        left.length ? `no se buscó ${left.join(", ")}: como mucho ${MAX_QUERIES} búsquedas` : null,
+    ].filter(Boolean);
+    if (problems.length) request.warn?.(problems.join("; "), cut && !blocked);
+
+    return jobs;
 }

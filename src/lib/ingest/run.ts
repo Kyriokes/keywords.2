@@ -276,6 +276,18 @@ export async function runJobSearch(
         const { roleName } = await classifyJobTitle(title);
         return !!roleName && desired.has(roleName);
     };
+    /** Bumeran puede volver con parte de lo que había: la lista lleva el aviso. */
+    const fetchBumeranListing = async (): Promise<AtsListing> => {
+        let warning: { warning: string; outOfTime: boolean } | undefined;
+        const jobs = await fetchAggregator("bumeran", terms, requestSignal, {
+            wantsTitle: isDesiredTitle,
+            deadline: opts.deadline,
+            warn: (message, outOfTime) => {
+                warning = { warning: message, outOfTime };
+            },
+        });
+        return { jobs, openIds: null, ...warning };
+    };
     /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
     const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>
         cached(cache, key, async () => {
@@ -284,10 +296,15 @@ export async function runJobSearch(
             // El caché va por la escritura exacta (una empresa mal escrita no le pisa la respuesta a la bien escrita),
             // pero el tope de consultas es por empresa: cambiar mayúsculas no da otra tanda
             await opts.admit?.(source, isAtsSource(source) ? key.toLowerCase() : key);
-            const listing = await fetchListing();
+            // Lo que quedó a medias por falta de tiempo no le sirve a la búsqueda que sigue, que puede tener más
+            const listing = await fetchListing().catch((error: unknown) => {
+                if ((error as { outOfTime?: boolean }).outOfTime) cache.delete(key);
+                throw error;
+            });
             // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
             requestSignal?.throwIfAborted();
-            opts.listings?.set(key, listing);
+            if (listing.outOfTime) cache.delete(key);
+            else opts.listings?.set(key, listing);
             return listing;
         });
     const requests = [
@@ -295,13 +312,11 @@ export async function runJobSearch(
             label: source,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
-                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
-                    jobs:
-                        source === "bumeran"
-                            ? await fetchAggregator(source, terms, requestSignal, { wantsTitle: isDesiredTitle, deadline: opts.deadline })
-                            : await fetchAggregator(source, terms, requestSignal),
-                    openIds: null,
-                })),
+                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () =>
+                    source === "bumeran"
+                        ? fetchBumeranListing()
+                        : { jobs: await fetchAggregator(source, terms, requestSignal), openIds: null }
+                ),
         })),
         ...boards.map(({ source, board, key }) => ({
             label: key,
@@ -313,13 +328,19 @@ export async function runJobSearch(
     const sourceStats = (label: string) => (result.bySource[label] ??= emptySourceStats());
     // Lo que cada board de ATS publica hoy, cuando su lista vino completa: contra eso se cierran las que ya no están
     const published = new Map<string, string[]>();
+    // Las fuentes que respondieron a medias: sus ofertas entran igual
+    const incomplete: { label: string; message: string }[] = [];
     const loadRequest = async (request: (typeof requests)[number]) => {
         const stats = sourceStats(request.label);
         try {
             // Una corrida cortada no empieza consultas nuevas. Va antes de tocar el caché de la corrida: un pedido
             // rechazado por este corte no tiene que quedarle a los otros perfiles que lo comparten
             opts.signal?.throwIfAborted();
-            const { jobs, openIds } = await request.load();
+            const { jobs, openIds, warning } = await request.load();
+            if (warning) {
+                stats.error = warning;
+                incomplete.push({ label: request.label, message: warning });
+            }
             if (openIds) published.set(request.label, openIds);
             return jobs;
         } catch (error) {
@@ -711,7 +732,7 @@ export async function runJobSearch(
 
     // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
     const failedRequests = result.errors.map((error) => error.split(":")[0]);
-    result.errors.push(...saveErrors);
+    result.errors.push(...incomplete.map(({ label, message }) => `${label}: ${message}`), ...saveErrors);
 
     const outcome = opts.dryRun ? `${passed} entrarían a la cola` : `${result.created} nuevas en la cola`;
     const autoApproved = result.autoApproved
@@ -720,6 +741,7 @@ export async function runJobSearch(
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
             (failedRequests.length ? ` Fallaron: ${failedRequests.join(", ")}.` : "") +
+            (incomplete.length ? ` Llegaron incompletas: ${incomplete.map(({ label }) => label).join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
             (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +
