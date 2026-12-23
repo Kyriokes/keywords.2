@@ -13,7 +13,7 @@ import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { companyKey as companyKeyOf } from "./company";
-import { canonicalBoard } from "./employers";
+import { canonicalBoard, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
@@ -307,6 +307,23 @@ export async function runJobSearch(
             else opts.listings?.set(key, listing);
             return listing;
         });
+    /**
+     * Lo que publica una empresa. Si la escritura guardada da 404 (hay ATS que distinguen mayúsculas) y el directorio
+     * tiene otra, se prueba esa una sola vez. Cada escritura tiene su lugar en el caché.
+     */
+    const boardListing = async (board: AtsBoard) => {
+        const ask = (spelled: string) =>
+            listingOf(board.source, `${board.source}:${spelled}`, () => fetchAtsBoard(board.source, spelled, requestSignal));
+        try {
+            return await ask(board.board);
+        } catch (error) {
+            if (!(error instanceof HttpError && error.status === 404)) throw error;
+            const other = await otherSpelling(board);
+            if (!other) throw error;
+            opts.signal?.throwIfAborted();
+            return ask(other.board);
+        }
+    };
     const requests = [
         ...aggregators.map((source) => ({
             label: source,
@@ -318,10 +335,7 @@ export async function runJobSearch(
                         : { jobs: await fetchAggregator(source, terms, requestSignal), openIds: null }
                 ),
         })),
-        ...boards.map(({ source, board, key }) => ({
-            label: key,
-            load: () => listingOf(source, `${source}:${board}`, () => fetchAtsBoard(source, board, requestSignal)),
-        })),
+        ...boards.map((board) => ({ label: board.key, load: () => boardListing(board) })),
     ];
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
@@ -741,8 +755,8 @@ export async function runJobSearch(
         : "";
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
-            (failedRequests.length ? ` Fallaron: ${failedRequests.join(", ")}.` : "") +
-            (incomplete.length ? ` Llegaron incompletas: ${incomplete.map(({ label }) => label).join(", ")}.` : "") +
+            (failedRequests.length ? ` Fallaron: ${failedRequests.map(sourceLabel).join(", ")}.` : "") +
+            (incomplete.length ? ` Llegaron incompletas: ${incomplete.map(({ label }) => sourceLabel(label)).join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
             (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +

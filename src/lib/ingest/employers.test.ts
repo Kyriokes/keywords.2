@@ -16,7 +16,7 @@ const directory = vi.hoisted(() => ({
 }));
 vi.mock("@/data/employers.json", () => ({ default: directory }));
 
-import { canonicalBoard, employerName, employersByName, rankEmployers, searchEmployers, type Employer } from "./employers";
+import { canonicalBoard, otherSpelling, employerName, employersByName, rankEmployers, searchEmployers, type Employer } from "./employers";
 import { parseAtsBoard } from "./sources";
 
 const employer = (name: string, board: string): Employer => ({ source: "lever", board, name, follow: `lever:${board}` });
@@ -101,5 +101,22 @@ describe("directorio", () => {
         const [meli] = (await employersByName("mercado libre")).filter((item) => item.follow === "workable:meli");
         expect(await employerName("workable:MELI")).toBe(meli.name);
         expect(await employerName("lever:no-figura")).toBeNull();
+    });
+});
+
+describe("otherSpelling", () => {
+    const other = async (value: string) => (await otherSpelling(parseAtsBoard(value)!))?.board ?? null;
+
+    it("da la única escritura distinta que tiene el directorio", async () => {
+        expect(await other("ashby:Deepl")).toBe("DeepL");
+        expect(await other("lever:AcmeCo")).toBe("acmeco");
+        expect(await other("lever:europa@eu")).toBe("Europa@eu");
+        expect(await other("lever:Twin")).toBe("twin");
+    });
+
+    it("null si no figura, si es la misma o si hay más de una distinta", async () => {
+        expect(await other("lever:nadie")).toBeNull();
+        expect(await other("ashby:DeepL")).toBeNull();
+        expect(await other("lever:TWIN")).toBeNull();
     });
 });

@@ -351,7 +351,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
             </summary>
             <div className="space-y-5 border-t p-4">
                 <p className="text-sm text-muted-foreground">
-                    Todos los días se revisan portales con API pública. Las ofertas de tus puestos deseados que encajan con tu CV
+                    Todos los días se revisan los portales que marques y las empresas que sigas. Las ofertas de tus puestos deseados que encajan con tu CV
                     y pasan los filtros entran a &quot;Por aprobar&quot;. No usa tokens de Claude.
                 </p>
 

@@ -16,6 +16,8 @@ const fetchAggregator = vi.hoisted(() => vi.fn());
 const fetchAtsBoard = vi.hoisted(() => vi.fn());
 // Por defecto devuelve la empresa como está: las pruebas no dependen del directorio real
 const canonicalBoard = vi.hoisted(() => vi.fn());
+// Por defecto no hay otra escritura para reintentar
+const otherSpelling = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
@@ -48,7 +50,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 }));
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
-vi.mock("./employers", () => ({ canonicalBoard }));
+vi.mock("./employers", () => ({ canonicalBoard, otherSpelling }));
 
 import { HttpError } from "./sources";
 import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
@@ -81,6 +83,7 @@ const job = (id: string, fields: Record<string, unknown>) => ({
 beforeEach(() => {
     vi.clearAllMocks();
     canonicalBoard.mockImplementation(async (board) => board);
+    otherSpelling.mockResolvedValue(null);
     classified.roleName = "Full Stack Developer";
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
@@ -1024,6 +1027,71 @@ describe("runJobSearch", () => {
             expect(right.bySource["ashby:deepl"].error).toBeNull();
         });
 
+        /** El directorio tiene "DeepL" y el portal solo responde con esa escritura. */
+        const onlyDeepLAnswers = (error: Error = new HttpError(404, "404 Not Found")) => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+                if (board !== "DeepL") throw error;
+                return { jobs: [], openIds: ["deepl:1"] };
+            });
+        };
+        const mistyped = { ...ats, atsBoards: ["ashby:Deepl"] };
+
+        it("ante un 404 reintenta una vez con la escritura del directorio, y no queda como caída", async () => {
+            onlyDeepLAnswers();
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["Deepl", "DeepL"]);
+            expect(result.errors).toEqual([]);
+            expect(Object.keys(result.bySource)).toEqual(["ashby:deepl"]);
+            expect(result.bySource["ashby:deepl"].error).toBeNull();
+            expect(result.bySource["ashby:deepl"].notFound).toBeUndefined();
+        });
+
+        it("si el reintento también da 404, queda como no encontrada y no insiste más", async () => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockRejectedValue(new HttpError(404, "404 Not Found"));
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
+            expect(result.bySource["ashby:deepl"].notFound).toBe(true);
+        });
+
+        it.each([403, 429, 500])("ante un %i no prueba otra escritura", async (status) => {
+            onlyDeepLAnswers(new HttpError(status, `${status}`));
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+            expect(result.bySource["ashby:deepl"].error).toBe(`${status}`);
+        });
+
+        it("una escritura que responde se respeta", async () => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "deepl" }));
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+            await runJobSearch("profile-1", ats);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["DeepL"]);
+        });
+
+        it("con el caché compartido, cada escritura se pide una sola vez", async () => {
+            onlyDeepLAnswers();
+            const cache = new Map();
+            const listings = { get: vi.fn(() => undefined), set: vi.fn() };
+
+            const first = await runJobSearch("profile-1", mistyped, cache, { listings });
+            const second = await runJobSearch("profile-2", mistyped, cache, { listings });
+            const right = await runJobSearch("profile-3", ats, cache, { listings });
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["Deepl", "DeepL"]);
+            for (const result of [first, second, right]) expect(result.errors).toEqual([]);
+            // Lo guardado queda bajo la escritura que respondió
+            expect(listings.set.mock.calls.map(([key]) => key)).toEqual(["ashby:DeepL"]);
+        });
+
         it("anota 'no encontrada' solo ante un 404 del ATS, no ante otros errores", async () => {
             const noteFor = async (error: Error) => {
                 fetchAtsBoard.mockRejectedValue(error);
@@ -1438,8 +1506,16 @@ describe("Bumeran y ZonaJobs", () => {
         expect(result.created).toBe(1);
         expect(result.bySource.bumeran.error).toBe("el sitio respondió 429 y no se pidió más");
         expect(result.errors).toEqual(["bumeran: el sitio respondió 429 y no se pidió más"]);
-        expect(result.summary).toContain("Llegaron incompletas: bumeran.");
+        expect(result.summary).toContain("Llegaron incompletas: Bumeran y ZonaJobs.");
         expect(result.summary).not.toContain("Fallaron");
+    });
+
+    it("si la fuente falla, el resumen la nombra como la ve el usuario", async () => {
+        fetchAggregator.mockRejectedValue(new Error("caída"));
+
+        const result = await runJobSearch("profile-1", bumeran);
+
+        expect(result.summary).toContain("Fallaron: Bumeran y ZonaJobs.");
     });
 
     it("lo cortado por tiempo no se comparte ni se guarda: el perfil que sigue lo vuelve a pedir", async () => {

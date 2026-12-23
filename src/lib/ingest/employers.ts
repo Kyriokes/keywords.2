@@ -140,3 +140,17 @@ export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard> {
         return board;
     }
 }
+
+/**
+ * La otra escritura que tiene el directorio para esta empresa, para reintentar cuando la guardada da 404: null si no
+ * figura, si es la misma, si hay más de una distinta o si el directorio no carga.
+ */
+export async function otherSpelling(board: AtsBoard): Promise<AtsBoard | null> {
+    try {
+        const others = ((await loadDirectory()).spellings.get(board.key) ?? []).filter((known) => known !== board.board);
+        return others.length === 1 ? { ...board, board: others[0] } : null;
+    } catch (error) {
+        console.error("No se pudo leer el directorio de empresas", error);
+        return null;
+    }
+}
