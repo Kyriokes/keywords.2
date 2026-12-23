@@ -149,7 +149,7 @@ La 4 se puede hacer antes que la 2 y la 3 si lo que más frena es la falta de re
 
 # Fase 1: Empresas
 
-### Tarea 1.1: Respetar las mayúsculas de la empresa
+### Task 1.1: Respetar las mayúsculas de la empresa
 
 **Files:** Modify `src/lib/ingest/sources.ts`, `src/lib/ingest/boards.ts`, `src/lib/ingest/run.ts`, `src/lib/validation.ts:283`, `src/actions/job-search-actions.ts`, `src/components/JobSearchPanel.tsx:279`. Test: los `*.test.ts` de esos archivos.
 
@@ -184,7 +184,7 @@ export function parseAtsBoard(value: string): AtsBoard | null;
 - [ ] Implementar. `SearchRun.bySource`, el prefijo de `externalId` y `openIds` usan `key`; la clave de `FetchCache` y de `ListingStore` usa `${source}:${board}` exacto.
 - [ ] Commit: `fix(busqueda): la empresa a seguir conserva sus mayúsculas al consultar el ATS`
 
-### Tarea 1.2: Empresas europeas y links embebidos
+### Task 1.2: Empresas europeas y links embebidos
 
 **Files:** Modify `src/lib/ingest/sources.ts`, `src/lib/ingest/boards.ts`, `src/lib/applications/applyMode.ts` si falta algún dominio. Referencia: `co:providers/lever.mjs`, `co:providers/greenhouse.mjs`.
 
@@ -199,7 +199,7 @@ export function parseAtsBoard(value: string): AtsBoard | null;
   - `fetchAtsBoard("lever", "acme@eu")` pide a `https://api.eu.lever.co/v0/postings/acme?mode=json`.
 - [ ] Commit: `feat(busqueda): empresas de Lever y Greenhouse en Europa`
 
-### Tarea 1.3: Directorio de empresas
+### Task 1.3: Directorio de empresas
 
 **Files:** Create `scripts/import-employers.ts`, `src/data/employers.json`, `src/lib/ingest/employers.ts`, `src/lib/ingest/employers.test.ts`, `THIRD_PARTY_NOTICES.md`.
 
@@ -230,7 +230,7 @@ export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard>;       
 - [ ] Comprobar con `pnpm build` que el JSON no entra en el bundle del cliente.
 - [ ] Commit: `feat(busqueda): directorio de empresas de career-ops`
 
-### Tarea 1.4: Buscador "Empresas a seguir" y aviso de empresas muertas
+### Task 1.4: Buscador "Empresas a seguir" y aviso de empresas muertas
 
 **Files:** Create `src/components/EmployerSearch.tsx`, `src/lib/ingest/deadBoards.ts`, `src/lib/ingest/deadBoards.test.ts`. Modify `src/components/JobSearchPanel.tsx` (cerca de la línea 375), `src/actions/job-search-actions.ts` y su test. Referencia: `co:dead-boards.mjs`.
 
@@ -253,7 +253,7 @@ export function deadBoards(runs: Record<string, SourceStats>[], following: strin
 - [ ] Navegable con teclado y con `aria-label` en cada botón.
 - [ ] Commit: `feat(busqueda): buscador de empresas para seguir`
 
-### Tarea 1.5: "Por qué no la encontré"
+### Task 1.5: "Por qué no la encontré"
 
 Cuando el usuario carga a mano una oferta que la búsqueda no trajo, decirle por qué y qué cambiar.
 
@@ -279,7 +279,7 @@ export function explainMiss(input: {
 
 # Fase 2: Calidad de las ofertas
 
-### Tarea 2.1: Filtro de texto oculto e instrucciones a la IA
+### Task 2.1: Filtro de texto oculto e instrucciones a la IA
 
 **Files:** Create `src/lib/ingest/postingGuard.ts` y su test. Modify `src/lib/ingest/sources.ts` (`job()` y `IngestedJob`), `src/lib/ingest/run.ts`, `src/lib/applications/create.ts`, `src/lib/agent/tools.ts` (`get_application`). Referencia: `co:posting-guard.mjs`, `co:docs/POSTING_GUARD.md`.
 
@@ -312,7 +312,7 @@ export function guardPosting(raw: string, format: "html" | "text"): { text: stri
 - [ ] Sumar las frases en castellano de `pg:scripts/detect.py` (buscar `Spanish patterns`), reescritas en tiempo lineal y con un test de aviso normal por cada una: "ignora" u "olvida" solos no alcanzan para marcar.
 - [ ] Commit: `feat(busqueda): limpia el texto oculto de los avisos y marca los que le hablan a la IA`
 
-### Tarea 2.2: Detectar cualquier oferta cerrada
+### Task 2.2: Detectar cualquier oferta cerrada
 
 **Files:** Create `src/lib/ingest/liveness.ts`, `src/lib/ingest/closeDead.ts` y sus tests; migración `job_application_link_check`. Modify `prisma/schema.prisma`, `src/lib/ingest/run.ts` (`runScheduledSearch`), `src/lib/agent/tools.ts` (`get_application`). Referencia: `co:liveness-api.mjs`.
 
@@ -343,7 +343,7 @@ Columnas nuevas en `JobApplication`: `linkCheckedAt DateTime?`, `linkMissedAt Da
 - [ ] `get_application` devuelve `posting: Liveness`, consultado en el momento, para que el agente no abra un formulario muerto.
 - [ ] Commit: `feat(busqueda): cierra las ofertas que ya no están publicadas aunque no sigas a la empresa`
 
-### Tarea 2.3: Separar lo obligatorio de lo deseable en el match
+### Task 2.3: Separar lo obligatorio de lo deseable en el match
 
 Hoy todas las tecnologías del aviso pesan igual: dos obligatorias que tenés y ocho deseables que no dan 20%.
 
@@ -368,7 +368,7 @@ export interface OfferTech { id: string; name: string; category: string | null; 
 - [ ] La nota de la oferta separa "falta: …" (obligatorias) de "deseable: …".
 - [ ] Commit: `feat(busqueda): el match mira primero lo que el aviso exige`
 
-### Tarea 2.4: Republicadas y copias de consultoras
+### Task 2.4: Republicadas y copias de consultoras
 
 **Files:** Create `src/lib/ingest/reposts.ts`, `src/lib/ingest/fingerprint.ts` y sus tests; migración `ingested_offer_fingerprint` (columna `fingerprint TEXT NULL`). Modify `src/lib/ingest/run.ts`, `src/lib/ingest/record.ts`. Referencia: `co:detect-reposts.mjs`, `co:fingerprint-core.mjs`.
 
@@ -392,7 +392,7 @@ export const CROSSLIST_THRESHOLD = 0.92;
 - [ ] No usar "fantasma" ni "ghost" en la UI: una búsqueda reabierta da la misma señal.
 - [ ] Commit: `feat(busqueda): avisa si una oferta es republicada o copia de otra`
 
-### Tarea 2.5: Encontrar el aviso original de la empresa
+### Task 2.5: Encontrar el aviso original de la empresa
 
 Himalayas, Jobicy y Remotive muestran un aviso, pero el formulario está en la empresa. Hoy el agente lo busca a mano.
 
@@ -413,7 +413,7 @@ export async function findAtEmployer(offer: { company: string | null; title: str
 - [ ] Skill `postular`: para agregadores, y para links de LinkedIn o Indeed cargados a mano, probar `find_at_employer` antes de la búsqueda web.
 - [ ] Commit: `feat(postular): busca el aviso original en el ATS de la empresa`
 
-### Tarea 2.6: Claridad del puesto y señales de alerta
+### Task 2.6: Claridad del puesto y señales de alerta
 
 **Files:** Create `src/lib/applications/postingSignals.ts` y su test. Modify `src/components/ApplicationReviewCard.tsx`, `src/components/QueueBoard.tsx`, `src/lib/ingest/run.ts`. Referencia: `co:role-clarity.mjs`, `co:closing-soon.mjs`, `co:modes/oferta-signals/20-unpaid-placement.md`, `co:modes/oferta-signals/21-candidate-paid-fees.md`.
 
@@ -441,7 +441,7 @@ export function closingDate(text: string, now: Date): Date | null; // solo fecha
 
 Cada tarea guarda una respuesta real recortada como fixture, sin datos personales. `job()` descarta las ofertas sin descripción: sin descripción, el conector no sirve.
 
-### Tarea 3.1: Recruitee (2.089 empresas)
+### Task 3.1: Recruitee (2.089 empresas)
 
 **Files:** Create `src/lib/ingest/ats/recruitee.ts`, su test y su fixture. Referencia: `co:providers/recruitee.mjs`.
 
@@ -451,7 +451,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 - [ ] Una respuesta de más de `MAX_JSON_BYTES` (16 MB) falla como error de esa empresa, sin cortar la búsqueda.
 - [ ] Commit: `feat(busqueda): empresas de Recruitee`
 
-### Tarea 3.2: Teamtailor (2.817 empresas)
+### Task 3.2: Teamtailor (2.817 empresas)
 
 **Files:** Create `src/lib/ingest/ats/teamtailor.ts`, su test y su fixture. Referencia: `co:providers/teamtailor.mjs`.
 
@@ -461,7 +461,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 - [ ] Tests: ciudad, país y `remoteStatus` (`fully`, `hybrid`, `none`) terminan en `location`; una página sin `</channel>` es una falla y no una lista vacía; una segunda página fallida deja `openIds: null`, para que no se cierre nada.
 - [ ] Commit: `feat(busqueda): empresas de Teamtailor`
 
-### Tarea 3.3: Breezy (1.772 empresas)
+### Task 3.3: Breezy (1.772 empresas)
 
 **Files:** Create `src/lib/ingest/ats/breezy.ts`, su test y su fixture. Referencia: `co:providers/breezy.mjs`.
 
@@ -472,7 +472,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 - [ ] Tests: `openIds` sale de la lista completa aunque se pidan 40 detalles; un detalle fallido no corta los demás.
 - [ ] Commit: `feat(busqueda): empresas de Breezy`
 
-### Tarea 3.4: We Work Remotely y Working Nomads
+### Task 3.4: We Work Remotely y Working Nomads
 
 **Files:** Modify `src/lib/ingest/sources.ts` (`AGGREGATOR_SOURCES`, `SOURCE_LABELS`, `fetchAggregator`) y `src/lib/validation.ts` (`sources` admite 10 y pasarían a ser 8). Test: `sources.test.ts` con dos fixtures. Referencia: `co:providers/weworkremotely.mjs`, `co:providers/workingnomads.mjs`.
 
@@ -483,7 +483,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 - [ ] Quedan **apagados** para los perfiles que ya existen y encendidos por defecto en los nuevos.
 - [ ] Commit: `feat(busqueda): We Work Remotely y Working Nomads`
 
-### Tarea 3.5: Candidatas siguientes
+### Task 3.5: Candidatas siguientes
 
 No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con un script de una sola corrida: trae 10 o más ofertas por semana de los puestos del usuario, con descripción, y no repite más de la mitad de lo que ya llega.
 
@@ -499,7 +499,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - [ ] Correr la medición y mostrarle al usuario la tabla con los números. Cada fuente elegida se hace como 3.1 o 3.4.
 - [ ] **SmartRecruiters, que KeyWords ya usa:** leer `https://api.smartrecruiters.com/robots.txt`. Según `ja:`, solo permite al robot de LinkedIn. Mostrarle al usuario lo que dice y que decida si sigue. No sacarlo sin preguntar.
 
-### Tarea 3.6: Bumeran y ZonaJobs
+### Task 3.6: Bumeran y ZonaJobs
 
 **Files:** Create `src/lib/ingest/bumeran.ts`, su test y sus fixtures. Modify `src/lib/ingest/sources.ts` (`AGGREGATOR_SOURCES`, `SEARCH_BY_TERM_SOURCES`, `SOURCE_LABELS`, `fetchAggregator`) y `src/lib/validation.ts` (tope de `sources`). Molde: `src/lib/ingest/computrabajo.ts`. Referencia: `fh:internal/ingest/sources/bumeran.go` y `providers/bumeran.md`.
 
@@ -508,7 +508,8 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - Los dos sitios comparten las mismas ofertas: es **una** fuente, "Bumeran y ZonaJobs".
 - Lista: `POST https://www.bumeran.com.ar/api/avisos/searchV2?pageSize=100&page=0&sort=RECIENTES`, cabeceras `x-site-id: BMAR` y `Referer: https://www.bumeran.com.ar/empleos.html`, cuerpo `{"filtros":[],"query":"<término>","internacional":false}`.
 - Detalle: `GET https://www.bumeran.com.ar/api/candidates/fichaAvisoNormalizada/{id}`. El `detalle` de la lista viene sin espacios entre párrafos: no usarlo como descripción.
-- [ ] **Antes de escribir código, el usuario decide.** Mostrarle los términos de uso y el `robots.txt` de los dos sitios. No es una API publicada, y sin la cabecera `Referer` del propio sitio responde 403. Si no quiere seguir, cerrar la tarea y anotarlo.
+- [x] **Decidido por el usuario (2026-12-23): se suma**, sabiendo que no es una API publicada y que sin la cabecera `Referer` del propio sitio responde 403.
+- [ ] Leer los términos de uso y el `robots.txt` de los dos sitios y anotar en el PR lo que digan sobre lectura automática. Si lo prohíben de forma expresa, avisarle al usuario antes de publicar.
 - [ ] Verificar con un término real que `query` filtre: freehire siempre lo manda vacío. Si no filtra, no incorporarla.
 - [ ] Tests: `confidencial: true` y "Importante Empresa de…" → `company: null`; `modalidadTrabajo: "Presencial"` → `workMode: null`, porque es el valor por defecto del formulario; sueldo menor a 100.000 → sin sueldo; `estado: "vencido"` o 404 → cerrada; una respuesta sin `content` → error, no lista vacía.
 - [ ] Los helpers actuales solo hacen GET: agregar a `sources.ts` `postTo(url: string, body: { json: unknown } | { form: Record<string, string> }, headers?: Record<string, string>, abort?: AbortSignal): Promise<unknown>`, con los mismos topes de tamaño, tiempo, redirecciones y pedidos por host que `getJsonFrom`. Tests: una respuesta demasiado grande y una redirección a otro sitio fallan.
@@ -516,7 +517,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - [ ] Apagada por defecto. `applyMode.ts` ya las marca como "la enviás vos": no cambiarlo.
 - [ ] Commit: `feat(busqueda): ofertas de Bumeran y ZonaJobs`
 
-### Tarea 3.7: Empresas de HiringRoom
+### Task 3.7: Empresas de HiringRoom
 
 **Files:** Create `src/lib/ingest/ats/hiringroom.ts`, su test y sus fixtures; más lo que pide todo ATS nuevo (comienzo de la fase). Referencia: `fh:internal/ingest/sources/hiringroom.go`, sus fixtures en `testdata/hiringroom/` y `providers/hiringroom.md`.
 
@@ -536,7 +537,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 
 # Fase 4: Después de enviar
 
-### Tarea 4.1: Historial de cada postulación
+### Task 4.1: Historial de cada postulación
 
 **Files:** Create `src/lib/applications/events.ts` y su test; migración `application_event`. Modify `prisma/schema.prisma`, `src/lib/applications/changeStatus.ts`, `src/lib/applications/create.ts`, `src/lib/agent/tools.ts` (`record_result`), `src/lib/stats/searchStats.ts`, `src/lib/stats/searchStatsQuery.ts`, `src/lib/storageQuota.ts`.
 
@@ -572,7 +573,7 @@ export function reachedInterview(app: { status: string; events: { type: string; 
 - [ ] El respaldo de Excel no incluye el historial: decirlo en la pantalla de respaldo.
 - [ ] Commit: `feat(postular): guarda el historial de cada postulación`
 
-### Tarea 4.2: Cuándo hacer seguimiento
+### Task 4.2: Cuándo hacer seguimiento
 
 **Files:** Create `src/lib/applications/followUp.ts` y su test. Modify `src/lib/validation.ts` (`APPLICATION_STATUSES`), `status.ts`, `transitions.ts`, `searchStats.ts`, `src/lib/excel.ts`. Referencia: `co:followup-cadence.mjs`.
 
@@ -592,7 +593,7 @@ export function followUpState(app: { status: string; appliedAt: Date | null; eve
 - [ ] Tests: día 6 → `WAITING`; día 7 → `OVERDUE`; con 1 seguimiento, cuenta desde ese; con 2 y 7 días más → `COLD`; `REJECTED` → `null`; sin `appliedAt` → `null`; `NO_RESPONSE` no puede volver a `READY` ni a `APPROVED`.
 - [ ] Commit: `feat(postular): calcula cuándo conviene escribirle a la empresa`
 
-### Tarea 4.3: Sección "Para seguir"
+### Task 4.3: Sección "Para seguir"
 
 **Files:** Create `src/lib/applications/followUpQuery.ts`, `src/actions/follow-up-actions.ts` y su test, `src/components/FollowUpBoard.tsx`. Modify `src/app/user/queue/page.tsx`.
 
@@ -610,7 +611,7 @@ export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ c
 - [ ] UI: "Para seguir (3)" arriba de las enviadas. Cada una con "Enviada hace 9 días", "Preparar mensaje", "Ya escribí", "Me respondieron" y "Dar por cerrada". Vacío: "Nada para seguir hoy." Las frías van plegadas.
 - [ ] Commit: `feat(postular): sección "Para seguir"`
 
-### Tarea 4.4: Borrador del mensaje
+### Task 4.4: Borrador del mensaje
 
 **Files:** Create `src/lib/applications/followUpDraft.ts` y su test. Modify `src/actions/follow-up-actions.ts`. Referencia: `co:modes/followup.md`, pasos 3 y 4. Reutilizar el proveedor de IA y los límites de `coverLetter.ts`, `WRITING_GUIDE`, `AI_TELLS`, `detectLanguage` y `findForeignContacts`.
 
@@ -624,7 +625,7 @@ export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ c
 - [ ] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
 - [ ] Commit: `feat(postular): borrador del mensaje de seguimiento`
 
-### Tarea 4.5: Pegar la respuesta de la empresa
+### Task 4.5: Pegar la respuesta de la empresa
 
 **Files:** Create `src/lib/applications/reply.ts` y su test. Modify `src/actions/follow-up-actions.ts`, `src/components/FollowUpBoard.tsx`. Referencia: `co:reply-matcher.mjs`, `co:invite-match.mjs`, `co:paste-reply.mjs`.
 
@@ -643,7 +644,7 @@ export function matchReply(text: string, sent: { id: string; company: string | n
 - [ ] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
 - [ ] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
 
-### Tarea 4.6: Entrevistas y contactos
+### Task 4.6: Entrevistas y contactos
 
 **Files:** Create `src/lib/applications/interview.ts`, `src/lib/applications/ics.ts`, sus tests, `src/actions/interview-actions.ts`, `src/components/InterviewCard.tsx`; migración `interview_and_contact`. Referencia: `co:ics-interview.mjs`, `co:plan-ics.mjs`, `co:contact-extract.mjs`, `co:panelist-roles.mjs`.
 
@@ -665,7 +666,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] Botón "Agregar al calendario" (descarga el `.ics`). Al día siguiente aparece en "Para seguir" como agradecimiento.
 - [ ] Commit: `feat(postular): entrevistas con calendario y contactos`
 
-### Tarea 4.7: Herramientas MCP y skill de seguimiento
+### Task 4.7: Herramientas MCP y skill de seguimiento
 
 **Files:** Modify `src/lib/agent/tools.ts` y su test. En el plugin: create `plugins/keywords/skills/seguimiento/SKILL.md`; modify `README.md` y `plugin.json` (0.6.0).
 
@@ -687,7 +688,7 @@ export function buildIcs(interview: IcsInput): string;
 
 # Fase 5: CV y entrevistas
 
-### Tarea 5.1: Brecha en tres grupos
+### Task 5.1: Brecha en tres grupos
 
 **Files:** Create `src/lib/applications/skillGap.ts` y su test. Modify `ApplicationReviewCard.tsx` y `get_application`. Referencia: `co:jd-skill-gap.mjs`.
 
@@ -697,7 +698,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] UI: "Tenés", "La nombrás pero no se ve: conviene destacarla", "Te falta". Nunca ofrece agregar una que falta.
 - [ ] Commit: `feat(cv): muestra qué tenés, qué conviene destacar y qué te falta para cada oferta`
 
-### Tarea 5.2: Verificar CV adaptados y cartas
+### Task 5.2: Verificar CV adaptados y cartas
 
 **Files:** Create `src/lib/applications/factCheck.ts` y su test. Modify `coverLetter.ts` (`reviewWarnings`) y `record_result`. Referencia de casos: `co:verify-cv-facts.mjs`, `co:cv-title-check.mjs`. **No portar** el primero: tiene más de 6.000 líneas.
 
@@ -709,7 +710,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] Herramienta `check_text` para que la skill verifique **antes** de mostrar el resumen.
 - [ ] Commit: `feat(cv): avisa si una carta o un CV adaptado dice algo que tu CV no respalda`
 
-### Tarea 5.3: Reutilizar un CV adaptado
+### Task 5.3: Reutilizar un CV adaptado
 
 **Files:** Create `src/lib/applications/similarJobs.ts` y su test. Modify `get_application`. Referencia: `co:jd-similarity.mjs`.
 
@@ -719,7 +720,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] `get_application` devuelve `reusableCv` si la oferta no tiene versión propia. Es una sugerencia.
 - [ ] Commit: `feat(cv): sugiere el CV que ya adaptaste para una oferta parecida`
 
-### Tarea 5.4: Revisar si un ATS puede leer el CV
+### Task 5.4: Revisar si un ATS puede leer el CV
 
 **Files:** Create `src/lib/cv/atsCheck.ts` y su test. Modify `CvList.tsx`. Referencia: `co:verify-ats.mjs`, `co:modes/heuristics/recruiter-side.md`.
 
@@ -729,7 +730,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] Sin puntaje: solo observaciones concretas. No se puede ver el diseño desde el texto: no afirmar nada sobre columnas.
 - [ ] Commit: `feat(cv): avisa si un ATS puede tener problemas para leer tu CV`
 
-### Tarea 5.5: Historias y preparación de entrevistas
+### Task 5.5: Historias y preparación de entrevistas
 
 **Files:** Create `src/lib/applications/stories.ts` y su test. Modify `src/lib/agent/tools.ts`, `src/components/TemplatesManager.tsx`, `src/lib/validation.ts` (`RESERVED_TEMPLATE_TAGS`, si corresponde). En el plugin: create `plugins/keywords/skills/entrevista/SKILL.md`. Referencia: `co:match-star.mjs`, `co:modes/interview-prep.md`, `co:modes/interview/practice.md`, `co:modes/interview/debrief.md`.
 
@@ -743,7 +744,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] Todo sale del CV, de las historias y de lo que diga el usuario. Lo que se busque sobre la empresa en la web lleva su link.
 - [ ] Commits: `feat(entrevista): historias y resumen para preparar la entrevista` y, en el plugin, `feat: skill de entrevista`
 
-### Tarea 5.6: Mejorar cómo se escribe
+### Task 5.6: Mejorar cómo se escribe
 
 **Files:** Modify `src/lib/applications/voice.ts` y su test. Referencia: `co:modes/heuristics/recruiter-side.md`, `co:writing-profile.mjs`.
 
@@ -752,7 +753,7 @@ export function buildIcs(interview: IcsInput): string;
 - [ ] Tests: una carta con oraciones del doble de largo que las del usuario se marca; una de menos de 120 palabras no se mide. Es una nota, no traba nada.
 - [ ] Commit: `feat(postular): las cartas se acercan más a cómo escribe el usuario`
 
-### Tarea 5.7 (opcional): Respaldar tecnologías con GitHub
+### Task 5.7 (opcional): Respaldar tecnologías con GitHub
 
 Referencia: `co:skill-proof.mjs`. Leer README y manifiestos de los repos **públicos y propios** del usuario (sin forks) y mostrar qué tecnologías del CV tienen respaldo.
 
@@ -764,7 +765,7 @@ Referencia: `co:skill-proof.mjs`. Leer README y manifiestos de los repos **públ
 
 **Regla de toda la fase:** no mostrar porcentajes con pocos datos. Con menos casos que el mínimo, mostrar las cantidades y "Todavía no hay datos suficientes". Las postulaciones en curso no cuentan como fracaso. Nada cambia la configuración solo: se sugiere y el usuario acepta.
 
-### Tarea 6.1: ¿El match predice entrevistas?
+### Task 6.1: ¿El match predice entrevistas?
 
 **Files:** Create `src/lib/stats/calibration.ts` y su test. Modify `searchStatsQuery.ts`, `src/components/stats/SearchStatsView.tsx`. Referencia: `co:calibrate.mjs`.
 
@@ -773,7 +774,7 @@ Referencia: `co:skill-proof.mjs`. Leer README y manifiestos de los repos **públ
 - [ ] Tests: 4 resueltas → `rate: null`; las en curso no cambian el porcentaje; una sola banda con datos → `NOT_ENOUGH`; un ejemplo de cada veredicto.
 - [ ] Commit: `feat(estadisticas): muestra si el match predice entrevistas`
 
-### Tarea 6.2: Tiempos y respuesta por empresa
+### Task 6.2: Tiempos y respuesta por empresa
 
 **Files:** Create `src/lib/stats/velocity.ts` y su test. Referencia: `co:funnel-velocity.mjs`, `co:company-history.mjs`, `co:rejection-latency.mjs`.
 
@@ -784,7 +785,7 @@ Referencia: `co:skill-proof.mjs`. Leer README y manifiestos de los repos **públ
 - [ ] No mostrar promedios del mercado: los de `co:templates/benchmarks.yml` son casi todos de Estados Unidos, y alguno es de 2019.
 - [ ] Commit: `feat(estadisticas): tiempos de respuesta e historial por empresa`
 
-### Tarea 6.3: Qué tienen en común las que llegan a entrevista
+### Task 6.3: Qué tienen en común las que llegan a entrevista
 
 **Files:** Create `src/lib/stats/patterns.ts` y su test. Referencia: `co:interview-jd-terms.mjs`, `co:analyze-patterns.mjs`, `co:skip-blockers.mjs`, `co:upskill.mjs`.
 
@@ -795,7 +796,7 @@ Referencia: `co:skill-proof.mjs`. Leer README y manifiestos de los repos **públ
 - [ ] "Lo que más te frena" enlaza al análisis de brecha que ya existe (`keywordAnalysis.ts`): no hacer otro.
 - [ ] Commit: `feat(estadisticas): qué se repite en las ofertas que llegan a entrevista`
 
-### Tarea 6.4: Resumen semanal
+### Task 6.4: Resumen semanal
 
 **Files:** Create `src/lib/stats/weeklyDigest.ts` y su test. Modify `get_search_stats` y el paso "Revisión semanal" de la skill `postular`. Referencia: `co:weekly-digest.mjs`, `co:modes/retro.md`, `co:filter-audit.mjs`.
 
