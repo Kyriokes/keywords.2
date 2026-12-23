@@ -48,19 +48,19 @@ Si el clon trae otro commit, los nombres de archivo pueden haber cambiado: busc�
 
 **Comprobado:** se leyó el código de los dos repos, se contó el directorio de empresas y, en `b0c53cc`, `pnpm test` pasó completo (98 archivos, 1510 tests) y `pnpm exec tsc --noEmit` no dio errores.
 
-**Sin comprobar** (no se hizo ningún pedido a un portal real). Cada punto se verifica en el primer paso de su tarea, antes de escribir código:
+**Suposiciones.** Al escribir el plan no se había hecho ningún pedido a un portal real; cada punto se verifica en el primer paso de su tarea, antes de escribir código. La última columna dice lo que ya se comprobó (2026-12-23); vacía es que sigue sin comprobar.
 
-| Suposición | De dónde sale | Tarea |
-|---|---|---|
-| Ashby distingue mayúsculas en el nombre de la empresa. **Dudoso:** `as:` guarda las empresas de Ashby en minúsculas, 360 de las 384 que career-ops tiene con mayúsculas | `co:lib/ats-board-url.mjs`, `co:discover-ats.mjs` | 1.1 |
-| Lever distingue mayúsculas (`Expana` da 200 y `expana` 404) | `jr:docs/PLATFORMS.md`, probado por ellos | 1.1 |
-| SmartRecruiters distingue mayúsculas | Nadie lo dice; el 90% de sus empresas en el directorio lleva alguna | 1.1 |
-| Greenhouse EU responde en la misma API que el resto | `co:providers/greenhouse.mjs` | 1.2 |
-| El RSS de Teamtailor trae la descripción | `jr:docs/PLATFORMS.md` dice que sí | 3.2 |
-| La página de una oferta de Breezy trae la descripción en JSON-LD | `fh:internal/ingest/sources/ats/breezy.go` y `jr:` la leen de ahí | 3.3 |
-| Bumeran y ZonaJobs responden a su búsqueda sin sesión | `fh:internal/ingest/sources/bumeran.go`, probado por ellos el 2026-10-27 | 3.6 |
-| HiringRoom responde a su paginador sin sesión | `fh:internal/ingest/sources/hiringroom.go`, probado por ellos el 2026-10-15 | 3.7 |
-| El `robots.txt` de `api.smartrecruiters.com` solo permite a LinkedIn | `ja:README.md` | 3.5 |
+| Suposición | De dónde sale | Tarea | Resultado |
+|---|---|---|---|
+| Ashby distingue mayúsculas en el nombre de la empresa. **Dudoso:** `as:` guarda las empresas de Ashby en minúsculas, 360 de las 384 que career-ops tiene con mayúsculas | `co:lib/ats-board-url.mjs`, `co:discover-ats.mjs` | 1.1 | **No.** Ashby no distingue mayúsculas |
+| Lever distingue mayúsculas (`Expana` da 200 y `expana` 404) | `jr:docs/PLATFORMS.md`, probado por ellos | 1.1 | **Sí**, 5 de 5 (`StudioThree` 200, `studiothree` 404). `Expana` ya no existe |
+| SmartRecruiters distingue mayúsculas | Nadie lo dice; el 90% de sus empresas en el directorio lleva alguna | 1.1 | **No** distingue |
+| Greenhouse EU responde en la misma API que el resto | `co:providers/greenhouse.mjs` | 1.2 | **Sí**: 4 de 4 en Greenhouse (y 4 de 4 en Lever EU) |
+| El RSS de Teamtailor trae la descripción | `jr:docs/PLATFORMS.md` dice que sí | 3.2 | |
+| La página de una oferta de Breezy trae la descripción en JSON-LD | `fh:internal/ingest/sources/ats/breezy.go` y `jr:` la leen de ahí | 3.3 | |
+| Bumeran y ZonaJobs responden a su búsqueda sin sesión | `fh:internal/ingest/sources/bumeran.go`, probado por ellos el 2026-10-27 | 3.6 | **Sí**, y `query` filtra (8 resultados para "full stack", 56 para "enfermero"). Sin probar desde Vercel |
+| HiringRoom responde a su paginador sin sesión | `fh:internal/ingest/sources/hiringroom.go`, probado por ellos el 2026-10-15 | 3.7 | |
+| El `robots.txt` de `api.smartrecruiters.com` solo permite a LinkedIn | `ja:README.md` | 3.5 | **Sí**: `User-agent: *` / `Disallow: /`, y solo permite a `LinkedInBot`. Falta la decisión del usuario |
 
 ### Errores actuales de KeyWords encontrados en el análisis
 
@@ -166,14 +166,14 @@ export function parseAtsBoard(value: string): AtsBoard | null;
 
 **Decisión:** la API recibe `board`; todo lo que compara o guarda usa `key`. El `externalId` sigue en minúsculas (`ashby:deepl:<id>`), así no hace falta migrar nada.
 
-- [ ] **Verificar con la API real** y anotar el resultado en el PR:
+- [x] **Verificar con la API real** y anotar el resultado en el PR (verificado el 2026-12-23: solo Lever distingue, 5 de 5; falta copiarlo al PR cuando se abra):
   ```bash
   for b in Expana expana; do echo "lever $b $(curl -s "https://api.lever.co/v0/postings/$b?mode=json" | wc -c)"; done
   for b in DeepL deepl; do echo "ashby $b $(curl -s "https://api.ashbyhq.com/posting-api/job-board/$b" | wc -c)"; done
   for b in 01Systems 01systems; do echo "smartrecruiters $b $(curl -s "https://api.smartrecruiters.com/v1/companies/$b/postings" | wc -c)"; done
   ```
   Comparar el **contenido**, no el código: Ashby y SmartRecruiters pueden responder 200 con la lista vacía para una empresa que no existe (`jr:docs/PLATFORMS.md`). La tarea se hace si **alguno** de los tres distingue; conservar las mayúsculas no molesta a los demás. Si ninguno distingue, saltar el resto y guardar el directorio (1.3) en minúsculas.
-- [ ] Tests:
+- [x] Tests:
   - `parseAtsBoard("Ashby:DeepL")` → `{ source: "ashby", board: "DeepL", key: "ashby:deepl" }`.
   - `atsBoardFromUrl("https://jobs.ashbyhq.com/DeepL/123")` → `"ashby:DeepL"`.
   - `suggestAtsBoards` no sugiere `ashby:DeepL` si ya se sigue `ashby:deepl`.
@@ -181,8 +181,8 @@ export function parseAtsBoard(value: string): AtsBoard | null;
   - Lo mismo con Lever: `parseAtsBoard("lever:Expana")` → `board: "Expana"`, y `fetchAtsBoard` pide `/v0/postings/Expana`.
   - `run.test.ts`: con `atsBoards: ["ashby:DeepL"]` y una oferta guardada `ashby:deepl:1`, la oferta `1` no se crea de nuevo; si falta en dos corridas seguidas se cierra; si está publicada, no.
   - La caché de una búsqueda no comparte respuesta entre `ashby:DeepL` y `ashby:deepl`: si comparte, quien lo tiene mal escrito le rompe la búsqueda al otro.
-- [ ] Implementar. `SearchRun.bySource`, el prefijo de `externalId` y `openIds` usan `key`; la clave de `FetchCache` y de `ListingStore` usa `${source}:${board}` exacto.
-- [ ] Commit: `fix(busqueda): la empresa a seguir conserva sus mayúsculas al consultar el ATS`
+- [x] Implementar. `SearchRun.bySource`, el prefijo de `externalId` y `openIds` usan `key`; la clave de `FetchCache` y de `ListingStore` usa `${source}:${board}` exacto.
+- [x] Commit: `fix(busqueda): la empresa a seguir conserva sus mayúsculas al consultar el ATS`
 
 ### Task 1.2: Empresas europeas y links embebidos
 
@@ -190,14 +190,14 @@ export function parseAtsBoard(value: string): AtsBoard | null;
 
 **Decisión:** Lever EU se escribe `lever:empresa@eu` y pide a `api.eu.lever.co`. Greenhouse EU no lleva marca: usa `boards-api.greenhouse.io`. El sufijo `@eu` es válido solo en Lever.
 
-- [ ] Verificar con una empresa EU de cada uno, sacada de `co:employers/boards/{lever,greenhouse}/` (`"region":"eu"`), que las dos APIs respondan 200.
-- [ ] Tests:
+- [x] (2026-12-23: 4 de 4 en Lever y 4 de 4 en Greenhouse) Verificar con una empresa EU de cada uno, sacada de `co:employers/boards/{lever,greenhouse}/` (`"region":"eu"`), que las dos APIs respondan 200.
+- [x] Tests:
   - `parseAtsBoard("lever:acme@eu")?.key` → `"lever:acme@eu"`; `parseAtsBoard("ashby:acme@eu")` → `null`.
   - `atsBoardFromUrl("https://jobs.eu.lever.co/acme/1")` → `"lever:acme@eu"`.
   - `atsBoardFromUrl("https://job-boards.eu.greenhouse.io/acme/jobs/1")` → `"greenhouse:acme"`.
   - `atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?for=acme&token=1")` → `"greenhouse:acme"`; sin `for`, `null`.
   - `fetchAtsBoard("lever", "acme@eu")` pide a `https://api.eu.lever.co/v0/postings/acme?mode=json`.
-- [ ] Commit: `feat(busqueda): empresas de Lever y Greenhouse en Europa`
+- [x] Commit: `feat(busqueda): empresas de Lever y Greenhouse en Europa`
 
 ### Task 1.3: Directorio de empresas
 
@@ -219,16 +219,16 @@ export async function employersByName(name: string): Promise<Employer[]>;       
 export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard>;                     // corrige mayúsculas
 ```
 
-- [ ] Script `npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers>` (el slug de `as:` puede venir codificado, como `marathon%20fusion`: decodificarlo y descartar el que no pase la validación): descarta filas con `retired`, valida con `/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/`, agrega `@eu` a las filas de Lever con `region: "eu"`, ordena por `source` y `board` y escribe `{ version: <commit>, rows: [[source, board, name], …] }`. Solo los ATS de `ATS_SOURCES`. Imprime cuántas quedaron por ATS.
-- [ ] Tests con 6 filas de ejemplo, sin el JSON real:
+- [x] Script `npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers>` (el slug de `as:` puede venir codificado, como `marathon%20fusion`: decodificarlo y descartar el que no pase la validación): descarta filas con `retired`, valida con `/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/`, agrega `@eu` a las filas de Lever con `region: "eu"`, ordena por `source` y `board` y escribe `{ version: <commit>, rows: [[source, board, name], …] }`. Solo los ATS de `ATS_SOURCES`. Imprime cuántas quedaron por ATS.
+- [x] Tests con 6 filas de ejemplo, sin el JSON real:
   - `"despe"` → Despegar primero; `"DESPEGAR"` y `"despegár"` dan lo mismo.
   - Orden: nombre exacto, empieza con, una palabra empieza con, contiene.
   - Menos de 2 caracteres → `[]`.
   - `canonicalBoard` de `ashby:deepl` → `board: "DeepL"`; si no está en el directorio, o hay dos que solo difieren en mayúsculas, vuelve igual.
-- [ ] Un test sobre el JSON real: todas las filas pasan `parseAtsBoard` y hay más de 30.000. Volver a medir el peso: antes de sumar `as:` eran 1,3 MB.
-- [ ] En `run.ts`, resolver cada empresa seguida con `canonicalBoard` antes de pedirla: arregla solas las que hoy están guardadas en minúsculas.
-- [ ] Comprobar con `pnpm build` que el JSON no entra en el bundle del cliente.
-- [ ] Commit: `feat(busqueda): directorio de empresas de career-ops`
+- [x] Un test sobre el JSON real: todas las filas pasan `parseAtsBoard` y hay más de 30.000. Volver a medir el peso: antes de sumar `as:` eran 1,3 MB. (Quedó en 33.289 empresas, 1,6 MB y 0,41 MB comprimido.)
+- [x] En `run.ts`, resolver cada empresa seguida con `canonicalBoard` antes de pedirla: arregla solas las que hoy están guardadas en minúsculas.
+- [x] Comprobar con `pnpm build` que el JSON no entra en el bundle del cliente.
+- [x] Commit: `feat(busqueda): directorio de empresas de career-ops`
 
 ### Task 1.4: Buscador "Empresas a seguir" y aviso de empresas muertas
 
@@ -244,14 +244,14 @@ export const DEAD_BOARD_MISSES = 3;
 export function deadBoards(runs: Record<string, SourceStats>[], following: string[]): string[];
 ```
 
-- [ ] Tests de la acción: sin sesión falla; más de 60 búsquedas por minuto y perfil → `RATE_LIMITED`; consulta de más de 100 caracteres → `INVALID_INPUT`.
-- [ ] Tests de `deadBoards`: tres 404 seguidos → muerta; dos → no; 404, 500, 404, 404 → no; una respuesta correcta en el medio reinicia la cuenta.
-- [ ] UI: campo "Buscá una empresa" con espera de 250 ms. Cada resultado muestra "Despegar · Lever" y un botón "Seguir" o "Ya la seguís". "Seguir" suma la línea al cuadro de texto, igual que los chips de sugeridas que ya existen, y se guarda con el botón de siempre. La carga a mano queda igual.
-- [ ] Al llegar a `LIMITS.atsBoards` (30) el botón se deshabilita y dice "Ya seguís 30 empresas". Sin resultados: "No está en el directorio. Pegá el link de su página de empleos." Pegar un link usa `atsBoardFromUrl`.
-- [ ] Una empresa muerta se marca "Ya no responde en Lever". Si `employersByName` la encuentra en otro ATS, ofrecer el cambio con un clic. Nunca se saca sola.
-- [ ] Debajo del buscador, la atribución CC BY con su link.
-- [ ] Navegable con teclado y con `aria-label` en cada botón.
-- [ ] Commit: `feat(busqueda): buscador de empresas para seguir`
+- [x] Tests de la acción: sin sesión falla; más de 60 búsquedas por minuto y perfil → `RATE_LIMITED`; consulta de más de 100 caracteres → `INVALID_INPUT`.
+- [x] Tests de `deadBoards`: tres 404 seguidos → muerta; dos → no; 404, 500, 404, 404 → no; una respuesta correcta en el medio reinicia la cuenta.
+- [x] UI: campo "Buscá una empresa" con espera de 250 ms. Cada resultado muestra "Despegar · Lever" y un botón "Seguir" o "Ya la seguís". "Seguir" suma la línea al cuadro de texto, igual que los chips de sugeridas que ya existen, y se guarda con el botón de siempre. La carga a mano queda igual.
+- [x] Al llegar a `LIMITS.atsBoards` (30) el botón se deshabilita y dice "Ya seguís 30 empresas". Sin resultados: "No está en el directorio. Pegá el link de su página de empleos." Pegar un link usa `atsBoardFromUrl`.
+- [x] Una empresa muerta se marca "Ya no responde en Lever". Si `employersByName` la encuentra en otro ATS, ofrecer el cambio con un clic. Nunca se saca sola.
+- [x] Debajo del buscador, la atribución CC BY con su link.
+- [x] Navegable con teclado y con `aria-label` en cada botón.
+- [x] Commit: `feat(busqueda): buscador de empresas para seguir`
 
 ### Task 1.5: "Por qué no la encontré"
 
@@ -271,9 +271,9 @@ export function explainMiss(input: {
 }): Coverage | null; // null si la búsqueda ya la había puesto en la cola
 ```
 
-- [ ] Tests: vista y rechazada → `SEEN_FILTERED`, con el motivo guardado en `message`; link de Lever de una empresa no seguida → `NOT_FOLLOWED` con `follow: "lever:acme"`; seguida y nunca vista → `FOLLOWED_NOT_SEEN`; dominio desconocido → `UNREADABLE_SITE` y `follow: null`.
-- [ ] `add_offer` devuelve `coverage`; la web muestra el mensaje y, si hay `follow`, el botón "Seguir". Nada se sigue sin que el usuario lo pida.
-- [ ] Commit: `feat(busqueda): explica por qué una oferta cargada a mano no había aparecido`
+- [x] Tests: vista y rechazada → `SEEN_FILTERED`, con el motivo guardado en `message`; link de Lever de una empresa no seguida → `NOT_FOLLOWED` con `follow: "lever:acme"`; seguida y nunca vista → `FOLLOWED_NOT_SEEN`; dominio desconocido → `UNREADABLE_SITE` y `follow: null`.
+- [x] `add_offer` devuelve `coverage`; la web muestra el mensaje y, si hay `follow`, el botón "Seguir". Nada se sigue sin que el usuario lo pida.
+- [x] Commit: `feat(busqueda): explica por qué una oferta cargada a mano no había aparecido`
 
 ---
 
@@ -497,7 +497,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 | Workday | API `cxs` | 3.544 empresas grandes, pero pide cuenta |
 
 - [ ] Correr la medición y mostrarle al usuario la tabla con los números. Cada fuente elegida se hace como 3.1 o 3.4.
-- [ ] **SmartRecruiters, que KeyWords ya usa:** leer `https://api.smartrecruiters.com/robots.txt`. Según `ja:`, solo permite al robot de LinkedIn. Mostrarle al usuario lo que dice y que decida si sigue. No sacarlo sin preguntar.
+- [ ] **SmartRecruiters, que KeyWords ya usa:** leer `https://api.smartrecruiters.com/robots.txt`. Según `ja:`, solo permite al robot de LinkedIn. Mostrarle al usuario lo que dice y que decida si sigue. No sacarlo sin preguntar. (Leído el 2026-12-23: `User-agent: *` / `Disallow: /`, solo permite a `LinkedInBot`. Decisión del usuario pendiente.)
 
 ### Task 3.6: Bumeran y ZonaJobs
 
@@ -509,13 +509,13 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - Lista: `POST https://www.bumeran.com.ar/api/avisos/searchV2?pageSize=100&page=0&sort=RECIENTES`, cabeceras `x-site-id: BMAR` y `Referer: https://www.bumeran.com.ar/empleos.html`, cuerpo `{"filtros":[],"query":"<término>","internacional":false}`.
 - Detalle: `GET https://www.bumeran.com.ar/api/candidates/fichaAvisoNormalizada/{id}`. El `detalle` de la lista viene sin espacios entre párrafos: no usarlo como descripción.
 - [x] **Decidido por el usuario (2026-12-23): se suma**, sabiendo que no es una API publicada y que sin la cabecera `Referer` del propio sitio responde 403.
-- [ ] Leer los términos de uso y el `robots.txt` de los dos sitios y anotar en el PR lo que digan sobre lectura automática. Si lo prohíben de forma expresa, avisarle al usuario antes de publicar.
-- [ ] Verificar con un término real que `query` filtre: freehire siempre lo manda vacío. Si no filtra, no incorporarla.
-- [ ] Tests: `confidencial: true` y "Importante Empresa de…" → `company: null`; `modalidadTrabajo: "Presencial"` → `workMode: null`, porque es el valor por defecto del formulario; sueldo menor a 100.000 → sin sueldo; `estado: "vencido"` o 404 → cerrada; una respuesta sin `content` → error, no lista vacía.
-- [ ] Los helpers actuales solo hacen GET: agregar a `sources.ts` `postTo(url: string, body: { json: unknown } | { form: Record<string, string> }, headers?: Record<string, string>, abort?: AbortSignal): Promise<unknown>`, con los mismos topes de tamaño, tiempo, redirecciones y pedidos por host que `getJsonFrom`. Tests: una respuesta demasiado grande y una redirección a otro sitio fallan.
-- [ ] Una página de lista por término, filtrar por título antes de pedir detalles, hasta 40 detalles por búsqueda y un pedido por segundo.
-- [ ] Apagada por defecto. `applyMode.ts` ya las marca como "la enviás vos": no cambiarlo.
-- [ ] Commit: `feat(busqueda): ofertas de Bumeran y ZonaJobs`
+- [ ] Leer los términos de uso y el `robots.txt` de los dos sitios y anotar en el PR lo que digan sobre lectura automática. Si lo prohíben de forma expresa, avisarle al usuario antes de publicar. **Pendiente:** el `robots.txt` de los dos no prohíbe la API usada, pero **los términos de uso no se leyeron**.
+- [x] Verificar con un término real que `query` filtre: freehire siempre lo manda vacío. Si no filtra, no incorporarla.
+- [x] Tests: `confidencial: true` y "Importante Empresa de…" → `company: null`; `modalidadTrabajo: "Presencial"` → `workMode: null`, porque es el valor por defecto del formulario (cambiado al cerrar la tanda: pasa a ser una pista de baja prioridad, solo si el aviso no dice la modalidad); sueldo menor a 100.000 → sin sueldo; `estado: "vencido"` o 404 → cerrada; una respuesta sin `content` → error, no lista vacía.
+- [x] Los helpers actuales solo hacen GET: agregar a `sources.ts` `postTo(url: string, body: { json: unknown } | { form: Record<string, string> }, headers?: Record<string, string>, abort?: AbortSignal): Promise<unknown>`, con los mismos topes de tamaño, tiempo, redirecciones y pedidos por host que `getJsonFrom`. Tests: una respuesta demasiado grande y una redirección a otro sitio fallan.
+- [x] Una página de lista por término, filtrar por título antes de pedir detalles, hasta 40 detalles por búsqueda y un pedido por segundo.
+- [x] Apagada por defecto. `applyMode.ts` ya las marca como "la enviás vos": no cambiarlo.
+- [x] Commit: `feat(busqueda): ofertas de Bumeran y ZonaJobs`
 
 ### Task 3.7: Empresas de HiringRoom
 
@@ -566,12 +566,12 @@ export async function recordStatusEvent(tx: Prisma.TransactionClient, applicatio
 export function reachedInterview(app: { status: string; events: { type: string; status: string | null }[] }): boolean;
 ```
 
-- [ ] Se registran solo los pasos a `APPLIED`, `INTERVIEW`, `REJECTED` y `NO_RESPONSE` (4.2), en la **misma transacción** que el cambio de estado. `changeApplicationStatus` pasa a usar una.
-- [ ] La migración completa lo anterior: un `APPLIED` por cada `appliedAt`; un `INTERVIEW` o `REJECTED` con `updatedAt` y `approximate = true` según el estado actual.
-- [ ] Tests: entrevista y después rechazo → `reachedInterview` da `true`; si el usuario corrige una entrevista marcada por error a `APPLIED`, da `false`; si falla el registro, no cambia el estado.
-- [ ] Corregir `buildFunnel` y `rankSources`: `interviews` cuenta las que **llegaron** a entrevista. Test: una rechazada después de una entrevista suma 1.
-- [ ] El respaldo de Excel no incluye el historial: decirlo en la pantalla de respaldo.
-- [ ] Commit: `feat(postular): guarda el historial de cada postulación`
+- [x] Se registran solo los pasos a `APPLIED`, `INTERVIEW`, `REJECTED` y `NO_RESPONSE` (4.2), en la **misma transacción** que el cambio de estado. `changeApplicationStatus` pasa a usar una. (`NO_RESPONSE` todavía no existe: llega con la 4.2.)
+- [x] La migración completa lo anterior: un `APPLIED` por cada `appliedAt`; un `INTERVIEW` o `REJECTED` con `updatedAt` y `approximate = true` según el estado actual.
+- [x] Tests: entrevista y después rechazo → `reachedInterview` da `true`; si el usuario corrige una entrevista marcada por error a `APPLIED`, da `false`; si falla el registro, no cambia el estado.
+- [x] Corregir `buildFunnel` y `rankSources`: `interviews` cuenta las que **llegaron** a entrevista. Test: una rechazada después de una entrevista suma 1.
+- [x] El respaldo de Excel no incluye el historial: decirlo en la pantalla de respaldo.
+- [x] Commit: `feat(postular): guarda el historial de cada postulación`
 
 ### Task 4.2: Cuándo hacer seguimiento
 
