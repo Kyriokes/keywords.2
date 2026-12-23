@@ -938,6 +938,88 @@ describe("runJobSearch", () => {
         expect(result.closed).toBe(0);
     });
 
+    describe("mayúsculas de la empresa", () => {
+        afterEach(() => vi.unstubAllGlobals());
+
+        const ats = { ...settings, sources: [], atsBoards: ["ashby:DeepL"] };
+        const posting = (id: string) => ({ id, title: "Full Stack Developer", jobUrl: `https://jobs.ashbyhq.com/DeepL/${id}`, descriptionPlain: "REACT NODE" });
+        /** El pedido y el parser de verdad: solo se simula la respuesta de Ashby. */
+        const ashbyPublishes = async (...ids: string[]) => {
+            const actual = await vi.importActual<typeof import("./sources")>("./sources");
+            fetchAtsBoard.mockImplementation(actual.fetchAtsBoard);
+            vi.stubGlobal("fetch", vi.fn(async () => Response.json({ jobs: ids.map(posting) })));
+        };
+        const saved = { id: "app-1", externalId: "ashby:deepl:1", link: "https://jobs.ashbyhq.com/deepl/1", applyUrl: null };
+        /** La oferta 1, guardada antes en minúsculas, está en la cuenta y sigue abierta. */
+        const savedInAccount = () =>
+            db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown; OR?: unknown } }) =>
+                where.status || !where.OR ? [saved] : []
+            );
+
+        it("no vuelve a crear ni cierra la oferta que ya estaba guardada en minúsculas", async () => {
+            savedInAccount();
+            await ashbyPublishes("1", "2");
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "ashby:deepl:2", company: "DeepL" }));
+            expect(Object.keys(result.bySource)).toEqual(["ashby:deepl"]);
+            expect(result.bySource["ashby:deepl"]).toMatchObject({ fetched: 2, fresh: 1 });
+            expect(result.bySource["ashby:deepl"].missing).toBeUndefined();
+            expect(result.offers.map((offer) => offer.board)).toEqual(["deepl", "deepl"]);
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
+
+        it("la cierra si falta en dos búsquedas seguidas", async () => {
+            savedInAccount();
+            await ashbyPublishes("2");
+
+            const first = await runJobSearch("profile-1", ats);
+            expect(first.closed).toBe(0);
+            expect(first.bySource["ashby:deepl"].missing).toEqual(["ashby:deepl:1"]);
+
+            db.searchRun.findFirst.mockResolvedValue({ bySource: first.bySource });
+            const second = await runJobSearch("profile-1", ats);
+
+            expect(second.closed).toBe(1);
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [{ id: "app-1", reason: "CLOSED", detail: "Ya no está publicada en Ashby" }],
+                ["READY", "APPROVED"]
+            );
+        });
+
+        it("el caché compartido no mezcla dos escrituras de la misma empresa", async () => {
+            // El portal distingue mayúsculas: la mal escrita falla y no tiene que arrastrar a la bien escrita
+            fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+                if (board !== "DeepL") throw new Error("404 Not Found");
+                return { jobs: [], openIds: [] };
+            });
+            const cache = new Map();
+
+            const wrong = await runJobSearch("profile-1", { ...ats, atsBoards: ["ashby:deepl"] }, cache);
+            const right = await runJobSearch("profile-2", ats, cache);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["deepl", "DeepL"]);
+            expect(wrong.bySource["ashby:deepl"].error).toBe("404 Not Found");
+            expect(right.bySource["ashby:deepl"].error).toBeNull();
+        });
+
+        it("las pruebas guardan la respuesta por escritura exacta y cuentan el tope por empresa", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            const listings = { get: vi.fn(() => undefined), set: vi.fn() };
+            const admit = vi.fn(async () => undefined);
+
+            await runJobSearch("profile-1", ats, new Map(), { dryRun: true, listings, admit });
+
+            expect(listings.get).toHaveBeenCalledWith("ashby:DeepL");
+            expect(listings.set).toHaveBeenCalledWith("ashby:DeepL", expect.anything());
+            // Cambiar mayúsculas no tiene que dar otra tanda de pedidos a la misma empresa
+            expect(admit).toHaveBeenCalledWith("ashby", "ashby:deepl");
+        });
+    });
+
     it("consulta los ATS de a pocos, no todas las empresas a la vez", async () => {
         let running = 0;
         let peak = 0;

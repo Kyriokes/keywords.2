@@ -143,6 +143,16 @@ describe("jobSearchSettingsSchema", () => {
         expect(jobSearchSettingsSchema.safeParse({ ...base, workModes: ["REMOTE"], seniorityPolicy: "TODO" }).success).toBe(false);
     });
 
+    it("la empresa a seguir conserva sus mayúsculas y entra una sola vez, con la última escritura", () => {
+        const boards = (atsBoards: string[]) =>
+            jobSearchSettingsSchema.parse({ ...base, atsBoards, workModes: ["REMOTE"], seniorityPolicy: "ANY" }).atsBoards;
+
+        expect(boards([" Ashby:DeepL ", ""])).toEqual(["ashby:DeepL"]);
+        expect(boards(["ashby:DeepL", "ashby:DeepL"])).toEqual(["ashby:DeepL"]);
+        // La corrección que se agrega al final gana sobre la que ya estaba guardada
+        expect(boards(["ashby:deepl", "lever:acme", "ashby:DeepL"])).toEqual(["ashby:DeepL", "lever:acme"]);
+    });
+
     it("permite hasta 60 ofertas nuevas por búsqueda", () => {
         expect(jobSearchSettingsSchema.safeParse({ ...base, maxPerRun: 60, workModes: ["REMOTE"], seniorityPolicy: "ANY" }).success).toBe(true);
         expect(jobSearchSettingsSchema.safeParse({ ...base, maxPerRun: 61, workModes: ["REMOTE"], seniorityPolicy: "ANY" }).success).toBe(false);

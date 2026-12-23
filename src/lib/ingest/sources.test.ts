@@ -463,16 +463,52 @@ describe("Workable y SmartRecruiters", () => {
 
 describe("parseAtsBoard", () => {
     it("acepta Workable y SmartRecruiters", () => {
-        expect(parseAtsBoard("workable:workstate")).toEqual({ source: "workable", board: "workstate" });
-        expect(parseAtsBoard("SmartRecruiters:Endava")).toEqual({ source: "smartrecruiters", board: "endava" });
+        expect(parseAtsBoard("workable:workstate")).toEqual({ source: "workable", board: "workstate", key: "workable:workstate" });
+        expect(parseAtsBoard("SmartRecruiters:Endava")).toEqual({ source: "smartrecruiters", board: "Endava", key: "smartrecruiters:endava" });
     });
 
     it("acepta source:empresa y rechaza el resto", () => {
-        expect(parseAtsBoard(" Greenhouse:Stripe ")).toEqual({ source: "greenhouse", board: "stripe" });
-        expect(parseAtsBoard("lever:netflix")).toEqual({ source: "lever", board: "netflix" });
+        expect(parseAtsBoard(" Greenhouse:Stripe ")).toEqual({ source: "greenhouse", board: "Stripe", key: "greenhouse:stripe" });
+        expect(parseAtsBoard("lever:netflix")).toEqual({ source: "lever", board: "netflix", key: "lever:netflix" });
         expect(parseAtsBoard("workday:acme")).toBeNull();
         expect(parseAtsBoard("greenhouse:../admin")).toBeNull();
         expect(parseAtsBoard("stripe")).toBeNull();
+    });
+});
+
+describe("mayúsculas de la empresa", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("parseAtsBoard conserva la escritura en board y da la identidad en key", () => {
+        expect(parseAtsBoard("Ashby:DeepL")).toEqual({ source: "ashby", board: "DeepL", key: "ashby:deepl" });
+        expect(parseAtsBoard("lever:Expana")).toEqual({ source: "lever", board: "Expana", key: "lever:expana" });
+    });
+
+    it("pide la empresa como está escrita; los ids de las ofertas y de lo publicado van en minúsculas", async () => {
+        const posting = { id: "AbC-1", text: "Full Stack Developer", hostedUrl: "https://jobs.lever.co/Expana/AbC-1", descriptionPlain: "React" };
+        const fetchMock = vi.fn<(url: string) => Promise<Response>>(async () => Response.json([posting]));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("lever", "Expana");
+
+        expect(fetchMock.mock.calls[0][0]).toBe("https://api.lever.co/v0/postings/Expana?mode=json");
+        // El id de la publicación no se toca: solo el nombre de la empresa
+        expect(listing.openIds).toEqual(["expana:AbC-1"]);
+        expect(listing.jobs).toEqual([expect.objectContaining({ externalId: "expana:AbC-1", company: "Expana" })]);
+    });
+
+    it("en los cinco ATS el id de la oferta lleva la empresa en minúsculas", () => {
+        const base = { id: "7", title: "Dev", name: "Dev", text: "Dev", shortcode: "7" };
+        const link = "https://example.com/7";
+        const ids = [
+            ...parseGreenhouse({ jobs: [{ ...base, absolute_url: link, content: "x" }] }, "DeepL"),
+            ...parseLever([{ ...base, hostedUrl: link, descriptionPlain: "x" }], "DeepL"),
+            ...parseAshby({ jobs: [{ ...base, jobUrl: link, descriptionPlain: "x" }] }, "DeepL"),
+            ...parseWorkable({ jobs: [{ ...base, url: link, description: "x" }] }, "DeepL"),
+            parseSmartRecruitersPosting({ ...base, postingUrl: link, jobAd: { sections: { jobDescription: { text: "x" } } } }, "DeepL")!,
+        ].map((parsed) => parsed.externalId);
+
+        expect(ids).toEqual(Array(5).fill("deepl:7"));
     });
 });
 

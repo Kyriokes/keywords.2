@@ -32,6 +32,7 @@ import {
     fetchAtsBoard,
     mapLimit,
     parseAtsBoard,
+    type AtsBoard,
     type AggregatorSource,
     type AtsListing,
     type AtsSource,
@@ -211,7 +212,7 @@ export interface SearchRunOptions {
     listings?: Pick<ListingStore, "get" | "set">;
     /**
      * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse") y la clave del pedido
-     * ("greenhouse:acme"; la misma del caché). Si tira, esa fuente no se consulta y queda anotada como caída con ese
+     * ("greenhouse:acme"; la del caché, con la empresa en minúsculas). Si tira, esa fuente no se consulta y queda anotada como caída con ese
      * mensaje; las demás siguen.
      */
     admit?: (source: string, key: string) => Promise<void>;
@@ -269,7 +270,9 @@ export async function runJobSearch(
         cached(cache, key, async () => {
             const stored = opts.listings?.get(key);
             if (stored) return stored;
-            await opts.admit?.(source, key);
+            // El caché va por la escritura exacta (una empresa mal escrita no le pisa la respuesta a la bien escrita),
+            // pero el tope de consultas es por empresa: cambiar mayúsculas no da otra tanda
+            await opts.admit?.(source, isAtsSource(source) ? key.toLowerCase() : key);
             const listing = await fetchListing();
             // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
             requestSignal?.throwIfAborted();
@@ -286,8 +289,8 @@ export async function runJobSearch(
                     openIds: null,
                 })),
         })),
-        ...boards.map(({ source, board }) => ({
-            label: `${source}:${board}`,
+        ...boards.map(({ source, board, key }) => ({
+            label: key,
             load: () => listingOf(source, `${source}:${board}`, () => fetchAtsBoard(source, board, requestSignal)),
         })),
     ];
@@ -744,28 +747,27 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
  */
 async function closeMissingBoardOffers(
     profileId: string,
-    boards: { source: AtsSource; board: string }[],
+    boards: AtsBoard[],
     bySource: Record<string, SourceStats>,
     published: Map<string, string[]>,
     fetched: Map<string, IngestedJob>,
     signal?: AbortSignal
 ): Promise<number> {
-    const complete = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error && published.has(`${source}:${board}`));
+    const complete = boards.filter(({ key }) => !bySource[key]?.error && published.has(key));
     if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({
         where: {
             profileId,
             status: { in: [...OPEN_STATUSES] },
-            OR: complete.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
+            OR: complete.map(({ key }) => ({ externalId: { startsWith: `${key}:` } })),
         },
         select: { id: true, externalId: true },
     });
 
     // Lo que hoy falta en cada board queda anotado: es lo que la búsqueda siguiente compara
     const missing = new Map<string, { id: string; externalId: string }[]>();
-    for (const { source, board } of complete) {
-        const label = `${source}:${board}`;
+    for (const { source, key: label } of complete) {
         const listed = new Set(published.get(label)!.map((id) => `${source}:${id}`));
         const gone = open.flatMap((app) =>
             app.externalId?.startsWith(`${label}:`) && !listed.has(app.externalId) && !fetched.has(app.externalId)

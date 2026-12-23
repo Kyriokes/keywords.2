@@ -280,7 +280,15 @@ export const jobSearchSettingsSchema = z.object({
     enabled: z.boolean(),
     sources: z.array(z.string()).max(10),
     // Una empresa por línea, como "greenhouse:stripe"; se validan contra los ATS conocidos al guardar
-    atsBoards: z.array(z.string().trim().toLowerCase()).transform((boards) => Array.from(new Set(boards.filter(Boolean)))),
+    // La empresa conserva sus mayúsculas (hay ATS que las distinguen); solo el nombre del ATS va en minúsculas. Dos
+    // escrituras de la misma entran una sola vez y queda la última: es la corrección que se agregó al final
+    atsBoards: z.array(z.string().trim()).transform((boards) => {
+        const unique = new Map<string, string>();
+        for (const board of boards.filter(Boolean)) {
+            unique.set(board.toLowerCase(), board.replace(/^[^:]*:/, (prefix) => prefix.toLowerCase()));
+        }
+        return Array.from(unique.values());
+    }),
     minScore: z.number().int().min(0).max(100),
     maxPerRun: z.number().int().min(1).max(LIMITS.searchMaxPerRun),
     workModes: z

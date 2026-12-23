@@ -277,7 +277,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
 
     // Las sugeridas que ya se escribieron en la caja dejan de ofrecerse
     const typedBoards = new Set(boards.split(/[\n,]/).map((board) => board.trim().toLowerCase()))
-    const suggestions = initial.suggestedBoards.filter((suggestion) => !typedBoards.has(suggestion.board))
+    const suggestions = initial.suggestedBoards.filter((suggestion) => !typedBoards.has(suggestion.board.toLowerCase()))
 
     const toggle = (setter: typeof setSources) => (value: string) =>
         setter((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]))

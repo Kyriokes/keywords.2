@@ -382,7 +382,7 @@ export function parseGreenhouse(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "greenhouse",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.title,
                 company: str(item.company_name) ?? board,
                 url: item.absolute_url,
@@ -405,7 +405,7 @@ export function parseLever(data: unknown, board: string): IngestedJob[] {
             const description = [str(item.descriptionPlain), ...lists].filter(Boolean).join("\n\n");
             return job({
                 source: "lever",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.text,
                 company: board,
                 url: item.hostedUrl,
@@ -428,7 +428,7 @@ export function parseAshby(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "ashby",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.title,
                 company: board,
                 url: item.jobUrl,
@@ -458,7 +458,7 @@ export function parseWorkable(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "workable",
-                externalId: item.shortcode === undefined ? undefined : `${board}:${item.shortcode}`,
+                externalId: item.shortcode === undefined ? undefined : atsId(board, item.shortcode),
                 title: item.title,
                 company: company ?? board,
                 url: item.url,
@@ -489,7 +489,7 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
         .filter(Boolean);
     return job({
         source: "smartrecruiters",
-        externalId: data.id === undefined ? undefined : `${board}:${data.id}`,
+        externalId: data.id === undefined ? undefined : atsId(board, data.id),
         title: data.name,
         company: isObject(data.company) ? str(data.company.name) ?? board : board,
         url: data.postingUrl,
@@ -500,14 +500,25 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
     });
 }
 
-/** "greenhouse:stripe" → { source: "greenhouse", board: "stripe" }; null si no es válido. */
-export function parseAtsBoard(value: string): { source: AtsSource; board: string } | null {
-    const match = value
-        .trim()
-        .toLowerCase()
-        .match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})$/);
-    return match ? { source: match[1] as AtsSource, board: match[2] } : null;
+export interface AtsBoard {
+    source: AtsSource;
+    board: string; // como lo escribió el usuario o el directorio: es lo que se le pide a la API
+    key: string; // `${source}:${board.toLowerCase()}`: identidad para comparar y guardar
 }
+
+/** "Ashby:DeepL" → { source: "ashby", board: "DeepL", key: "ashby:deepl" }; null si no es válido. */
+export function parseAtsBoard(value: string): AtsBoard | null {
+    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})$/i);
+    if (!match) return null;
+    const source = match[1].toLowerCase() as AtsSource;
+    return { source, board: match[2], key: `${source}:${match[2].toLowerCase()}` };
+}
+
+/**
+ * "empresa:id", como va en el externalId de las ofertas. La empresa, en minúsculas: la identidad no cambia si se
+ * corrige cómo está escrita y lo ya guardado se sigue reconociendo. El id de la publicación queda como viene.
+ */
+const atsId = (board: string, id: unknown) => `${board.toLowerCase()}:${id}`;
 
 const USER_AGENT = "KeyWords job tracker (+https://kwtools.vercel.app)";
 // Las páginas públicas de Computrabajo responden a un navegador, no a un cliente genérico
@@ -778,7 +789,7 @@ function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?
     for (const posting of postings) {
         const id = isObject(posting) ? posting[ATS_LIST[source].id] : undefined;
         if (typeof id !== "number" && !(typeof id === "string" && id)) return null;
-        ids.push(`${board}:${id}`);
+        ids.push(atsId(board, id));
     }
     return ids;
 }
