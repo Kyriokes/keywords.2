@@ -241,3 +241,19 @@ describe("coverageUrl", () => {
         expect(coverageUrl(undefined, undefined)).toBe("");
     });
 });
+
+describe("explainMiss: links de Bumeran y ZonaJobs", () => {
+    const LINKS = ["https://www.bumeran.com.ar/empleos/dev-1118498914.html", "https://www.zonajobs.com.ar/empleos/dev-1234567.html"];
+
+    it.each(LINKS)("con la fuente marcada no dice que KeyWords no lee ese sitio: %s", (url) => {
+        expect(explainMiss({ url, following: [], sources: ["bumeran"], seen: null })).toBeNull();
+    });
+
+    it.each(LINKS)("sin la fuente marcada dice que se puede activar: %s", (url) => {
+        const result = explainMiss({ url, following: [], sources: ["remotive"], seen: null });
+
+        expect(result).toMatchObject({ gap: "SOURCE_OFF", follow: null });
+        expect(result?.message).toContain('"Bumeran y ZonaJobs"');
+        expect(result?.message).not.toContain("no lee");
+    });
+});

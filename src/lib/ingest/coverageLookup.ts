@@ -48,14 +48,14 @@ export async function findCoverage(
         const url = coverageUrl(offer.link, offer.applyUrl);
         if (!url) return null;
         const links = [offer.link, offer.applyUrl].map((link) => (link ? normalizeLink(link) : null));
-        const [{ atsBoards }, ...found] = await Promise.all([
+        const [{ atsBoards, sources }, ...found] = await Promise.all([
             loadSearchSettings(profileId),
             ...Array.from(new Set(links.filter((link): link is string => !!link))).map((link) => findSeen(profileId, link)),
         ]);
         const rows = found.flat();
         // Si alguna dice que ya entró a la cola o a la cuenta, eso es lo que pasó
         const seen = rows.find(isRememberedOffer) ?? rows[0] ?? null;
-        return explainMiss({ url, following: atsBoards, seen });
+        return explainMiss({ url, following: atsBoards, sources, seen });
     } catch (error) {
         console.error(`Coverage not computed for ${profileId}:`, error);
         return null;

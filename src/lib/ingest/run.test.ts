@@ -1385,3 +1385,41 @@ describe("runScheduledSearch", () => {
         log.mockRestore();
     });
 });
+
+describe("Bumeran y ZonaJobs", () => {
+    const bumeran = { ...settings, sources: ["bumeran"] };
+    const offer = (id: string, fields: Record<string, unknown> = {}) =>
+        job(id, { source: "bumeran", url: `https://www.bumeran.com.ar/empleos/dev-${id}.html`, location: "Remoto", ...fields });
+
+    it("le pasa el filtro de puestos, para no pedir detalles de avisos de otra cosa", async () => {
+        fetchAggregator.mockResolvedValue([]);
+
+        await runJobSearch("profile-1", bumeran);
+
+        const [source, terms, , options] = fetchAggregator.mock.calls[0];
+        expect([source, terms]).toEqual(["bumeran", ["Full Stack Developer"]]);
+        await expect(options.wantsTitle("Desarrollador Full Stack")).resolves.toBe(true);
+        classified.roleName = "Accountant";
+        await expect(options.wantsTitle("Analista Contable")).resolves.toBe(false);
+    });
+
+    it("el cron le dice cuándo se le corta el tiempo al perfil", async () => {
+        vi.useFakeTimers({ now: new Date("2026-10-29T12:00:00.000Z") });
+        fetchAggregator.mockResolvedValue([]);
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 1 });
+
+        await runScheduledSearch({ ...bumeran, profileId: "profile-1", lastRunAt: null }, new Map(), 60_000);
+
+        expect(fetchAggregator.mock.calls[0][3].deadline).toBe(Date.parse("2026-10-29T12:01:00.000Z"));
+        vi.useRealTimers();
+    });
+
+    it("varias ofertas confidenciales no son la misma empresa: ni repetidas ni topeadas", async () => {
+        fetchAggregator.mockResolvedValue(["1", "2", "3"].map((id) => offer(id, { company: null })));
+
+        const result = await runJobSearch("profile-1", { ...bumeran, maxPerCompanyPerMonth: 1 });
+
+        expect(result.created).toBe(3);
+        for (const call of create.mock.calls) expect(call[1]).toMatchObject({ company: undefined, applyMode: "UNSUPPORTED" });
+    });
+});

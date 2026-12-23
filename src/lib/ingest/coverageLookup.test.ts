@@ -69,4 +69,10 @@ describe("findCoverage", () => {
         expect(log).toHaveBeenCalled();
         log.mockRestore();
     });
+
+    it("mira qué portales tiene marcados el perfil", async () => {
+        settings.loadSearchSettings.mockResolvedValue({ atsBoards: [], sources: ["bumeran"] });
+
+        await expect(findCoverage("profile-1", { link: "https://www.zonajobs.com.ar/empleos/dev-1.html" })).resolves.toBeNull();
+    });
 });

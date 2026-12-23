@@ -9,7 +9,7 @@ import { atsBoardFromUrl, boardKey, platformLabel } from "./boards";
 import { SENIOR_MIN_SCORE } from "./eligibility";
 import { isDuplicateReason } from "./stats";
 
-export type CoverageGap = "SEEN_FILTERED" | "SEEN_OTHER_ROLE" | "FOLLOWED_NOT_SEEN" | "NOT_FOLLOWED" | "UNREADABLE_SITE";
+export type CoverageGap = "SEEN_FILTERED" | "SEEN_OTHER_ROLE" | "FOLLOWED_NOT_SEEN" | "NOT_FOLLOWED" | "SOURCE_OFF" | "UNREADABLE_SITE";
 
 export interface Coverage {
     gap: CoverageGap;
@@ -99,6 +99,8 @@ const UNREADABLE: [string[], string][] = [
 ];
 // Portales que la búsqueda sí consulta: si no vio una de sus ofertas, no sabemos por qué
 const AGGREGATOR_DOMAINS = ["remotive.com", "remoteok.com", "himalayas.app", "getonbrd.com", "jobicy.com", "computrabajo.com"];
+/** Se leen solo si el usuario marca la fuente: viene apagada. */
+const BUMERAN_DOMAINS = ["bumeran.com.ar", "zonajobs.com.ar"];
 // ATS que se leen: un link suyo del que no sale la empresa no es "un sitio que no leemos"
 const ATS_DOMAINS = ["greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com"];
 
@@ -147,6 +149,8 @@ function seenMiss(seen: { decision: string; reason: string | null }): Coverage |
 export function explainMiss(input: {
     url: string;
     following: string[];
+    /** Portales que tiene marcados. */
+    sources?: string[];
     /** Fila de IngestedOffer con el mismo linkKey o externalId. */
     seen: { decision: string; reason: string | null } | null;
 }): Coverage | null {
@@ -183,6 +187,14 @@ export function explainMiss(input: {
         };
     }
     if (isUnder(host, AGGREGATOR_DOMAINS) || isUnder(host, ATS_DOMAINS)) return null;
+    if (isUnder(host, BUMERAN_DOMAINS)) {
+        if (input.sources?.includes("bumeran")) return null;
+        return {
+            gap: "SOURCE_OFF",
+            message: `No tenés marcado el portal "Bumeran y ZonaJobs", así que la búsqueda no trae sus ofertas. Si te sirve, marcalo en "Portales", ${PANEL}.`,
+            follow: null,
+        };
+    }
     // Página propia de una empresa que usa Greenhouse o Ashby: esas ofertas sí las puede traer
     const params = parseUrl(input.url)!.searchParams;
     if (ATS_PARAMS.some((param) => params.has(param))) return null;

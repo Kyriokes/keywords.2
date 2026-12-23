@@ -23,6 +23,10 @@ import {
     parseSmartRecruitersPosting,
     parseWorkable,
     HttpError,
+    postTo,
+    AGGREGATOR_SOURCES,
+    SEARCH_BY_TERM_SOURCES,
+    SOURCE_LABELS,
 } from "./sources";
 
 describe("htmlToText", () => {
@@ -936,5 +940,115 @@ describe("empresas de Lever en Europa", () => {
         expect(fetchMock.mock.calls[0][0]).toBe("https://api.eu.lever.co/v0/postings/Acme?mode=json");
         expect(listing.jobs).toEqual([expect.objectContaining({ externalId: "acme@eu:AbC-1", company: "Acme" })]);
         expect(listing.openIds).toEqual(["acme@eu:AbC-1"]);
+    });
+});
+
+describe("postTo", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const URL_ = "https://www.bumeran.com.ar/api/avisos/searchV2";
+    const stubFetch = (...responses: Response[]) => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => responses.shift()!);
+        vi.stubGlobal("fetch", fetchMock);
+        return fetchMock;
+    };
+    const redirect = (status: number, location: string) => new Response(null, { status, headers: { location } });
+
+    it("manda JSON con las cabeceras pedidas y el User-Agent de siempre", async () => {
+        const fetchMock = stubFetch(Response.json({ ok: 1 }));
+
+        await expect(postTo(URL_, { json: { query: "react" } }, { "x-site-id": "BMAR" })).resolves.toEqual({ ok: 1 });
+
+        const [, init] = fetchMock.mock.calls[0];
+        expect(init).toMatchObject({ method: "POST", body: '{"query":"react"}', redirect: "manual" });
+        expect(init?.headers).toEqual({
+            "User-Agent": "KeyWords job tracker (+https://kwtools.vercel.app)",
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "x-site-id": "BMAR",
+        });
+    });
+
+    it("manda un formulario codificado", async () => {
+        const fetchMock = stubFetch(Response.json([]));
+
+        await postTo(URL_, { form: { q: "a b&c" } });
+
+        const [, init] = fetchMock.mock.calls[0];
+        expect(init?.body).toBe("q=a+b%26c");
+        expect(init?.headers).toMatchObject({ "Content-Type": "application/x-www-form-urlencoded" });
+    });
+
+    it("una respuesta demasiado grande falla", async () => {
+        stubFetch(new Response("{}", { headers: { "content-length": String(MAX_JSON_BYTES + 1) } }));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/supera/);
+    });
+
+    it("una redirección a otro sitio falla sin pedirlo", async () => {
+        const fetchMock = stubFetch(redirect(307, "https://www.zonajobs.com.ar/api"));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("dentro del sitio sigue un 307 con el mismo cuerpo, pero no un 302, que lo perdería", async () => {
+        const followed = stubFetch(redirect(307, "/api/v2"), Response.json({ ok: 2 }));
+        await expect(postTo(URL_, { json: { a: 1 } })).resolves.toEqual({ ok: 2 });
+        expect(followed.mock.calls[1][1]).toMatchObject({ method: "POST", body: '{"a":1}' });
+
+        const stopped = stubFetch(redirect(302, "/api/v2"));
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/Redirección/);
+        expect(stopped).toHaveBeenCalledTimes(1);
+    });
+
+    it("un estado de error es un HttpError", async () => {
+        stubFetch(new Response("", { status: 403 }));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toMatchObject({ status: 403 });
+    });
+});
+
+describe("Bumeran y ZonaJobs como fuente", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it("es una sola fuente que busca por puesto", () => {
+        expect(AGGREGATOR_SOURCES).toContain("bumeran");
+        expect(SEARCH_BY_TERM_SOURCES.has("bumeran")).toBe(true);
+        expect(SOURCE_LABELS.bumeran).toBe("Bumeran y ZonaJobs");
+    });
+
+    it("pide la lista y el detalle y pasa por los mismos recortes que las demás", async () => {
+        vi.useFakeTimers({ now: new Date("2026-10-29T12:00:00.000Z") });
+        const card = { id: 5, titulo: "T".repeat(900), empresa: "Acme", fechaHoraPublicacion: "28-10-2026 10:00:00" };
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) =>
+            Response.json(url.includes("/searchV2") ? { content: [card] } : { aviso: { estado: "activo", descripcion: "<p>React</p>" } })
+        );
+        vi.stubGlobal("fetch", fetchMock);
+
+        const pending = fetchAggregator("bumeran", ["Full Stack Developer"], undefined, { wantsTitle: () => true });
+        await vi.advanceTimersByTimeAsync(5_000);
+        const jobs = await pending;
+
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0].title).toHaveLength(200);
+        expect(jobs[0].description).toBe("React");
+        expect(fetchMock.mock.calls[1][1]?.headers).toEqual({
+            "User-Agent": "KeyWords job tracker (+https://kwtools.vercel.app)",
+            Accept: "application/json",
+            "x-site-id": "BMAR",
+            Referer: "https://www.bumeran.com.ar/empleos.html",
+        });
+    });
+
+    it("sin el filtro de puestos no pide nada", async () => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(fetchAggregator("bumeran", ["Full Stack Developer"])).rejects.toThrow(/puestos/);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

@@ -210,6 +210,8 @@ export interface SearchRunOptions {
      * (los perfiles del cron), cortar una les cortaría el pedido a las demás.
      */
     abortRequests?: boolean;
+    /** Cuándo se corta la corrida por tiempo (ms desde 1970), si tiene un tope: las fuentes lentas paran antes. */
+    deadline?: number;
     /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
     listings?: Pick<ListingStore, "get" | "set">;
     /**
@@ -269,6 +271,11 @@ export async function runJobSearch(
     // en minúsculas se arregla solo. Va antes de armar la clave del caché, para que dos escrituras compartan pedido
     const boards = await Promise.all(settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null).map(canonicalBoard));
     const requestSignal = opts.abortRequests ? opts.signal : undefined;
+    // El mismo filtro de puestos de más abajo, para las fuentes que piden un detalle por aviso
+    const isDesiredTitle = async (title: string) => {
+        const { roleName } = await classifyJobTitle(title);
+        return !!roleName && desired.has(roleName);
+    };
     /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
     const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>
         cached(cache, key, async () => {
@@ -289,7 +296,10 @@ export async function runJobSearch(
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
                 listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
-                    jobs: await fetchAggregator(source, terms, requestSignal),
+                    jobs:
+                        source === "bumeran"
+                            ? await fetchAggregator(source, terms, requestSignal, { wantsTitle: isDesiredTitle, deadline: opts.deadline })
+                            : await fetchAggregator(source, terms, requestSignal),
                     openIds: null,
                 })),
         })),
@@ -815,10 +825,10 @@ export async function runAndRecord(
     settings: SearchSettingsInput,
     cache?: FetchCache,
     trigger: RunTrigger = "CRON",
-    opts: { signal?: AbortSignal } = {}
+    opts: { signal?: AbortSignal; deadline?: number } = {}
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
-    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal });
+    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal, deadline: opts.deadline });
     // Si el tope venció en el último paso, el cron ya la dio por cortada y lo dejó anotado: no se pisa con el resumen
     opts.signal?.throwIfAborted();
     const durationMs = Date.now() - startedAt;
@@ -880,7 +890,7 @@ export async function runScheduledSearch(
             reject(error);
         }, timeoutMs);
     });
-    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal });
+    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline: startedAt + timeoutMs });
     // Si se la suelta por tiempo, cuando termine (cortada) nadie la espera: que no quede como error sin atender
     run.catch(() => undefined);
     try {

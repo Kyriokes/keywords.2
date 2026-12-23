@@ -1,12 +1,14 @@
 /**
  * Fuentes de ofertas con API pública. Cada una convierte su respuesta a `IngestedJob`.
  * Los parsers son puros (se testean con respuestas reales); `fetchSource` hace los pedidos.
- * Se usan las APIs abiertas que los portales ofrecen para esto. La excepción es Computrabajo, que no
- * tiene API: se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts).
+ * Se usan las APIs abiertas que los portales ofrecen para esto. Las excepciones: Computrabajo, que no tiene API y
+ * del que se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts), y Bumeran y
+ * ZonaJobs, de los que se usa la búsqueda de su propio sitio, que no es una API publicada (ver ./bumeran.ts).
  */
 
 import type { Seniority } from "@/lib/positions/rules";
 import { LIMITS } from "@/lib/validation";
+import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
 
@@ -32,9 +34,9 @@ export interface IngestedJob {
 }
 
 /** Portales que agregan ofertas de muchas empresas: se consultan una vez por búsqueda. */
-export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbrd", "jobicy", "computrabajo"] as const;
+export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbrd", "jobicy", "computrabajo", "bumeran"] as const;
 /** Portales que se consultan por cada puesto deseado, no una sola vez para todos. */
-export const SEARCH_BY_TERM_SOURCES = new Set<string>(["himalayas", "getonbrd", "computrabajo"]);
+export const SEARCH_BY_TERM_SOURCES = new Set<string>(["himalayas", "getonbrd", "computrabajo", "bumeran"]);
 /** ATS de empresas: se consultan por cada empresa que siga el usuario ("greenhouse:stripe"). */
 export const ATS_SOURCES = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters"] as const;
 
@@ -48,6 +50,7 @@ export const SOURCE_LABELS: Record<AggregatorSource | AtsSource, string> = {
     getonbrd: "Get on Board (LatAm)",
     jobicy: "Jobicy (remoto, LatAm)",
     computrabajo: "Computrabajo (Argentina)",
+    bumeran: "Bumeran y ZonaJobs",
     greenhouse: "Greenhouse",
     lever: "Lever",
     ashby: "Ashby",
@@ -625,20 +628,25 @@ export class HttpError extends Error {
  * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
  * la dirección que el portal indique. Un salto dentro del mismo sitio sí se sigue, hasta MAX_REDIRECTS.
  */
-async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal): Promise<Response> {
+async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal, body?: string): Promise<Response> {
     // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo; `abort` lo corta antes si la búsqueda
     // que hizo el pedido se cortó
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
     let current = url;
     for (let hops = 0; ; hops++) {
-        const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
+        const post = body === undefined ? {} : { method: "POST", body };
+        const response = await fetch(current, { ...post, headers, signal, cache: "no-store", redirect: "manual" });
         if (!REDIRECT_STATUSES.has(response.status)) {
             if (!response.ok) throw new HttpError(response.status, `${response.status} ${response.statusText} (${url})`);
             return response;
         }
         await response.body?.cancel().catch(() => undefined);
         if (hops >= MAX_REDIRECTS) throw new Error(`Demasiadas redirecciones (${url})`);
+        // Un POST solo se repite si la redirección lo pide así (307, 308): con las otras se perdería el cuerpo
+        if (body !== undefined && response.status !== 307 && response.status !== 308) {
+            throw new Error(`Redirección que no conserva el pedido (${url})`);
+        }
         current = redirectTarget(current, response.headers.get("location"));
     }
 }
@@ -672,11 +680,28 @@ async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> 
 
 // El tope de tiempo de cada pedido corre desde que le toca salir, no mientras espera su lugar
 
-async function getJsonFrom(url: string, abort?: AbortSignal): Promise<unknown> {
+/** Un pedido que responde JSON, con los topes de tamaño, tiempo, redirecciones y pedidos a la vez por sitio. */
+async function requestJson(url: string, headers: Record<string, string>, abort?: AbortSignal, body?: string): Promise<unknown> {
     return withHostSlot(url, async () => {
-        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" }, abort);
+        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json", ...headers }, abort, body);
         return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
     });
+}
+
+const getJsonFrom = (url: string, abort?: AbortSignal, headers: Record<string, string> = {}) => requestJson(url, headers, abort);
+
+/** Como getJsonFrom, con un POST de JSON o de formulario. */
+export async function postTo(
+    url: string,
+    body: { json: unknown } | { form: Record<string, string> },
+    headers: Record<string, string> = {},
+    abort?: AbortSignal
+): Promise<unknown> {
+    const [type, payload] =
+        "json" in body
+            ? ["application/json", JSON.stringify(body.json)]
+            : ["application/x-www-form-urlencoded", new URLSearchParams(body.form).toString()];
+    return requestJson(url, { "Content-Type": type, ...headers }, abort, payload);
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
@@ -723,11 +748,19 @@ export async function fetchGetOnBoard(terms: string[], get: GetJson): Promise<In
     return [...searches, ...categories.flat()].flatMap(parseGetOnBoard);
 }
 
+export type AggregatorOptions = Partial<Pick<BumeranRequest, "wantsTitle" | "deadline">>;
+
 /**
  * Ofertas recientes de un portal agregador. `terms` son los puestos buscados. Con `abort`, los pedidos se cortan
  * (y no sale ninguno más) cuando se corta la búsqueda que los pidió; pasarlo solo si nadie más espera estos pedidos.
+ * `options` es lo que necesita Bumeran: su filtro de puestos y cuándo se le corta el tiempo a la búsqueda.
  */
-export async function fetchAggregator(source: AggregatorSource, terms: string[], abort?: AbortSignal): Promise<IngestedJob[]> {
+export async function fetchAggregator(
+    source: AggregatorSource,
+    terms: string[],
+    abort?: AbortSignal,
+    options: AggregatorOptions = {}
+): Promise<IngestedJob[]> {
     const getJson: GetJson = (url) => getJsonFrom(url, abort);
     switch (source) {
         case "remotive":
@@ -762,6 +795,19 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[],
             const jobs = await fetchComputrabajo(terms, (url) => getText(url, abort));
             // Un detalle que no llegó solo deja afuera esa oferta; si fue por el corte, lo que hay está incompleto
             abort?.throwIfAborted();
+            return compact(jobs.map(job));
+        }
+        case "bumeran": {
+            const { wantsTitle, deadline } = options;
+            // Pide un detalle por aviso: sin saber cuáles son de los puestos buscados no se pide ninguno
+            if (!wantsTitle) throw new Error("Bumeran necesita el filtro de puestos");
+            const jobs = await fetchBumeran(terms, {
+                post: postTo,
+                get: (url, headers, signal) => getJsonFrom(url, signal, headers),
+                wantsTitle,
+                signal: abort,
+                deadline,
+            });
             return compact(jobs.map(job));
         }
     }

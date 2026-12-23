@@ -15,6 +15,12 @@ describe("applyModeForUrl", () => {
         expect(applyModeForUrl("https://www.bumeran.com.ar/empleos/dev-1.html")).toBe("UNSUPPORTED");
     });
 
+    it("Bumeran y ZonaJobs los envía el usuario", () => {
+        for (const url of ["https://www.bumeran.com.ar/empleos/dev-1118498914.html", "https://www.zonajobs.com.ar/empleos/dev-1234567.html"]) {
+            expect(applyModeForUrl(url), url).toBe("UNSUPPORTED");
+        }
+    });
+
     it("marca como manuales LinkedIn e Indeed, donde el agente no postula", () => {
         expect(applyModeForUrl("https://www.linkedin.com/jobs/view/1/")).toBe("UNSUPPORTED");
         expect(applyModeForUrl("https://ar.indeed.com/viewjob?jk=1")).toBe("UNSUPPORTED");

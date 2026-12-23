@@ -28,8 +28,8 @@ export type SearchRules = Pick<SearchSettings, "autoApproveMinScore" | "minSalar
 
 export const SEARCH_DEFAULTS: Omit<SearchSettings, "lastRunAt" | "lastResult"> = {
     enabled: false,
-    // Computrabajo es solo para Argentina y se postula a mano: cada usuario lo marca si le sirve
-    sources: AGGREGATOR_SOURCES.filter((source) => source !== "computrabajo"),
+    // Computrabajo y Bumeran son para Argentina y se postulan a mano: cada usuario los marca si le sirven
+    sources: AGGREGATOR_SOURCES.filter((source) => source !== "computrabajo" && source !== "bumeran"),
     atsBoards: [],
     minScore: 40,
     maxPerRun: 40,
