@@ -14,6 +14,8 @@ const db = vi.hoisted(() => ({
 const create = vi.hoisted(() => vi.fn());
 const fetchAggregator = vi.hoisted(() => vi.fn());
 const fetchAtsBoard = vi.hoisted(() => vi.fn());
+// Por defecto devuelve la empresa como está: las pruebas no dependen del directorio real
+const canonicalBoard = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
@@ -46,6 +48,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 }));
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
+vi.mock("./employers", () => ({ canonicalBoard }));
 
 import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
 
@@ -76,6 +79,7 @@ const job = (id: string, fields: Record<string, unknown>) => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    canonicalBoard.mockImplementation(async (board) => board);
     classified.roleName = "Full Stack Developer";
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
@@ -955,6 +959,19 @@ describe("runJobSearch", () => {
             db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown; OR?: unknown } }) =>
                 where.status || !where.OR ? [saved] : []
             );
+
+        it("pide la empresa como la escribe el directorio, y dos escrituras comparten el pedido", async () => {
+            canonicalBoard.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: null });
+            const cache = new Map();
+
+            const first = await runJobSearch("profile-1", { ...ats, atsBoards: ["ashby:deepl"] }, cache);
+            await runJobSearch("profile-2", { ...ats, atsBoards: ["ashby:DEEPL"] }, cache);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+            expect(fetchAtsBoard).toHaveBeenCalledWith("ashby", "DeepL", undefined);
+            expect(Object.keys(first.bySource)).toEqual(["ashby:deepl"]);
+        });
 
         it("no vuelve a crear ni cierra la oferta que ya estaba guardada en minúsculas", async () => {
             savedInAccount();

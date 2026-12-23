@@ -13,6 +13,7 @@ import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { companyKey as companyKeyOf } from "./company";
+import { canonicalBoard } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
@@ -263,7 +264,9 @@ export async function runJobSearch(
     const aggregators = settings.sources.filter((source): source is AggregatorSource =>
         (AGGREGATOR_SOURCES as readonly string[]).includes(source)
     );
-    const boards = settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null);
+    // Cada empresa, escrita como la tiene el directorio: la API de algunos ATS distingue mayúsculas y lo guardado
+    // en minúsculas se arregla solo. Va antes de armar la clave del caché, para que dos escrituras compartan pedido
+    const boards = await Promise.all(settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null).map(canonicalBoard));
     const requestSignal = opts.abortRequests ? opts.signal : undefined;
     /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
     const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>

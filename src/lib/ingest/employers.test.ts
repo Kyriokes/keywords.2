@@ -1,0 +1,90 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("server-only", () => ({}));
+// Un directorio de ejemplo en lugar del real: así las pruebas de carga no dependen de qué empresas haya hoy
+const directory = vi.hoisted(() => ({
+    rows: [
+        ["ashby", "DeepL", "DeepL"],
+        ["greenhouse", "despegar", "Despegar"],
+        ["lever", "Twin", "Twin Labs"],
+        ["lever", "twin", "Twin Labs"],
+        ["lever", "acme@eu", "Mercado Libre S.R.L."],
+        ["workable", "meli", "MercadoLibre"],
+    ],
+}));
+vi.mock("@/data/employers.json", () => ({ default: directory }));
+
+import { canonicalBoard, employersByName, rankEmployers, searchEmployers, type Employer } from "./employers";
+import { parseAtsBoard } from "./sources";
+
+const employer = (name: string, board: string): Employer => ({ source: "lever", board, name, follow: `lever:${board}` });
+
+const rows: Employer[] = [
+    employer("Grupo Despegar", "grupodespegar"),
+    employer("Nodespe", "nodespe"),
+    employer("Despegar Viajes", "despegarviajes"),
+    employer("Despegar", "despegar"),
+    employer("Globant", "globant"),
+    employer("Ualá", "uala"),
+];
+const names = (found: Employer[]) => found.map((item) => item.name);
+
+describe("rankEmployers", () => {
+    it("ordena: empieza con, una palabra empieza con y contiene", () => {
+        expect(names(rankEmployers(rows, "despe"))).toEqual(["Despegar", "Despegar Viajes", "Grupo Despegar", "Nodespe"]);
+    });
+
+    it("el nombre exacto va primero", () => {
+        const exact = [employer("Data Labs", "datalabs"), employer("Big Data", "bigdata"), employer("Data", "data")];
+        expect(names(rankEmployers(exact, "data"))).toEqual(["Data", "Data Labs", "Big Data"]);
+    });
+
+    it("no distingue mayúsculas ni acentos", () => {
+        const expected = rankEmployers(rows, "despegar");
+        expect(expected[0].name).toBe("Despegar");
+        expect(rankEmployers(rows, "DESPEGAR")).toEqual(expected);
+        expect(rankEmployers(rows, "  despegár ")).toEqual(expected);
+        expect(names(rankEmployers(rows, "uala"))).toEqual(["Ualá"]);
+    });
+
+    it("con menos de 2 caracteres no busca", () => {
+        expect(rankEmployers(rows, "d")).toEqual([]);
+        expect(rankEmployers(rows, " d  ")).toEqual([]);
+        expect(rankEmployers(rows, "")).toEqual([]);
+    });
+
+    it("respeta el límite", () => {
+        expect(rankEmployers(rows, "despe", 2)).toHaveLength(2);
+        expect(rankEmployers(rows, "despe", 0)).toEqual([]);
+    });
+});
+
+describe("directorio", () => {
+    it("searchEmployers devuelve la empresa con lo que hay que seguir", async () => {
+        expect(await searchEmployers("despe")).toEqual([
+            { source: "greenhouse", board: "despegar", name: "Despegar", follow: "greenhouse:despegar" },
+        ]);
+    });
+
+    it("employersByName junta las distintas escrituras del nombre", async () => {
+        expect((await employersByName("mercado libre")).map((item) => item.follow)).toEqual(["lever:acme@eu", "workable:meli"]);
+        expect(await employersByName("Mercado")).toEqual([]);
+        expect(await employersByName("  ")).toEqual([]);
+    });
+
+    const canonical = async (value: string) => (await canonicalBoard(parseAtsBoard(value)!)).board;
+
+    it("canonicalBoard corrige las mayúsculas sin cambiar la identidad", async () => {
+        expect(await canonicalBoard(parseAtsBoard("ashby:deepl")!)).toEqual({ source: "ashby", board: "DeepL", key: "ashby:deepl" });
+        expect(await canonical("lever:ACME@EU")).toBe("acme@eu");
+    });
+
+    it("canonicalBoard deja igual lo que no está, lo ambiguo y lo que ya está bien escrito", async () => {
+        expect(await canonical("ashby:Otra")).toBe("Otra");
+        expect(await canonical("greenhouse:DeepL")).toBe("DeepL"); // en otro ATS no vale
+        expect(await canonical("lever:TWIN")).toBe("TWIN"); // hay "Twin" y "twin"
+        expect(await canonical("lever:twin")).toBe("twin");
+        expect(await canonical("lever:Twin")).toBe("Twin");
+        expect(await canonical("lever:acme")).toBe("acme"); // "acme@eu" es otra empresa
+    });
+});
