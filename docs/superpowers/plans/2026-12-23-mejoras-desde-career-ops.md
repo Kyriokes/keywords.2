@@ -1,4 +1,4 @@
-# Mejoras de KeyWords a partir de career-ops: Implementation Plan
+# Mejoras de KeyWords a partir de career-ops y otros proyectos abiertos: Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -29,6 +29,21 @@ git clone --depth 1 https://github.com/career-ops-hq/career-ops
 
 Si el clon trae otro commit, los nombres de archivo pueden haber cambiado: buscá la función por nombre. En el plan, `co:archivo` quiere decir "archivo de career-ops".
 
+**Otros proyectos de referencia.** Salen de barrer unos 1.800 repos de GitHub (2026-12-23). De todos se leyó el archivo de licencia; el código, solo en las partes que se citan. Cloná únicamente el que pida la tarea, siempre fuera de la carpeta de KeyWords, y **no ejecutes su código**.
+
+| Prefijo | Repo | Commit | Licencia | Para qué |
+|---|---|---|---|---|
+| `fh:` | `strelov1/freehire` (Go, pesa 174 MB) | `059c74b` | MIT | Bumeran, HiringRoom, Pandapé, Teamtailor, Breezy, WWR; seguimiento; mails |
+| `as:` | `kalil0321/ats-scrapers` | `4432550` | MIT | Listas de empresas por ATS |
+| `jf:` | `SebastianAsprino/jobfilter` (TypeScript, en castellano) | `6d9a656` | MIT | Reconocer la misma vacante con el texto retocado |
+| `jr:` | `maccydee/job-radar` | `d1f6083` | MIT | `docs/PLATFORMS.md`: rarezas de 23 portales, probadas en vivo |
+| `ja:` | `danielhagever/job-board-apis` | `dec9974` | MIT | Pedidos de ejemplo de 18 ATS |
+| `oo:` | `averatec0773/offeros` (TypeScript) | `c52984f` | Apache-2.0 | Respuestas con cita comprobada |
+| `pe:` | `natayadev/portales-empleo` | `aeb462e` | MIT | Empresas argentinas con HiringRoom |
+| `pg:` | `seojoonkim/prompt-guard` | `595a684` | MIT | Frases de inyección en castellano |
+
+`fh:` está en Go: se lleva la regla y se reescribe en TypeScript, no se copia el archivo.
+
 ### Qué se comprobó y qué no
 
 **Comprobado:** se leyó el código de los dos repos, se contó el directorio de empresas y, en `b0c53cc`, `pnpm test` pasó completo (98 archivos, 1510 tests) y `pnpm exec tsc --noEmit` no dio errores.
@@ -37,14 +52,19 @@ Si el clon trae otro commit, los nombres de archivo pueden haber cambiado: busc�
 
 | Suposición | De dónde sale | Tarea |
 |---|---|---|
-| Ashby distingue mayúsculas en el nombre de la empresa | `co:lib/ats-board-url.mjs`, `co:discover-ats.mjs` | 1.1 |
+| Ashby distingue mayúsculas en el nombre de la empresa. **Dudoso:** `as:` guarda las empresas de Ashby en minúsculas, 360 de las 384 que career-ops tiene con mayúsculas | `co:lib/ats-board-url.mjs`, `co:discover-ats.mjs` | 1.1 |
+| Lever distingue mayúsculas (`Expana` da 200 y `expana` 404) | `jr:docs/PLATFORMS.md`, probado por ellos | 1.1 |
+| SmartRecruiters distingue mayúsculas | Nadie lo dice; el 90% de sus empresas en el directorio lleva alguna | 1.1 |
 | Greenhouse EU responde en la misma API que el resto | `co:providers/greenhouse.mjs` | 1.2 |
-| El RSS de Teamtailor trae la descripción | Nadie: career-ops no la lee y sus fixtures no la tienen | 3.2 |
-| La página de una oferta de Breezy trae la descripción en JSON-LD | Nadie: career-ops solo lee la lista | 3.3 |
+| El RSS de Teamtailor trae la descripción | `jr:docs/PLATFORMS.md` dice que sí | 3.2 |
+| La página de una oferta de Breezy trae la descripción en JSON-LD | `fh:internal/ingest/sources/ats/breezy.go` y `jr:` la leen de ahí | 3.3 |
+| Bumeran y ZonaJobs responden a su búsqueda sin sesión | `fh:internal/ingest/sources/bumeran.go`, probado por ellos el 2026-10-27 | 3.6 |
+| HiringRoom responde a su paginador sin sesión | `fh:internal/ingest/sources/hiringroom.go`, probado por ellos el 2026-10-15 | 3.7 |
+| El `robots.txt` de `api.smartrecruiters.com` solo permite a LinkedIn | `ja:README.md` | 3.5 |
 
 ### Errores actuales de KeyWords encontrados en el análisis
 
-1. **Mayúsculas:** `parseAtsBoard` (`src/lib/ingest/sources.ts:504`), `suggestAtsBoards` (`src/lib/ingest/boards.ts:48`) y `src/lib/validation.ts:283` pasan la empresa a minúsculas. Si Ashby distingue, fallan 385 de las 4.037 empresas de Ashby del directorio. → Tarea 1.1
+1. **Mayúsculas:** `parseAtsBoard` (`src/lib/ingest/sources.ts:504`), `suggestAtsBoards` (`src/lib/ingest/boards.ts:48`) y `src/lib/validation.ts:283` pasan la empresa a minúsculas. El caso más firme es **Lever**: 149 de sus 2.154 empresas en el directorio de career-ops llevan mayúsculas y hoy no se pueden seguir. Ashby (384 de 4.037) es dudoso y SmartRecruiters está sin comprobar. → Tarea 1.1
 2. **Entrevistas que desaparecen de las estadísticas:** `buildFunnel` y `rankSources` (`src/lib/stats/searchStats.ts`) cuentan solo las que están *hoy* en `INTERVIEW`. Una entrevista que terminó en rechazo deja de contar. → Tarea 4.1
 3. **Avisos cerrados que quedan en la cola:** `closeMissingBoardOffers` solo revisa las empresas seguidas. → Tarea 2.2
 4. **Texto oculto:** `src/lib/ingest/html.ts` conserva el HTML oculto y los caracteres invisibles de los avisos, que después leen la IA y el agente. → Tarea 2.1
@@ -81,6 +101,10 @@ Valen para todas las tareas.
 - `co:posting-guard.mjs` es a su vez un port de `MadsLorentzen/ai-job-search` (MIT): se acreditan los dos.
 - Directorio de empresas (`co:employers/`): **CC BY 4.0**. Hay que mostrar en la UI y en el aviso: "Employer registry by the career-ops contributors, CC BY 4.0, https://github.com/career-ops-hq/career-ops". Copiar también `co:employers/THIRD_PARTY_NOTICES.md`, que cubre listas de terceros.
 
+- Otros proyectos: ver la tabla de la sección 1. Al portar código, sumar su aviso completo a `THIRD_PARTY_NOTICES.md`. `offeros` es Apache-2.0: además hay que indicar qué se cambió.
+- Las listas de `as:ats-companies/` van con el aviso MIT del repo (© 2026 Kalil Bouzigues).
+- **No usar:** los datos de `colophon-group/jobseek` (código MIT, pero ofertas CC BY-NC) ni código de repos GPL, AGPL o sin licencia, aunque sirvan de inspiración.
+
 ### Ciclo de cada tarea
 
 Los pasos de cada tarea dicen qué test escribir y qué implementar. El ciclo es siempre este:
@@ -111,11 +135,13 @@ Los casos que más probablemente rompan algo sin que un test obvio los agarre. C
 |---|---|---|
 | **1. Empresas** | Seguir una empresa escribiendo su nombre. Es la mejora con más valor por esfuerzo. | - |
 | **2. Calidad** | Menos avisos muertos, repetidos o engañosos; match más justo | 1 (solo 2.5) |
-| **3. Fuentes** | Unas 6.700 empresas más y dos portales remotos | 1 |
+| **3. Fuentes** | Unas 11.400 empresas más, dos portales remotos y los portales argentinos Bumeran, ZonaJobs y HiringRoom | 1 |
 | **4. Después de enviar** | Seguimientos, respuestas y entrevistas en un solo lugar | - |
 | **5. CV y entrevistas** | CV y cartas verificados; preparación con historias propias | 2.1 (5.4), 2.3 (5.1), 2.6 y 4.6 (5.5) |
 | **6. Aprender** | Saber si el match predice entrevistas y qué ajustar | 4.1 y 4.2, varias semanas de datos; 1.4 (6.4) |
 | **7. Opcionales** | Sueldos, importación, captura, contactos | según el caso |
+
+**3.6 y 3.7 se pueden adelantar** apenas termine la Fase 1 si el usuario busca sobre todo en Argentina.
 
 La 4 se puede hacer antes que la 2 y la 3 si lo que más frena es la falta de respuestas. La tarea **4.1 conviene adelantarla en cualquier caso**: guarda el historial de estados, y lo que no se registra hoy no se recupera.
 
@@ -142,14 +168,17 @@ export function parseAtsBoard(value: string): AtsBoard | null;
 
 - [ ] **Verificar con la API real** y anotar el resultado en el PR:
   ```bash
-  for b in DeepL deepl; do curl -s -o /dev/null -w "$b %{http_code}\n" "https://api.ashbyhq.com/posting-api/job-board/$b"; done
+  for b in Expana expana; do echo "lever $b $(curl -s "https://api.lever.co/v0/postings/$b?mode=json" | wc -c)"; done
+  for b in DeepL deepl; do echo "ashby $b $(curl -s "https://api.ashbyhq.com/posting-api/job-board/$b" | wc -c)"; done
+  for b in 01Systems 01systems; do echo "smartrecruiters $b $(curl -s "https://api.smartrecruiters.com/v1/companies/$b/postings" | wc -c)"; done
   ```
-  Si las dos dan 200 con las mismas ofertas, Ashby no distingue: saltar el resto de esta tarea, dejar `parseAtsBoard` como está y guardar el directorio (1.3) en minúsculas. En ese caso `key` es igual a `${source}:${board}`.
+  Comparar el **contenido**, no el código: Ashby y SmartRecruiters pueden responder 200 con la lista vacía para una empresa que no existe (`jr:docs/PLATFORMS.md`). La tarea se hace si **alguno** de los tres distingue; conservar las mayúsculas no molesta a los demás. Si ninguno distingue, saltar el resto y guardar el directorio (1.3) en minúsculas.
 - [ ] Tests:
   - `parseAtsBoard("Ashby:DeepL")` → `{ source: "ashby", board: "DeepL", key: "ashby:deepl" }`.
   - `atsBoardFromUrl("https://jobs.ashbyhq.com/DeepL/123")` → `"ashby:DeepL"`.
   - `suggestAtsBoards` no sugiere `ashby:DeepL` si ya se sigue `ashby:deepl`.
   - El esquema de `atsBoards` conserva `ashby:DeepL` y deja una sola entrada entre `ashby:DeepL` y `ashby:deepl`.
+  - Lo mismo con Lever: `parseAtsBoard("lever:Expana")` → `board: "Expana"`, y `fetchAtsBoard` pide `/v0/postings/Expana`.
   - `run.test.ts`: con `atsBoards: ["ashby:DeepL"]` y una oferta guardada `ashby:deepl:1`, la oferta `1` no se crea de nuevo; si falta en dos corridas seguidas se cierra; si está publicada, no.
   - La caché de una búsqueda no comparte respuesta entre `ashby:DeepL` y `ashby:deepl`: si comparte, quien lo tiene mal escrito le rompe la búsqueda al otro.
 - [ ] Implementar. `SearchRun.bySource`, el prefijo de `externalId` y `openIds` usan `key`; la clave de `FetchCache` y de `ListingStore` usa `${source}:${board}` exacto.
@@ -176,6 +205,8 @@ export function parseAtsBoard(value: string): AtsBoard | null;
 
 **Datos:** `co:employers/boards/<ats>/<inicial>.ndjson`. Sin las retiradas quedan 21.136 empresas en los 5 ATS actuales: greenhouse 6.569, smartrecruiters 5.185, ashby 4.037, workable 3.191, lever 2.154. En formato compacto, con las 6.678 de la Fase 3 incluidas, pesa 1,3 MB (0,36 MB comprimido). El campo de país está vacío en todas: **no ofrecer filtro por país**.
 
+**Segunda lista:** `as:ats-companies/<ats>.csv` (`name,slug,url`). Sumada a la de career-ops sin repetir, los 5 ATS actuales pasan de 21.135 a **33.525** empresas, y los 3 de la Fase 3 de 6.678 a **11.461**. No se midió cuántas siguen activas: las muertas se detectan en 1.4. Si una empresa está en las dos, gana la fila de career-ops, que conserva las mayúsculas; `as:` las pierde en Ashby.
+
 **Decisión:** JSON versionado en el repo y cargado con `import()` solo en el servidor. Son datos de referencia que cambian poco: no justifican una tabla.
 
 **Interfaces, produces:**
@@ -188,13 +219,13 @@ export async function employersByName(name: string): Promise<Employer[]>;       
 export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard>;                     // corrige mayúsculas
 ```
 
-- [ ] Script `npx tsx scripts/import-employers.ts <ruta-a-career-ops>`: descarta filas con `retired`, valida con `/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/`, agrega `@eu` a las filas de Lever con `region: "eu"`, ordena por `source` y `board` y escribe `{ version: <commit>, rows: [[source, board, name], …] }`. Solo los ATS de `ATS_SOURCES`. Imprime cuántas quedaron por ATS.
+- [ ] Script `npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers>` (el slug de `as:` puede venir codificado, como `marathon%20fusion`: decodificarlo y descartar el que no pase la validación): descarta filas con `retired`, valida con `/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/`, agrega `@eu` a las filas de Lever con `region: "eu"`, ordena por `source` y `board` y escribe `{ version: <commit>, rows: [[source, board, name], …] }`. Solo los ATS de `ATS_SOURCES`. Imprime cuántas quedaron por ATS.
 - [ ] Tests con 6 filas de ejemplo, sin el JSON real:
   - `"despe"` → Despegar primero; `"DESPEGAR"` y `"despegár"` dan lo mismo.
   - Orden: nombre exacto, empieza con, una palabra empieza con, contiene.
   - Menos de 2 caracteres → `[]`.
   - `canonicalBoard` de `ashby:deepl` → `board: "DeepL"`; si no está en el directorio, o hay dos que solo difieren en mayúsculas, vuelve igual.
-- [ ] Un test sobre el JSON real: todas las filas pasan `parseAtsBoard` y hay más de 20.000.
+- [ ] Un test sobre el JSON real: todas las filas pasan `parseAtsBoard` y hay más de 30.000. Volver a medir el peso: antes de sumar `as:` eran 1,3 MB.
 - [ ] En `run.ts`, resolver cada empresa seguida con `canonicalBoard` antes de pedirla: arregla solas las que hoy están guardadas en minúsculas.
 - [ ] Comprobar con `pnpm build` que el JSON no entra en el bundle del cliente.
 - [ ] Commit: `feat(busqueda): directorio de empresas de career-ops`
@@ -278,6 +309,7 @@ export function guardPosting(raw: string, format: "html" | "text"): { text: stri
   - `run.test.ts`: con match alto y autoaprobación activa, una oferta con `INSTRUCTION` entra como `READY`.
 - [ ] Aplicarlo en los dos caminos de entrada: `job()` para la búsqueda y `createApplicationForProfile` para lo pegado o cargado por MCP.
 - [ ] `get_application` devuelve `postingWarnings`; la tarjeta de la cola muestra "Este aviso trae texto dirigido a una IA".
+- [ ] Sumar las frases en castellano de `pg:scripts/detect.py` (buscar `Spanish patterns`), reescritas en tiempo lineal y con un test de aviso normal por cada una: "ignora" u "olvida" solos no alcanzan para marcar.
 - [ ] Commit: `feat(busqueda): limpia el texto oculto de los avisos y marca los que le hablan a la IA`
 
 ### Tarea 2.2: Detectar cualquier oferta cerrada
@@ -354,6 +386,8 @@ export const CROSSLIST_THRESHOLD = 0.92;
 
 - [ ] Tests de `findRepost`: los cuatro criterios por separado; dos avisos vistos el mismo día → `null`; dos fuentes distintas → `null`.
 - [ ] Tests de la huella: el mismo aviso con otro nombre de empresa supera 0,92; dos avisos distintos no; un texto corto → `""` y nunca coincide. Implementar el hash sin literales `0n`: dos enteros de 32 bits.
+- [ ] **Texto retocado:** comparar la huella con el método de `jf:src/lib/server/features/companies/same-vacancy.ts` (grupos de 3 palabras y Jaccard) sobre 20 pares reales. Según su autor, dos vacantes distintas de una misma empresa dan hasta 0,21, la misma retocada cerca de 0,7 y la copia exacta 1. Quedarse con el que mejor separe; no implementar los dos. Entre avisos sin nombre de empresa, el mismo título no alcanza.
+- [ ] Nota "Búsqueda permanente" si el texto dice "banco de talentos", "base de datos de candidatos", "futuras búsquedas", "talent pool" o "future opportunities" (lista en inglés: `fh:internal/job/jobreality/dictionary.go`). Es un dato, no frena nada.
 - [ ] Una republicada suma la nota "Publicada N veces en 90 días": es un dato, no frena nada. Una copia suma la advertencia "Parece la misma oferta que <empresa>", que sí frena la aprobación automática.
 - [ ] No usar "fantasma" ni "ghost" en la UI: una búsqueda reabierta da la misma señal.
 - [ ] Commit: `feat(busqueda): avisa si una oferta es republicada o copia de otra`
@@ -422,6 +456,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 **Files:** Create `src/lib/ingest/ats/teamtailor.ts`, su test y su fixture. Referencia: `co:providers/teamtailor.mjs`.
 
 - Pedido: `https://{empresa}.teamtailor.com/jobs.rss`, de a 100 con `?offset=100` (`?page=` se ignora). Tope: 5 páginas.
+- Usar `jobs.rss` y no `jobs.json`: solo el RSS trae `remoteStatus`, que separa remoto de híbrido (`jr:docs/PLATFORMS.md`). También acepta `per_page`.
 - [ ] **Verificar primero** si cada `<item>` trae `<description>`. Si no, pedir el detalle (hasta 40 por empresa, como SmartRecruiters) solo en `{empresa}.teamtailor.com` y leer el `JobPosting` del JSON-LD. Si tampoco está ahí, no incorporar Teamtailor y anotarlo en este plan.
 - [ ] Tests: ciudad, país y `remoteStatus` (`fully`, `hybrid`, `none`) terminan en `location`; una página sin `</channel>` es una falla y no una lista vacía; una segunda página fallida deja `openIds: null`, para que no se cierre nada.
 - [ ] Commit: `feat(busqueda): empresas de Teamtailor`
@@ -431,7 +466,8 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 **Files:** Create `src/lib/ingest/ats/breezy.ts`, su test y su fixture. Referencia: `co:providers/breezy.mjs`.
 
 - Pedido: `https://{empresa}.breezy.hr/json`: `name`, `url`, `location` (`is_remote`, `remote_details.value`), `published_date`. **La lista no trae descripción.**
-- [ ] **Verificar primero** que la página de la oferta tenga la descripción en JSON-LD. Si no la tiene, no incorporarlo y anotarlo.
+- `is_remote` también es verdadero en puestos híbridos: el dato bueno es `remote_details.value`. Una empresa inexistente puede responder 200 con la lista vacía: no darla por muerta con eso solo.
+- [ ] **Verificar primero** que la página de la oferta tenga la descripción en JSON-LD (`fh:internal/ingest/sources/ats/breezy.go` la lee de ahí). Si no la tiene, no incorporarlo y anotarlo.
 - [ ] Filtrar por título **antes** de pedir detalles, y pedir 40 como máximo por empresa.
 - [ ] Tests: `openIds` sale de la lista completa aunque se pidan 40 detalles; un detalle fallido no corta los demás.
 - [ ] Commit: `feat(busqueda): empresas de Breezy`
@@ -440,7 +476,7 @@ Cada tarea guarda una respuesta real recortada como fixture, sin datos personale
 
 **Files:** Modify `src/lib/ingest/sources.ts` (`AGGREGATOR_SOURCES`, `SOURCE_LABELS`, `fetchAggregator`) y `src/lib/validation.ts` (`sources` admite 10 y pasarían a ser 8). Test: `sources.test.ts` con dos fixtures. Referencia: `co:providers/weworkremotely.mjs`, `co:providers/workingnomads.mjs`.
 
-- We Work Remotely: `https://weworkremotely.com/remote-jobs.rss`. El título viene como "Empresa: Puesto".
+- We Work Remotely: `https://weworkremotely.com/remote-jobs.rss` trae solo las 100 más nuevas. Los RSS por categoría (`/categories/<slug>.rss`, listados al pie de `/remote-jobs`) no tienen ese tope: pedir los de las categorías que le sirven al usuario y no repetir por link. El título viene como "Empresa: Puesto". No leer `<country>`: es el país de la empresa (`fh:internal/ingest/sources/providers/weworkremotely.md`).
 - Working Nomads: `https://www.workingnomads.com/api/exposed_jobs/`. Array con `title`, `url`, `company_name`, `location`, `pub_date`, `description`.
 - [ ] Verificar los dos y revisar sus términos de uso. Si alguno pide citar la fuente, mostrarlo.
 - [ ] Tests: "Acme: Dev: Backend" → empresa "Acme", puesto "Dev: Backend"; sin dos puntos → empresa `null`; `region` termina en `location`.
@@ -453,7 +489,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 
 | Fuente | Pedido | Por qué sí o no |
 |---|---|---|
-| HiringRoom | `{empresa}.hiringroom.com/jobs` | Fuerte en Argentina. Pide cuenta: siempre "la enviás vos". Referencia: `co:providers/hiringroom.mjs` |
+| Pandapé (el ATS de Computrabajo) | `POST {empresa}.pandape.computrabajo.com/ListVacancies` | Tiene empresas argentinas, pero muchas ya publican en Computrabajo: medir cuánto repite. Referencia: `fh:internal/ingest/sources/providers/pandape.md` |
 | Hacker News "Who is hiring" | `hn.algolia.com/api/v1/…` | Mensual. Texto libre: "Empresa \| Puesto \| Lugar" |
 | Remote.com | `apply.remote.com/api/public/jobs` | Tiene regiones de Latinoamérica |
 | BambooHR | `{empresa}.bamboohr.com/careers/list` + `/careers/{id}/detail` | Solo 92 empresas en el directorio |
@@ -461,6 +497,40 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 | Workday | API `cxs` | 3.544 empresas grandes, pero pide cuenta |
 
 - [ ] Correr la medición y mostrarle al usuario la tabla con los números. Cada fuente elegida se hace como 3.1 o 3.4.
+- [ ] **SmartRecruiters, que KeyWords ya usa:** leer `https://api.smartrecruiters.com/robots.txt`. Según `ja:`, solo permite al robot de LinkedIn. Mostrarle al usuario lo que dice y que decida si sigue. No sacarlo sin preguntar.
+
+### Tarea 3.6: Bumeran y ZonaJobs
+
+**Files:** Create `src/lib/ingest/bumeran.ts`, su test y sus fixtures. Modify `src/lib/ingest/sources.ts` (`AGGREGATOR_SOURCES`, `SEARCH_BY_TERM_SOURCES`, `SOURCE_LABELS`, `fetchAggregator`) y `src/lib/validation.ts` (tope de `sources`). Molde: `src/lib/ingest/computrabajo.ts`. Referencia: `fh:internal/ingest/sources/bumeran.go` y `providers/bumeran.md`.
+
+**Interfaces, produces:** `parseBumeranList(data: unknown): BumeranCard[]`, `parseBumeranDetail(data: unknown): { description: string; closed: boolean } | null` y `fetchBumeran(terms: string[], request): Promise<IngestedJob[]>`, con `BumeranCard = { id: string; title: string; company: string | null; location: string | null; workMode: "Remoto" | "Híbrido" | null; publishedAt: string | null }`.
+
+- Los dos sitios comparten las mismas ofertas: es **una** fuente, "Bumeran y ZonaJobs".
+- Lista: `POST https://www.bumeran.com.ar/api/avisos/searchV2?pageSize=100&page=0&sort=RECIENTES`, cabeceras `x-site-id: BMAR` y `Referer: https://www.bumeran.com.ar/empleos.html`, cuerpo `{"filtros":[],"query":"<término>","internacional":false}`.
+- Detalle: `GET https://www.bumeran.com.ar/api/candidates/fichaAvisoNormalizada/{id}`. El `detalle` de la lista viene sin espacios entre párrafos: no usarlo como descripción.
+- [ ] **Antes de escribir código, el usuario decide.** Mostrarle los términos de uso y el `robots.txt` de los dos sitios. No es una API publicada, y sin la cabecera `Referer` del propio sitio responde 403. Si no quiere seguir, cerrar la tarea y anotarlo.
+- [ ] Verificar con un término real que `query` filtre: freehire siempre lo manda vacío. Si no filtra, no incorporarla.
+- [ ] Tests: `confidencial: true` y "Importante Empresa de…" → `company: null`; `modalidadTrabajo: "Presencial"` → `workMode: null`, porque es el valor por defecto del formulario; sueldo menor a 100.000 → sin sueldo; `estado: "vencido"` o 404 → cerrada; una respuesta sin `content` → error, no lista vacía.
+- [ ] Los helpers actuales solo hacen GET: agregar a `sources.ts` `postTo(url: string, body: { json: unknown } | { form: Record<string, string> }, headers?: Record<string, string>, abort?: AbortSignal): Promise<unknown>`, con los mismos topes de tamaño, tiempo, redirecciones y pedidos por host que `getJsonFrom`. Tests: una respuesta demasiado grande y una redirección a otro sitio fallan.
+- [ ] Una página de lista por término, filtrar por título antes de pedir detalles, hasta 40 detalles por búsqueda y un pedido por segundo.
+- [ ] Apagada por defecto. `applyMode.ts` ya las marca como "la enviás vos": no cambiarlo.
+- [ ] Commit: `feat(busqueda): ofertas de Bumeran y ZonaJobs`
+
+### Tarea 3.7: Empresas de HiringRoom
+
+**Files:** Create `src/lib/ingest/ats/hiringroom.ts`, su test y sus fixtures; más lo que pide todo ATS nuevo (comienzo de la fase). Referencia: `fh:internal/ingest/sources/hiringroom.go`, sus fixtures en `testdata/hiringroom/` y `providers/hiringroom.md`.
+
+**Interfaces, produces:** `parseHiringRoomPage(data: unknown): { cards: HiringRoomCard[]; total: number }` y `parseHiringRoomVacancy(html: string): string | null`, con `HiringRoomCard = { id: string; title: string; location: string | null; workMode: string | null; seniority: string | null }`.
+
+- Lista: `POST https://{empresa}.hiringroom.com/jobs/getVacanciesForPortal/{página}` como formulario (con `postTo`, de la 3.6; si la 3.6 no se hizo, se crea acá), `selectedPage={página}&typePortal=external`. Devuelve `data.htmlContent` y `data.total_vacancies`. La página `/jobs` muestra solo las primeras 20.
+- Detalle: `/jobs/get_vacancy/{id}`; el texto está en los `div.job-description-content`, cada uno después de un `h6`.
+- Sin fecha exacta: la tarjeta dice "Hace 7 meses". Descartar las de más de 90 días, porque hay avisos listados desde hace años.
+- Empresas de arranque: las 23 de `pe:README.md`, entre ellas Banco Patagonia, KPMG, Frávega, La Nación y Flybondi. Agregarlas al directorio con su nombre. El usuario puede sumar otras pegando el link.
+- [ ] Verificar con 3 de esas empresas, y leer sus términos de uso.
+- [ ] Tests con fixture: las etiquetas vienen dos veces por tarjeta (escritorio y celular) y se leen una; si lo leído no llega a `total_vacancies`, `openIds: null`, para que no se cierre nada; `data.total_vacancies` nulo → error; "Postulación en base" sin texto → se salta.
+- [ ] Aviso repetido con Bumeran: parte de las ofertas de HiringRoom también se publica ahí. Comprobar que el dedupe por empresa y título deje una sola.
+- [ ] `applyMode.ts` ya la marca como "la enviás vos": no cambiarlo.
+- [ ] Commit: `feat(busqueda): empresas de HiringRoom`
 
 ---
 
@@ -548,6 +618,7 @@ export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ c
 
 **Reglas del texto:** primer mensaje de 3 o 4 oraciones y menos de 150 palabras, con puesto, fecha y **un** dato del CV que sirva para ese puesto. El segundo, de 2 o 3 oraciones con otro ángulo. Prohibido: "just checking in", "touching base", "circling back", "quería saber si hay novedades". En el idioma del aviso y con asunto.
 
+- La apertura cambia si ya hubo entrevista: "hablamos el…" en vez de "me postulé el…". Si no hay un dato del CV que sirva, esa oración se omite, no se rellena (`fh:internal/application/followup/`).
 - [ ] Tests de `reviewFollowUp`: marca frases prohibidas, más de 150 palabras, tecnologías que no están en el CV y corchetes sin completar (`[Nombre]`).
 - [ ] UI: texto editable con "Copiar". Si hay mail de contacto, link `mailto:`. No existe un botón "Enviar".
 - [ ] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
@@ -567,6 +638,7 @@ export function matchReply(text: string, sent: { id: string; company: string | n
 
 - [ ] Frases en castellano y en inglés: "lamentamos informarte", "decidimos avanzar con otros candidatos", "unfortunately", "not to move forward"; "nos gustaría coordinar una entrevista", "schedule a call"; "recibimos tu postulación", "thank you for applying".
 - [ ] Tests: "unable to offer you the position" → `REJECTION`, no `OFFER`; un acuse que dice "if selected for an interview" → `RECEIPT`; una sola postulación de esa empresa → `HIGH`; dos sin nombrar el puesto → las dos en `LOW`; "Meta" no coincide con "metadata".
+- [ ] El remitente no alcanza para saber la empresa: muchos mails salen de `ashbyhq.com` o `greenhouse-mail.io`. Test: "Thank you for applying to Greenhouse" no coincide con ninguna postulación por la marca del ATS. Lista de marcas: `atsPseudoNames` en `fh:internal/application/mailmatch/`.
 - [ ] **Siempre confirma el usuario**: se muestra "Parece un rechazo de Acme (Backend)" y elige. Recién ahí cambia el estado y se guarda un `REPLY`.
 - [ ] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
 - [ ] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
@@ -633,6 +705,7 @@ export function buildIcs(interview: IcsInput): string;
 
 - [ ] Tests: "reduje 40% los costos" sin ese número en el CV → `NUMBER`; "5 años de React" con "3 años de React" en el CV → `YEARS`; "Senior Developer" donde el CV dice "Developer" en la misma empresa → `TITLE`; el año de una empresa, el teléfono y "24/7" no se marcan; "40 %" y "40%" son iguales, y "1.000" y "1,000" también.
 - [ ] En cartas, suma advertencias a las que ya existen. En `record_result` con `cvVariant`, devuelve `factWarnings` y guarda igual: el usuario ya aprobó ese envío.
+- [ ] **Cita comprobada** (idea de `oo:apps/web/src/server/services/field-analysis-service.ts`): cuando la IA redacta una respuesta `ADAPT`, devuelve también la frase del CV en la que se apoya. `quoteIsInSource(quote: string, source: string): boolean` la busca en el CV, sin contar espacios, mayúsculas ni acentos. Si no está, la respuesta se marca "sin respaldo". Tests: cita exacta y cita con otro espaciado → `true`; cita inventada y cita vacía → `false`.
 - [ ] Herramienta `check_text` para que la skill verifique **antes** de mostrar el resumen.
 - [ ] Commit: `feat(cv): avisa si una carta o un CV adaptado dice algo que tu CV no respalda`
 
@@ -746,6 +819,7 @@ Ninguna es necesaria para las demás. **Preguntarle al usuario cuáles quiere** 
 | Capturar una oferta | Marcador o extensión que manda título, link y texto de la página abierta (Fase 4 del README) | `co:modes/capture.md` | Token propio y revocable, solo para cargar. El README nombra LinkedIn e Indeed: definir con el usuario si se permite capturar ahí a mano |
 | Conocidos en la empresa | Cruzar el CSV de contactos que el usuario exporta de LinkedIn | `co:linkedin-join.mjs`, `co:modes/contacto.md` | Son datos de terceros: leer en el navegador y no subir la lista |
 | Empresas nuevas para seguir | Sugerir empresas que recibieron inversión hace poco | `co:company-funded.mjs` | Solo sugerir las que estén en el directorio |
+| Preguntas repetidas | Reconocer que "Desired salary" y "Pretensión salarial" son la misma pregunta y reusar la respuesta | `fh:internal/dict/answertopic/` | El diccionario está en inglés: escribir el castellano. Solo reusar respuestas que dio el usuario |
 | Cambios en el aviso | Avisar si cambió el texto de una oferta con entrevista pendiente | `co:role-change-radar.mjs` | Usar la huella de 2.4 |
 
 ---
@@ -754,7 +828,7 @@ Ninguna es necesaria para las demás. **Preguntarle al usuario cuáles quiere** 
 
 | De career-ops | Motivo |
 |---|---|
-| Torre | Dejó de funcionar: la API responde 400 |
+| Torre | La API que usa career-ops responde 400. freehire lo lee por el sitemap, pero son 36 archivos y miles de páginas, y JobFilter lo descartó porque muchas ofertas vienen de otros portales |
 | Su Computrabajo | El de KeyWords está más completo |
 | Lectura de LinkedIn | Contradice la regla del producto |
 | Tracker en Markdown/TSV, CLI, actualizador, panel en Go, su web local | KeyWords ya tiene base de datos y web |
@@ -763,6 +837,18 @@ Ninguna es necesaria para las demás. **Preguntarle al usuario cuáles quiere** 
 | Reglas legales por país (`co:modes/oferta-signals/`, salvo 20 y 21) | Son de Norteamérica y vencen |
 | Portales de China, Alemania, Bélgica y otros mercados | Fuera de los puestos del usuario |
 | `co:learn.mjs` | KeyWords ya aprende de los descartes con confirmación |
+
+### De los otros proyectos
+
+| Proyecto | Motivo |
+|---|---|
+| JobSpy, AIHawk, Auto_job_applier_linkedIn y otros que leen LinkedIn o Indeed, o postulan solos | Contradicen las reglas del producto |
+| `Gsync/jobsync`, `applypack`, `ever-co/jobs`, `Resume-Matcher` | Licencia permisiva, pero son apps completas que se pisan con lo que KeyWords ya tiene o planea. Sirven para mirar pantallas (entrevistas y contactos de jobsync), no para copiar |
+| `FormFilla`, `neonwatty/job-apply-plugin` | Completan formularios de ATS que la skill del plugin ya sabe completar |
+| `0xrsydn/loker` | Buenas reglas de "desde qué país se puede postular", pero `eligibility.ts` ya cubre Argentina |
+| Diccionario de skills de freehire | De 16 términos en castellano probados, KeyWords ya tiene 15 (falta "calidad del dato", que se puede sumar a mano) |
+| `DaKheera47/job-ops`, `AienTech/dossier`, `offerPilot` | GitHub no les reconoce una licencia permisiva, o son AGPL |
+| Scrapers de Bumeran y Computrabajo "MIT" de Apify | El repo trae ejemplos para llamar a un servicio pago; el scraper no está |
 
 ## 6. Cierre de cada fase
 
