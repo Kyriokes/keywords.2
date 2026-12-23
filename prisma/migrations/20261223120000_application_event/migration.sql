@@ -42,7 +42,7 @@ WHERE j."appliedAt" IS NOT NULL
 -- De la entrevista o el rechazo solo se sabe el estado actual: la fecha es la del último cambio de la fila,
 -- aproximada, y siempre posterior al envío. Sin appliedAt el CASE da nulo y GREATEST lo ignora.
 INSERT INTO "ApplicationEvent" ("id", "type", "status", "actor", "approximate", "occurredAt", "applicationId")
-SELECT 'bf_status_' || j."id", 'STATUS', j."status", 'SYSTEM', true,
+SELECT 'bf_status_' || j."status" || '_' || j."id", 'STATUS', j."status", 'SYSTEM', true,
     GREATEST(
         LEAST(j."updatedAt", CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
         CASE WHEN j."appliedAt" IS NOT NULL
