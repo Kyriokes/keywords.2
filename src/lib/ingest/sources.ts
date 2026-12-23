@@ -407,7 +407,7 @@ export function parseLever(data: unknown, board: string): IngestedJob[] {
                 source: "lever",
                 externalId: atsId(board, item.id),
                 title: item.text,
-                company: board,
+                company: leverAccount(board),
                 url: item.hostedUrl,
                 applyUrl: str(item.applyUrl),
                 description: description || null,
@@ -502,16 +502,25 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
 
 export interface AtsBoard {
     source: AtsSource;
-    board: string; // como lo escribió el usuario o el directorio: es lo que se le pide a la API
+    board: string; // como lo escribió el usuario o el directorio: es lo que se le pide a la API (sin el "@eu")
     key: string; // `${source}:${board.toLowerCase()}`: identidad para comparar y guardar
 }
 
+/**
+ * Marca de las empresas que Lever aloja en Europa ("lever:acme@eu"): decide a qué host se le pide. Es parte de la
+ * identidad (acme y acme@eu son empresas distintas), pero no del nombre de la empresa.
+ */
+const LEVER_EU = /@eu$/i;
+const leverAccount = (board: string) => board.replace(LEVER_EU, "");
+
 /** "Ashby:DeepL" → { source: "ashby", board: "DeepL", key: "ashby:deepl" }; null si no es válido. */
 export function parseAtsBoard(value: string): AtsBoard | null {
-    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})$/i);
+    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})(@eu)?$/i);
     if (!match) return null;
     const source = match[1].toLowerCase() as AtsSource;
-    return { source, board: match[2], key: `${source}:${match[2].toLowerCase()}` };
+    if (match[3] && source !== "lever") return null;
+    const board = match[3] ? `${match[2]}@eu` : match[2];
+    return { source, board, key: `${source}:${board.toLowerCase()}` };
 }
 
 /**
@@ -809,7 +818,8 @@ export async function fetchAtsBoard(source: AtsSource, board: string, abort?: Ab
             return { jobs: parseGreenhouse(data, board), openIds: openIdsOf(source, board, postings, total) };
         }
         case "lever": {
-            const { data, postings } = await get(`https://api.lever.co/v0/postings/${name}?mode=json`);
+            const host = LEVER_EU.test(board) ? "api.eu.lever.co" : "api.lever.co";
+            const { data, postings } = await get(`https://${host}/v0/postings/${encodeURIComponent(leverAccount(board))}?mode=json`);
             return { jobs: parseLever(data, board), openIds: openIdsOf(source, board, postings) };
         }
         case "ashby": {

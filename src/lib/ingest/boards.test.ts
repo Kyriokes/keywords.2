@@ -14,7 +14,6 @@ describe("atsBoardFromUrl", () => {
     it("ignora los links que no dicen de qué empresa son", () => {
         // Los links cortos de Workable no traen la cuenta
         expect(atsBoardFromUrl("https://apply.workable.com/j/B289E00FD2/apply")).toBeNull();
-        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?for=acme&token=1")).toBeNull();
     });
 
     it("ignora otros portales y links inválidos", () => {
@@ -27,6 +26,42 @@ describe("atsBoardFromUrl", () => {
 describe("mayúsculas de la empresa", () => {
     it("el link conserva la escritura de la empresa", () => {
         expect(atsBoardFromUrl("https://jobs.ashbyhq.com/DeepL/123")).toBe("ashby:DeepL");
+    });
+});
+
+describe("Europa y links embebidos", () => {
+    it("los links europeos de Lever marcan la empresa con @eu", () => {
+        expect(atsBoardFromUrl("https://jobs.eu.lever.co/acme/1")).toBe("lever:acme@eu");
+        expect(atsBoardFromUrl("https://jobs.eu.lever.co/Acme/1/apply")).toBe("lever:Acme@eu");
+    });
+
+    it("Greenhouse en Europa usa la misma API, así que no lleva marca", () => {
+        expect(atsBoardFromUrl("https://job-boards.eu.greenhouse.io/acme/jobs/1")).toBe("greenhouse:acme");
+        expect(atsBoardFromUrl("https://boards.eu.greenhouse.io/acme/jobs/1")).toBe("greenhouse:acme");
+    });
+
+    it("saca la empresa de ?for= en los Greenhouse embebidos", () => {
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?for=acme&token=1")).toBe("greenhouse:acme");
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_board?for=Acme")).toBe("greenhouse:Acme");
+        expect(atsBoardFromUrl("https://job-boards.eu.greenhouse.io/embed/job_app?for=acme&token=1")).toBe("greenhouse:acme");
+    });
+
+    it("un embebido sin empresa o con una inválida no dice nada", () => {
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?token=1")).toBeNull();
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?for=")).toBeNull();
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/job_app?for=a%2Fb")).toBeNull();
+        expect(atsBoardFromUrl("https://boards.greenhouse.io/embed/otra_cosa?for=acme")).toBeNull();
+    });
+
+    it("el texto del link no elige la región", () => {
+        expect(atsBoardFromUrl("https://jobs.lever.co/acme@eu/1")).toBeNull();
+    });
+
+    it("la europea y la otra empresa del mismo nombre son distintas al sugerir", () => {
+        const links = ["https://jobs.eu.lever.co/acme/1"];
+
+        expect(suggestAtsBoards(links, ["lever:acme"])).toEqual([{ board: "lever:acme@eu", offers: 1 }]);
+        expect(suggestAtsBoards(links, ["lever:Acme@EU"])).toEqual([]);
     });
 });
 

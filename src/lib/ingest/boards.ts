@@ -6,10 +6,11 @@
 
 import { parseAtsBoard, type AtsSource } from "./sources";
 
-// Solo los dominios que leen las APIs de sources.ts (las variantes .eu usan otra API)
+// Solo los dominios que leen las APIs de sources.ts. Greenhouse en Europa responde en la misma API que el resto;
+// Lever usa otra, que se pide con "@eu" (ver abajo)
 const ATS_HOSTS: [RegExp, AtsSource][] = [
-    [/^(job-boards|boards)\.greenhouse\.io$/, "greenhouse"],
-    [/^jobs\.lever\.co$/, "lever"],
+    [/^(job-boards|boards)(\.eu)?\.greenhouse\.io$/, "greenhouse"],
+    [/^jobs(\.eu)?\.lever\.co$/, "lever"],
     [/^jobs\.ashbyhq\.com$/, "ashby"],
     [/^apply\.workable\.com$/, "workable"],
     [/^jobs\.smartrecruiters\.com$/, "smartrecruiters"],
@@ -17,6 +18,9 @@ const ATS_HOSTS: [RegExp, AtsSource][] = [
 
 /** Primeros tramos de ruta que no son el nombre de una empresa ("/embed/job_app", el link corto "/j/..."). */
 const NOT_A_BOARD = new Set(["embed", "j"]);
+
+/** Páginas de Greenhouse para incrustar en otro sitio: la empresa va en ?for= ("/embed/job_app?for=acme"). */
+const GREENHOUSE_EMBED = /^\/embed\/job_(app|board)\/?$/;
 
 /** "https://jobs.lever.co/Expana/123" → "lever:Expana" (como está escrita en el link); null si el link no es de una página de empleos conocida. */
 export function atsBoardFromUrl(url: string): string | null {
@@ -26,11 +30,16 @@ export function atsBoardFromUrl(url: string): string | null {
     } catch {
         return null;
     }
-    const source = ATS_HOSTS.find(([host]) => host.test(parsed.hostname.toLowerCase()))?.[1];
-    const board = parsed.pathname.split("/").filter(Boolean)[0];
-    if (!source || !board || NOT_A_BOARD.has(board.toLowerCase())) return null;
+    const host = parsed.hostname.toLowerCase();
+    const source = ATS_HOSTS.find(([pattern]) => pattern.test(host))?.[1];
+    if (!source) return null;
+    const embedded = source === "greenhouse" && GREENHOUSE_EMBED.test(parsed.pathname);
+    const board = embedded ? parsed.searchParams.get("for") : parsed.pathname.split("/").filter(Boolean)[0];
+    // La región la decide el dominio: un "@" que venga escrito en el link no es parte del nombre de una empresa
+    if (!board || board.includes("@") || NOT_A_BOARD.has(board.toLowerCase())) return null;
 
-    const valid = parseAtsBoard(`${source}:${board}`);
+    const region = host === "jobs.eu.lever.co" ? "@eu" : "";
+    const valid = parseAtsBoard(`${source}:${board}${region}`);
     return valid ? `${valid.source}:${valid.board}` : null;
 }
 

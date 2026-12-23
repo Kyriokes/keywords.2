@@ -897,3 +897,34 @@ describe("lo que publica hoy un board", () => {
         });
     });
 });
+
+describe("empresas de Lever en Europa", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("el sufijo @eu es parte de la identidad y se normaliza a minúsculas", () => {
+        expect(parseAtsBoard("lever:acme@eu")?.key).toBe("lever:acme@eu");
+        expect(parseAtsBoard(" Lever:Acme@EU ")).toEqual({ source: "lever", board: "Acme@eu", key: "lever:acme@eu" });
+        expect(parseAtsBoard("lever:acme")?.key).toBe("lever:acme");
+    });
+
+    it("el sufijo solo vale en Lever y es el único que se admite", () => {
+        for (const value of ["ashby:acme@eu", "greenhouse:acme@eu", "workable:acme@eu", "smartrecruiters:acme@eu"]) {
+            expect(parseAtsBoard(value)).toBeNull();
+        }
+        for (const value of ["lever:@eu", "lever:acme@us", "lever:acme@eu@eu", "lever:acme@evil.com", "lever:acme@"]) {
+            expect(parseAtsBoard(value)).toBeNull();
+        }
+    });
+
+    it("pide a la API europea sin el sufijo y lo conserva en la identidad, no en el nombre de la empresa", async () => {
+        const posting = { id: "AbC-1", text: "Full Stack Developer", hostedUrl: "https://jobs.eu.lever.co/Acme/AbC-1", descriptionPlain: "React" };
+        const fetchMock = vi.fn<typeof fetch>(async () => Response.json([posting]));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("lever", "Acme@eu");
+
+        expect(fetchMock.mock.calls[0][0]).toBe("https://api.eu.lever.co/v0/postings/Acme?mode=json");
+        expect(listing.jobs).toEqual([expect.objectContaining({ externalId: "acme@eu:AbC-1", company: "Acme" })]);
+        expect(listing.openIds).toEqual(["acme@eu:AbC-1"]);
+    });
+});

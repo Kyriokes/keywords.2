@@ -76,3 +76,13 @@ describe("linkKey", () => {
         expect(linkKey("")).toBe("");
     });
 });
+
+describe("linkKey con empresas europeas", () => {
+    it("el link del formulario de Lever EU es la misma oferta que la publicación que trae la API", () => {
+        expect(linkKey("https://jobs.eu.lever.co/acme/abc/apply?lever-source=LinkedIn")).toBe(linkKey("https://jobs.eu.lever.co/acme/abc"));
+    });
+
+    it("la misma ruta en Europa y fuera de Europa son ofertas distintas", () => {
+        expect(linkKey("https://jobs.eu.lever.co/acme/abc")).not.toBe(linkKey("https://jobs.lever.co/acme/abc"));
+    });
+});

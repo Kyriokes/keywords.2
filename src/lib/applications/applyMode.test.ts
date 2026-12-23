@@ -120,3 +120,16 @@ describe("isKnownFormDestination", () => {
         expect(isKnownFormDestination("no es un link", null)).toBe(false);
     });
 });
+
+describe("Europa y Greenhouse embebido", () => {
+    it.each([
+        "https://jobs.eu.lever.co/acme/1",
+        "https://job-boards.eu.greenhouse.io/acme/jobs/1",
+        "https://boards.eu.greenhouse.io/embed/job_app?for=acme&token=1",
+        "https://boards.greenhouse.io/embed/job_board?for=acme",
+    ])("%s se trata como el ATS de siempre", (url) => {
+        expect(applyModeForUrl(url)).toBe("EXTERNAL_FORM");
+        expect(applyDestination(url).knownAts).toBe(true);
+        expect(isKnownFormDestination(url, null)).toBe(true);
+    });
+});
