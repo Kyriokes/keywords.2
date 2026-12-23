@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const db = vi.hoisted(() => ({
@@ -31,6 +31,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 }));
 
 import { createApplicationForProfile, createApplicationFromWeb } from "./create";
+import { reachedInterview, recordStatusEvent } from "./events";
 
 /** Lo que el control de repetidas lee de las ofertas que el perfil ya tiene. */
 const inProfile = (...offers: { link?: string; applyUrl?: string; externalId?: string }[]) =>
@@ -401,5 +402,56 @@ describe("historial de una postulación que entra enviada", () => {
         await createApplicationForProfile("profile-1", { ...base, status });
 
         expect(events()).toEqual([]);
+    });
+});
+
+describe("historial de una postulación cargada con la fecha de hoy antes de las 12:00 UTC", () => {
+    // Una fecha sin hora se guarda a las 12:00 UTC: a la mañana todavía no llegó
+    const MORNING = new Date("2026-12-23T09:00:00.000Z");
+    const NOON = new Date("2026-12-23T12:00:00.000Z");
+    let saved: { type: string; status: string; occurredAt: Date }[] = [];
+
+    /** El historial como lo devuelve la base: por fecha; sin fecha propia, la del momento en que se anota. */
+    const ordered = () => [...saved].sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        vi.setSystemTime(MORNING);
+        saved = [];
+        db.applicationEvent.create.mockImplementation(async ({ data }) => {
+            saved.push({ ...data, occurredAt: data.occurredAt ?? new Date() });
+        });
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it("cargada como enviada, después entrevista y rechazo: la entrevista sigue contando", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "APPLIED", date: "2026-12-23" });
+        for (const status of ["INTERVIEW", "REJECTED"] as const) {
+            vi.advanceTimersByTime(60_000);
+            await recordStatusEvent(db as never, "app-1", status, "USER");
+        }
+
+        // La fecha de envío de la postulación queda como se cargó; solo el historial no se adelanta
+        expect(db.jobApplication.create.mock.calls[0][0].data.appliedAt).toEqual(NOON);
+        expect(saved[0].occurredAt).toEqual(MORNING);
+        expect(ordered().map((event) => event.status)).toEqual(["APPLIED", "INTERVIEW", "REJECTED"]);
+        expect(reachedInterview({ status: "REJECTED", events: ordered() })).toBe(true);
+    });
+
+    it("cargada directamente en entrevista: el envío queda antes que la entrevista", async () => {
+        await createApplicationFromWeb("profile-1", { ...base, status: "INTERVIEW", date: "2026-12-23" });
+
+        expect(db.jobApplication.create.mock.calls[0][0].data.appliedAt).toEqual(NOON);
+        const [applied, interview] = saved;
+        expect(applied).toMatchObject({ status: "APPLIED", occurredAt: MORNING });
+        expect(interview.status).toBe("INTERVIEW");
+        // Estrictamente después: el orden no depende de desempates
+        expect(interview.occurredAt.getTime()).toBeGreaterThan(applied.occurredAt.getTime());
+
+        vi.advanceTimersByTime(60_000);
+        await recordStatusEvent(db as never, "app-1", "REJECTED", "USER");
+        expect(reachedInterview({ status: "REJECTED", events: ordered() })).toBe(true);
     });
 });

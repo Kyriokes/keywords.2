@@ -29,17 +29,27 @@ BEGIN
     END IF;
 END $$;
 
--- Historial de lo que ya estaba. El envío sale de appliedAt, que es la fecha en que se envió.
+-- Historial de lo que ya estaba. El envío sale de appliedAt, que es la fecha en que se envió. Ningún evento queda
+-- en el futuro (la fecha de hoy se guarda a las 12:00 UTC): quedaría después de lo que se anote desde ahora.
+-- Las columnas guardan la hora UTC, así que "ahora" también se toma en UTC.
 INSERT INTO "ApplicationEvent" ("id", "type", "status", "actor", "approximate", "occurredAt", "applicationId")
-SELECT 'bf_applied_' || j."id", 'STATUS', 'APPLIED', 'SYSTEM', false, j."appliedAt", j."id"
+SELECT 'bf_applied_' || j."id", 'STATUS', 'APPLIED', 'SYSTEM', false,
+    LEAST(j."appliedAt", CURRENT_TIMESTAMP AT TIME ZONE 'UTC'), j."id"
 FROM "JobApplication" j
 WHERE j."appliedAt" IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM "ApplicationEvent" e WHERE e."applicationId" = j."id" AND e."type" = 'STATUS' AND e."status" = 'APPLIED');
 
 -- De la entrevista o el rechazo solo se sabe el estado actual: la fecha es la del último cambio de la fila,
--- aproximada, y nunca anterior al envío (GREATEST ignora un appliedAt nulo).
+-- aproximada, y siempre posterior al envío. Sin appliedAt el CASE da nulo y GREATEST lo ignora.
 INSERT INTO "ApplicationEvent" ("id", "type", "status", "actor", "approximate", "occurredAt", "applicationId")
-SELECT 'bf_status_' || j."id", 'STATUS', j."status", 'SYSTEM', true, GREATEST(j."updatedAt", j."appliedAt"), j."id"
+SELECT 'bf_status_' || j."id", 'STATUS', j."status", 'SYSTEM', true,
+    GREATEST(
+        LEAST(j."updatedAt", CURRENT_TIMESTAMP AT TIME ZONE 'UTC'),
+        CASE WHEN j."appliedAt" IS NOT NULL
+            THEN LEAST(j."appliedAt", CURRENT_TIMESTAMP AT TIME ZONE 'UTC') + INTERVAL '1 millisecond'
+        END
+    ),
+    j."id"
 FROM "JobApplication" j
 WHERE j."status" IN ('INTERVIEW', 'REJECTED')
   AND NOT EXISTS (SELECT 1 FROM "ApplicationEvent" e WHERE e."applicationId" = j."id" AND e."type" = 'STATUS' AND e."status" = j."status");

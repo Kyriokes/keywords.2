@@ -139,7 +139,8 @@ export async function createApplicationForProfile(
         // Sin estado, la base la deja enviada
         const status = input.status ?? "APPLIED";
         // Una que entra enviada se envió en su fecha o ahora
-        const appliedAt = isSentStatus(status) ? (input.date ?? new Date()) : undefined;
+        const now = new Date();
+        const appliedAt = isSentStatus(status) ? (input.date ?? now) : undefined;
         const created = await tx.jobApplication.create({
             data: {
                 profileId,
@@ -182,8 +183,15 @@ export async function createApplicationForProfile(
         // tiene respuesta de la empresa, no se sabe cuándo se envió ni cuándo respondió: las dos fechas son aproximadas
         if (appliedAt) {
             const answered = status !== "APPLIED";
-            await recordStatusEvent(tx, created.id, "APPLIED", "USER", appliedAt, { approximate: answered });
-            if (answered) await recordStatusEvent(tx, created.id, status, "USER", new Date(), { approximate: true });
+            // La fecha de envío puede estar adelantada (la de hoy se guarda a las 12:00 UTC). En el historial no:
+            // quedaría después de lo que se anote desde ahora, y un APPLIED al final borra la entrevista
+            const sentAt = new Date(Math.min(appliedAt.getTime(), now.getTime()));
+            await recordStatusEvent(tx, created.id, "APPLIED", "USER", sentAt, { approximate: answered });
+            if (answered) {
+                // Siempre después del envío, aunque sea por un milisegundo: el orden no depende de desempates
+                const answeredAt = new Date(Math.max(now.getTime(), sentAt.getTime() + 1));
+                await recordStatusEvent(tx, created.id, status, "USER", answeredAt, { approximate: true });
+            }
         }
         return created;
     });
