@@ -11,7 +11,7 @@ import {
     parseBumeranList,
     type BumeranRequest,
 } from "./bumeran";
-import { checkEligibility } from "./eligibility";
+import { checkEligibility, type WorkMode } from "./eligibility";
 
 // Fixtures recortadas de las de freehire (MIT, ver THIRD_PARTY_NOTICES.md)
 const fixture = (name: string) => JSON.parse(readFileSync(join(__dirname, "fixtures", name), "utf8"));
@@ -59,8 +59,9 @@ describe("parseBumeranList", () => {
         });
     });
 
-    it("'Presencial' es el valor por defecto del formulario: no dice nada", () => {
-        expect(cards[1].workMode).toBeNull();
+    it("lee las tres modalidades; una desconocida no dice nada", () => {
+        expect(cards[1].workMode).toBe("Presencial");
+        expect(parseBumeranList(listOf(listCard({ modalidadTrabajo: "" })))[0].workMode).toBeNull();
         expect(parseBumeranList(listOf(listCard({ modalidadTrabajo: "Remoto" })))[0].workMode).toBe("Remoto");
     });
 
@@ -318,6 +319,116 @@ describe("fetchBumeran", () => {
     });
 });
 
+describe("el mismo aviso publicado en Bumeran y en ZonaJobs", () => {
+    const BM = 1118709552;
+    const ZJ = 2195801;
+    const bm = (fields: Record<string, unknown> = {}) => listCard({ id: BM, fechaHoraPublicacion: "28-10-2026 15:15:53", ...fields });
+    const zj = (fields: Record<string, unknown> = {}) => listCard({ id: ZJ, fechaHoraPublicacion: "28-10-2026 15:15:56", ...fields });
+    const idsOf = async (cards: Record<string, unknown>[], extra: Partial<BumeranRequest> = {}) => {
+        const request = fakeRequest({ post: vi.fn(async () => listOf(...cards)), ...extra });
+        const jobs = await fetchBumeran(["Full Stack Developer"], request);
+        expect(request.get).toHaveBeenCalledTimes(jobs.length);
+        return jobs.map((job) => job.externalId).sort();
+    };
+
+    it("entra una sola vez, con el id de 10 dígitos, en cualquier orden", async () => {
+        expect(await idsOf([zj(), bm()])).toEqual([String(BM)]);
+        expect(await idsOf([bm(), zj()])).toEqual([String(BM)]);
+    });
+
+    it("también si la empresa está oculta en los dos, y sin mirar mayúsculas ni acentos del título", async () => {
+        const hidden = { confidencial: true };
+        expect(await idsOf([bm(hidden), zj({ ...hidden, titulo: "  DESARROLLADOR   Full Stáck " })])).toEqual([String(BM)]);
+    });
+
+    it.each([
+        ["otro título", { titulo: "Desarrollador Backend" }],
+        ["otra empresa", { empresa: "Otra" }],
+        ["empresa oculta en uno solo", { confidencial: true }],
+        ["otro lugar", { localizacion: "Rosario, Santa Fe" }],
+        ["más de un minuto de diferencia", { fechaHoraPublicacion: "28-10-2026 15:16:54" }],
+    ])("con %s son dos avisos", async (_case, fields) => {
+        expect(await idsOf([bm(), zj(fields)])).toEqual([String(BM), String(ZJ)].sort());
+    });
+
+    it("dos vacantes del mismo sitio siguen siendo dos", async () => {
+        expect(await idsOf([bm(), bm({ id: BM + 1 })])).toEqual([String(BM), String(BM + 1)]);
+        expect(await idsOf([zj(), zj({ id: ZJ + 1 })])).toEqual([String(ZJ), String(ZJ + 1)]);
+    });
+
+    it("dos vacantes iguales publicadas en los dos sitios quedan en dos", async () => {
+        expect(await idsOf([bm(), bm({ id: BM + 1 }), zj(), zj({ id: ZJ + 1 })])).toEqual([String(BM), String(BM + 1)]);
+    });
+
+    it("las gemelas no gastan los 40 detalles", async () => {
+        const pairs = Array.from({ length: 40 }, (_, index) => {
+            const fechaHoraPublicacion = `28-10-2026 10:${String(index).padStart(2, "0")}:00`;
+            const titulo = `Desarrollador Full Stack ${index}`;
+            return [bm({ id: BM + index, titulo, fechaHoraPublicacion }), zj({ id: ZJ + index, titulo, fechaHoraPublicacion })];
+        }).flat();
+
+        expect(await idsOf(pairs)).toHaveLength(40);
+    });
+});
+
+describe("la modalidad 'Presencial', que es la del formulario por defecto", () => {
+    const check = async (workModes: WorkMode[], description: string, fields: Record<string, unknown> = {}) => {
+        const [job] = await fetchBumeran(
+            ["Full Stack Developer"],
+            fakeRequest({
+                post: vi.fn(async () => listOf(listCard(fields))),
+                get: vi.fn(async () => detailOf({ descripcion: description })),
+            })
+        );
+        return checkEligibility(
+            { ...job, seniority: null },
+            { workModes, seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null }
+        );
+    };
+
+    it("sin otra pista y aceptando solo remoto, se descarta diciendo de dónde sale", async () => {
+        const result = await check(["REMOTE"], "<p>React</p>");
+
+        expect(result.blockers).toEqual(["Presencial según la publicación"]);
+        expect(result.warnings).not.toContain("modalidad sin indicar");
+    });
+
+    it.each([
+        ["100% remoto", "<p>Trabajo 100% remoto. React</p>"],
+        ["home office", "<p>React. Modalidad home office.</p>"],
+        ["remoto al final de un aviso largo", `<p>${"React y más. ".repeat(500)}Es 100% remoto.</p>`],
+    ])("si el texto dice %s, gana el texto", async (_case, description) => {
+        const result = await check(["REMOTE"], description);
+
+        expect(result).toMatchObject({ workMode: "REMOTE", blockers: [] });
+    });
+
+    it("si el título dice (Remoto), gana el título", async () => {
+        const result = await check(["REMOTE"], "<p>React</p>", { titulo: "Desarrollador Full Stack (Remoto)" });
+
+        expect(result).toMatchObject({ workMode: "REMOTE", blockers: [] });
+    });
+
+    it("aceptando presencial y en Buenos Aires, pasa y la nota dice de dónde sale", async () => {
+        const result = await check(["REMOTE", "ONSITE"], "<p>React</p>");
+
+        expect(result).toMatchObject({ workMode: "ONSITE", blockers: [] });
+        expect(result.summary).toContain("Presencial según la publicación");
+    });
+
+    it("aceptando presencial pero fuera de Buenos Aires, se descarta diciendo de dónde sale", async () => {
+        const result = await check(["ONSITE"], "<p>React</p>", { localizacion: "Rosario, Santa Fe, Argentina" });
+
+        expect(result.blockers).toEqual(["Presencial según la publicación, fuera de Buenos Aires"]);
+    });
+
+    it("si el texto dice presencial, el motivo es el de siempre", async () => {
+        const result = await check(["REMOTE"], "<p>React. Trabajo presencial.</p>");
+
+        expect(result.blockers).toEqual(["Presencial"]);
+    });
+});
+
 describe("ritmo y tiempo", () => {
     afterEach(() => vi.useRealTimers());
 
@@ -351,6 +462,20 @@ describe("ritmo y tiempo", () => {
         await fetchBumeran(["Full Stack Developer"], fakeRequest({ warn }));
 
         expect(warn).not.toHaveBeenCalled();
+    });
+
+    it("si todos los detalles pedidos fallan de verdad y además se acaba el tiempo, informa el error real", async () => {
+        const request = fakeRequest({
+            post: vi.fn(async () => listOf(listCard(), listCard({ id: 2 }))),
+            get: vi.fn(async () => { throw httpError(500); }),
+            // Turno para la lista y para un solo detalle
+            pace: vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(true).mockResolvedValue(false),
+        });
+
+        const error = await fetchBumeran(["Full Stack Developer"], request).catch((caught: unknown) => caught);
+
+        expect(error).toMatchObject({ status: 500 });
+        expect(error).not.toHaveProperty("outOfTime");
     });
 
     it("con candidatos y sin turno para ningún detalle, es un error y no 'no hay ofertas'", async () => {

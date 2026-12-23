@@ -49,6 +49,10 @@ const ADVICE: [RegExp, (match: RegExpMatchArray) => string][] = [
     [/^(Senior$|Senior: pide|Pide \d+ años)/, () => BY_LEVEL],
     [/^(Remoto|Horario de EE\.UU\.)$/, () => `Podés marcar esa opción ${MODE}.`],
     [/^(Híbrido|Presencial)$/, () => `Podés marcar esa opción ${MODE}; además tienen que ser en Buenos Aires.`],
+    [
+        /^Presencial según la publicación$/,
+        () => `El aviso no dice la modalidad y el portal lo tiene como presencial, que en Bumeran y ZonaJobs viene marcado por defecto. Podés marcar esa opción ${MODE}; además tienen que ser en Buenos Aires.`,
+    ],
     [/^Sueldo publicado por debajo/, () => `Podés bajar "Sueldo mínimo (USD por mes)" hasta ese monto, ${PANEL}.`],
     [
         /^Pide mudanza$/,
@@ -65,7 +69,7 @@ const NO_SALARY = /^Pide mudanza sin sueldo publicado$/;
 const NO_SALARY_ADVICE = "El aviso no publica un sueldo mínimo en dólares, así que cambiar tu monto de mudanza no la destraba.";
 
 /** Motivos que se descartan siempre, con cualquier configuración. */
-const FIXED = /^(Aviso en otro idioma|Solo para |Pide ciudadanía|Exige vivir en |Pide permiso de trabajo|Puesto de liderazgo|No es una vacante|Sin sueldo$|Tareas para entrenar IA|(Híbrido|Presencial) fuera de Buenos Aires|Pide \p{Ll}+$)/u;
+const FIXED = /^(Aviso en otro idioma|Solo para |Pide ciudadanía|Exige vivir en |Pide permiso de trabajo|Puesto de liderazgo|No es una vacante|Sin sueldo$|Tareas para entrenar IA|(Híbrido|Presencial|Presencial según la publicación,) fuera de Buenos Aires|Pide \p{Ll}+$)/u;
 
 const FIXED_ONLY = "Ese filtro no se puede cambiar: esas ofertas se descartan siempre.";
 const FIXED_TOO = "Ojo: alguno de esos motivos no se destraba con ningún ajuste, así que una oferta así igual queda afuera.";

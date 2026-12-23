@@ -564,6 +564,7 @@ export async function runJobSearch(
                 // Con un rango de niveles ("Sr/Ssr") el título no tiene nivel, pero los filtros miran el más alto
                 seniority: titleSeniority ?? highestSeniority,
                 seniorityHint: job.seniorityHint,
+                workModeHint: job.workModeHint,
                 roleName,
                 salaryUsdMonthly: job.salaryUsdMonthly,
                 salaryMaxUsdMonthly: job.salaryMaxUsdMonthly,

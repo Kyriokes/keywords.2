@@ -32,6 +32,7 @@ describe("explainMiss: la búsqueda ya la había visto", () => {
         [reasonOf({ seniority: "SENIOR" }, { seniorityPolicy: "JUNIOR_ONLY" }), "Senior", "Cualquier nivel menos liderazgo"],
         [reasonOf({}, { workModes: ["HYBRID"] }), "Remoto", "Modalidades que aceptás"],
         [reasonOf({ location: "Buenos Aires", description: "Hybrid position." }), "Híbrido", "tienen que ser en Buenos Aires"],
+        [reasonOf({ location: "Argentina", workModeHint: "ONSITE" }), "Presencial según la publicación", "viene marcado por defecto"],
         [reasonOf({ salaryUsdMonthly: 900 }, { minSalaryUsdMonthly: 2000 }), "Sueldo publicado por debajo de tu mínimo (USD 900)", "Sueldo mínimo (USD por mes)"],
         [reasonOf({ description: RELOCATE }), "Pide mudanza", "solo si el aviso publica un sueldo"],
         [reasonOf({ description: RELOCATE, salaryUsdMonthly: 3000 }, { minRelocationSalaryUsd: 5000 }), "Pide mudanza (sueldo USD 3.000)", "menor que ese sueldo"],
@@ -65,6 +66,7 @@ describe("explainMiss: la búsqueda ya la había visto", () => {
         reasonOf({ title: "Tech Lead" }),
         reasonOf({ location: "Córdoba, Argentina", title: "Developer presencial" }, { workModes: ["ONSITE"] }),
         "Aviso en otro idioma",
+        reasonOf({ location: "Rosario, Santa Fe, Argentina", workModeHint: "ONSITE" }, { workModes: ["ONSITE"] }),
     ])("con %j avisa que ese filtro no se puede cambiar", (reason) => {
         expect(reason).not.toBe("");
         expect(seenRejected(reason)).toContain("no se puede cambiar");

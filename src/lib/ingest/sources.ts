@@ -7,6 +7,7 @@
  */
 
 import type { Seniority } from "@/lib/positions/rules";
+import type { WorkMode } from "./eligibility";
 import { LIMITS } from "@/lib/validation";
 import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
@@ -31,6 +32,8 @@ export interface IngestedJob {
     publishedAt?: string;
     /** Nivel que informa el portal, para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
+    /** Modalidad que informa el portal sin ser confiable: cuenta solo si el aviso no la dice. */
+    workModeHint?: WorkMode | null;
 }
 
 /** Portales que agregan ofertas de muchas empresas: se consultan una vez por búsqueda. */

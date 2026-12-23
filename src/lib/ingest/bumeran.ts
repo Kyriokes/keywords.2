@@ -6,6 +6,7 @@
  * Las reglas del sitio salen de freehire (MIT, ver THIRD_PARTY_NOTICES.md). Los parsers son puros.
  */
 
+import { companyKey } from "./company";
 import { htmlToText, stripNul } from "./html";
 import type { IngestedJob } from "./sources";
 
@@ -29,6 +30,11 @@ const LAST_REQUEST_MS = 5_000;
 const AFTER_SOURCES_MS = 15_000;
 /** Los montos menores son relleno para pasar el formulario (1, 11111, 99999). */
 const MIN_SALARY_ARS = 100_000;
+/** Lo que pueden diferir en la hora de publicación las dos copias de un aviso, una en cada sitio. */
+const TWIN_WINDOW_MS = 60_000;
+/** Cada sitio numera por su lado, y el largo del id dice de cuál es. */
+const BUMERAN_ID_LENGTH = 10;
+const ZONAJOBS_ID_LENGTH = 7;
 /** Tope de lo que se mira de un campo corto del aviso antes de pasarle una expresión regular. */
 const MAX_FIELD = 500;
 
@@ -61,8 +67,8 @@ export interface BumeranCard {
     /** null si el aviso oculta la empresa. */
     company: string | null;
     location: string | null;
-    /** "Presencial" no se informa: es el valor por defecto del formulario y lo trae hasta un aviso "(Remoto)". */
-    workMode: "Remoto" | "Híbrido" | null;
+    /** "Presencial" es el valor por defecto del formulario y lo trae hasta un aviso "(Remoto)": solo es una pista. */
+    workMode: "Remoto" | "Híbrido" | "Presencial" | null;
     publishedAt: string | null;
 }
 
@@ -94,6 +100,7 @@ function publishedAtOf(value: unknown): string | null {
 function workModeOf(value: unknown): BumeranCard["workMode"] {
     const mode = line(value).toLowerCase();
     if (mode === "remoto") return "Remoto";
+    if (mode === "presencial") return "Presencial";
     return mode === "híbrido" || mode === "hibrido" ? "Híbrido" : null;
 }
 
@@ -119,6 +126,33 @@ export function parseBumeranList(data: unknown): BumeranCard[] {
     });
 }
 
+const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+
+/**
+ * El mismo aviso sale en los dos sitios con un id en cada uno y segundos de diferencia: queda el de Bumeran. Se
+ * juntan de a pares y solo entre sitios distintos, así dos vacantes iguales de un mismo sitio siguen siendo dos.
+ */
+function withoutTwins(cards: BumeranCard[]): BumeranCard[] {
+    const sameAd = ({ title, company, location }: BumeranCard) =>
+        JSON.stringify([title, company && companyKey(company), location ?? ""].map((part) => part && plain(part).replace(/\s+/g, " ")));
+    const originals = new Map<string, BumeranCard[]>();
+    for (const card of cards) {
+        if (card.id.length !== BUMERAN_ID_LENGTH) continue;
+        const key = sameAd(card);
+        originals.set(key, [...(originals.get(key) ?? []), card]);
+    }
+    return cards.filter((card) => {
+        if (card.id.length !== ZONAJOBS_ID_LENGTH) return true;
+        const list = originals.get(sameAd(card)) ?? [];
+        const twin = list.findIndex(
+            (other) => Math.abs(Date.parse(other.publishedAt!) - Date.parse(card.publishedAt!)) <= TWIN_WINDOW_MS
+        );
+        if (twin === -1) return true;
+        list.splice(twin, 1);
+        return false;
+    });
+}
+
 /** El sueldo bruto mensual en pesos, si los dos extremos son un monto de verdad. */
 function salaryOf(requirements: unknown): { min: number; max: number } | undefined {
     const salary = isObject(requirements) && isObject(requirements.salario) ? requirements.salario : null;
@@ -127,8 +161,6 @@ function salaryOf(requirements: unknown): { min: number; max: number } | undefin
     if (typeof min !== "number" || typeof max !== "number" || min < MIN_SALARY_ARS || max < min) return undefined;
     return { min, max };
 }
-
-const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 
 /** El lugar del detalle, con su país: el de la lista no lo dice. Sin país en el aviso no se agrega ninguno. */
 function placeOf(value: unknown): string | undefined {
@@ -289,8 +321,11 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
 
     // Se mira cada título acá: no se puede dar por hecho que el sitio filtró por el término
     const byId = new Map(pages.flat().map((card) => [card.id, card]));
-    const recent = Array.from(byId.values()).filter(
-        (card) => card.publishedAt !== null && Math.floor((now.getTime() - Date.parse(card.publishedAt)) / DAY_MS) <= MAX_AGE_DAYS
+    // Las gemelas se juntan antes del tope: si no, gastan detalles
+    const recent = withoutTwins(
+        Array.from(byId.values()).filter(
+            (card) => card.publishedAt !== null && Math.floor((now.getTime() - Date.parse(card.publishedAt)) / DAY_MS) <= MAX_AGE_DAYS
+        )
     );
     const wanted = await Promise.all(recent.map((card) => request.wantsTitle(card.title)));
     const candidates = recent
@@ -327,6 +362,7 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
                 description: describe(detail.description, detail.salaryArs),
                 location: locationOf({ workMode: card.workMode, location: detail.location ?? card.location }),
                 publishedAt: card.publishedAt!,
+                ...(card.workMode === "Presencial" && { workModeHint: "ONSITE" as const }),
             },
         ];
     });
@@ -334,9 +370,9 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
     // Sin nada leído, que se vea como un error y no como "no hay ofertas"
     if (!jobs.length) {
         if (blocked) throw blocked;
-        if (cut && candidates.length && (!requested || !answered)) throw noTimeError();
-        // Si no respondió ni uno, algo está roto
+        // Si no respondió ni uno, algo está roto: eso se informa aunque además se haya acabado el tiempo
         if (!answered && errors.length) throw errors[0];
+        if (cut && candidates.length && (!requested || !answered)) throw noTimeError();
     }
 
     const left = every.slice(MAX_QUERIES);

@@ -86,3 +86,33 @@ describe("linkKey con empresas europeas", () => {
         expect(linkKey("https://jobs.eu.lever.co/acme/abc")).not.toBe(linkKey("https://jobs.lever.co/acme/abc"));
     });
 });
+
+describe("linkKey de Bumeran y ZonaJobs", () => {
+    const key = linkKey("https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html");
+
+    it("los dos sitios y cualquier slug con el mismo id son la misma oferta", () => {
+        for (const link of [
+            "https://www.zonajobs.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html",
+            "http://bumeran.com.ar/empleos/otro-titulo-1118709552.html?utm_source=x",
+            "zonajobs.com.ar/empleos/1118709552.html",
+            "https://www.bumeran.com.ar/empleos/dev-1118709552.html?recommended=true#top",
+        ]) {
+            expect(linkKey(link), link).toBe(key);
+        }
+    });
+
+    it("otro id, otra ruta u otro dominio no", () => {
+        for (const link of [
+            "https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709553.html",
+            "https://www.bumeran.com.ar/empleos/dev1118709552.html",
+            "https://www.bumeran.com.ar/empresas/acme-1118709552.html",
+            "https://www.bumeran.com.ar/empleos/area/dev-1118709552.html",
+            "https://www.bumeran.com.ar/empleos/dev-1118709552.html/postular",
+            "https://bumeran.com.ar.otro.com/empleos/dev-1118709552.html",
+            "https://otrobumeran.com.ar/empleos/dev-1118709552.html",
+            "https://www.bumeran.com.pe/empleos/dev-1118709552.html",
+        ]) {
+            expect(linkKey(link), link).not.toBe(key);
+        }
+    });
+});

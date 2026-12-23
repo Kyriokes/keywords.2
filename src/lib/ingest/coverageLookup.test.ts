@@ -75,4 +75,15 @@ describe("findCoverage", () => {
 
         await expect(findCoverage("profile-1", { link: "https://www.zonajobs.com.ar/empleos/dev-1.html" })).resolves.toBeNull();
     });
+
+    it("encuentra la oferta vista aunque el link sea del otro sitio y con otro título", async () => {
+        const seen = "https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html";
+        db.ingestedOffer.findMany.mockImplementation(async ({ where }: { where: { AND?: { url: { contains: string } }[] } }) =>
+            where.AND?.every(({ url }) => seen.includes(url.contains)) ? [row("REJECTED", "Pide alemán", seen)] : []
+        );
+
+        const result = await findCoverage("profile-1", { link: "https://www.zonajobs.com.ar/empleos/dev-1118709552.html" });
+
+        expect(result?.gap).toBe("SEEN_FILTERED");
+    });
 });

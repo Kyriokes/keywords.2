@@ -48,6 +48,8 @@ export interface OfferForEligibility {
     seniority: Seniority | null;
     /** Nivel que informa el portal (Himalayas lo manda), para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
+    /** Modalidad que informa el portal sin ser confiable, para cuando el título, el lugar y el texto no la dicen. */
+    workModeHint?: WorkMode | null;
     /** Puesto según el clasificador ("AI/ML Engineer"), si se conoce. */
     roleName?: string | null;
     /** Sueldo mínimo publicado en USD por mes, si se conoce. */
@@ -306,11 +308,12 @@ export function requiredLanguage(text: string): string | null {
     return null;
 }
 
-/** Cómo se trabaja según el título, la ubicación y la descripción; null si no hay pistas. */
-export function detectWorkMode(offer: OfferForEligibility): WorkMode | null {
+/** Cómo se trabaja según el título, la ubicación y la descripción; null si no lo dicen. */
+function statedWorkMode(offer: OfferForEligibility): WorkMode | null {
     // El título y la ubicación mandan: la descripción a veces menciona "remote" como beneficio
     const head = normalize(`${offer.title} ${offer.location ?? ""}`);
-    const body = normalize(offer.description.slice(0, 4_000));
+    // Con una pista del portal se mira el texto entero antes de creerle
+    const body = normalize(offer.workModeHint ? offer.description : offer.description.slice(0, 4_000));
 
     let mode: WorkMode | null = null;
     if (HYBRID.test(head)) mode = "HYBRID";
@@ -322,6 +325,11 @@ export function detectWorkMode(offer: OfferForEligibility): WorkMode | null {
 
     if (mode === "REMOTE" && US_HOURS.test(`${head} ${body}`)) return "REMOTE_US_HOURS";
     return mode;
+}
+
+/** Cómo se trabaja: lo que dice el aviso y, si no lo dice, la pista del portal; null si no hay ninguna de las dos. */
+export function detectWorkMode(offer: OfferForEligibility): WorkMode | null {
+    return statedWorkMode(offer) ?? offer.workModeHint ?? null;
 }
 
 /** "Solo para USA, Canada" si la ubicación nombra lugares y ninguno es de la región. */
@@ -376,7 +384,10 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     const warnings: string[] = [];
     const title = normalize(offer.title);
     const body = normalize(offer.description);
-    const workMode = detectWorkMode(offer);
+    const stated = statedWorkMode(offer);
+    const workMode = stated ?? offer.workModeHint ?? null;
+    // Lo que sale solo de la pista del portal se dice así: el aviso no lo afirma
+    const origin = stated === null && workMode !== null ? " según la publicación" : "";
     const salary = offer.salaryUsdMonthly ?? null;
     const salaryMax = offer.salaryMaxUsdMonthly ?? salary;
     const seniority = offer.seniority ?? offer.seniorityHint ?? inferSeniority(offer.title, offer.description);
@@ -415,10 +426,10 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     // Si la ubicación ya es de afuera, la modalidad no agrega nada al motivo
     const checkMode = !relocationRequired && !outsideLocation;
     if (checkMode && workMode && !rules.workModes.includes(workMode)) {
-        blockers.push(MODE_BLOCKERS[workMode]);
+        blockers.push(`${MODE_BLOCKERS[workMode]}${origin}`);
     } else if (checkMode && (workMode === "HYBRID" || workMode === "ONSITE")) {
         const where = normalize(`${offer.location ?? ""} ${offer.title} ${offer.description.slice(0, 4_000)}`);
-        if (!BUENOS_AIRES.test(where)) blockers.push(`${MODE_SUMMARY[workMode]} fuera de Buenos Aires`);
+        if (!BUENOS_AIRES.test(where)) blockers.push(`${MODE_SUMMARY[workMode]}${origin}${origin && ","} fuera de Buenos Aires`);
     }
 
     const otherLanguage = requiredLanguage(offer.description);
@@ -462,7 +473,7 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     if (TRAVEL.test(body)) warnings.push("menciona viajes");
 
     const summary = [
-        workMode && MODE_SUMMARY[workMode],
+        workMode && `${MODE_SUMMARY[workMode]}${origin}`,
         seniority && SENIORITY_LABELS[seniority],
         yearsRequired !== null && `pide ${yearsRequired} ${yearsRequired === 1 ? "año" : "años"}`,
         relocationAccepted && "pide mudanza",
