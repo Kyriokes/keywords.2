@@ -53,6 +53,10 @@ Fuentes con las que ats-scrapers encontró candidatas para estos ATS, según su 
 - [latmay/ats-career-page-urls](https://huggingface.co/datasets/latmay/ats-career-page-urls), CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
 - [Common Crawl](https://commoncrawl.org/), índice de URLs, bajo sus condiciones de uso (https://commoncrawl.org/terms-of-use).
 
+Crédito que figura en los aportes del registro (`employers/contributions/` y `employers/CHANGELOG.md`) y no en su archivo de avisos:
+
+- StoreSignal ATS job boards directory, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, https://github.com/storesignalhq/ats-job-boards
+
 ## Avisos que acompañan al registro de career-ops
 
 Copia de `employers/THIRD_PARTY_NOTICES.md` de career-ops (mismo commit). Cubre las listas de terceros que alimentan su registro.

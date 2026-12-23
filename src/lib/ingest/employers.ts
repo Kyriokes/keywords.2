@@ -114,10 +114,14 @@ export async function employersByName(name: string): Promise<Employer[]> {
 
 /**
  * La empresa escrita como la tiene el directorio, para las que se guardaron en minúsculas y la API distingue
- * mayúsculas. La identidad (`key`) no cambia. Queda como está si ya figura así, si no figura, si hay más de una
- * escritura posible o si el directorio no carga: esto nunca puede frenar una búsqueda.
+ * mayúsculas. La identidad (`key`) no cambia. Solo se corrige lo escrito todo en minúsculas (sin contar el "@eu"):
+ * si tiene alguna mayúscula la escribió así alguien, y el directorio puede tener la suya en minúsculas. También queda
+ * como está si no figura, si hay más de una escritura posible o si el directorio no carga: esto nunca puede frenar
+ * una búsqueda.
  */
 export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard> {
+    const typed = board.board.replace(/@eu$/i, "");
+    if (typed !== typed.toLowerCase()) return board;
     try {
         const known = (await loadDirectory()).spellings.get(board.key) ?? [];
         return known.length === 1 && known[0] !== board.board ? { ...board, board: known[0] } : board;

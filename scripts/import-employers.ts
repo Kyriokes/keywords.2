@@ -5,7 +5,7 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildDirectory, parseCsv, serializeDirectory, type AtsScrapersRow, type CareerOpsRow } from "../src/lib/ingest/employerImport";
+import { buildDirectory, parseAtsScrapersCsv, serializeDirectory, type CareerOpsRow } from "../src/lib/ingest/employerImport";
 import { ATS_SOURCES } from "../src/lib/ingest/sources";
 
 const [careerOps, atsScrapers] = process.argv.slice(2);
@@ -30,9 +30,7 @@ const careerOpsRows: CareerOpsRow[] = ATS_SOURCES.flatMap((ats) => {
 });
 
 const atsScrapersRows = ATS_SOURCES.flatMap((ats) =>
-    parseCsv(readFileSync(join(atsScrapers, "ats-companies", `${ats}.csv`), "utf8")).map(
-        (row) => ({ ats, name: row.name, slug: row.slug, url: row.url }) as AtsScrapersRow
-    )
+    parseAtsScrapersCsv(ats, readFileSync(join(atsScrapers, "ats-companies", `${ats}.csv`), "utf8"))
 );
 
 const version = { "career-ops": commit(careerOps), "ats-scrapers": commit(atsScrapers) };

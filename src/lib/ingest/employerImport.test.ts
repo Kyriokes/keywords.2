@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDirectory, cleanName, parseCsv, serializeDirectory } from "./employerImport";
+import { buildDirectory, cleanName, parseAtsScrapersCsv, parseCsv, serializeDirectory } from "./employerImport";
 
 const co = (ats: string, board: string, name: string, fields: Record<string, unknown> = {}) => ({ ats, board, name, ...fields });
 const as = (ats: string, slug: string, name: string, url = `https://example.com/${slug}`) => ({ ats, slug, name, url });
@@ -21,6 +21,19 @@ describe("parseCsv", () => {
             { name: 'Acme, "The" Co', slug: "acme", url: "https://x" },
             { name: "Dos\nlíneas", slug: "dos", url: "https://y" },
         ]);
+    });
+});
+
+describe("parseAtsScrapersCsv", () => {
+    it("devuelve las filas con su ATS, sin importar el orden de las columnas", () => {
+        expect(parseAtsScrapersCsv("ashby", "url,slug,name\nhttps://x,acme,Acme\n")).toEqual([
+            { ats: "ashby", name: "Acme", slug: "acme", url: "https://x" },
+        ]);
+    });
+
+    it("falla si al encabezado le falta una columna", () => {
+        expect(() => parseAtsScrapersCsv("lever", "name,board,url\nAcme,acme,https://x\n")).toThrow(/lever\.csv.*slug/);
+        expect(() => parseAtsScrapersCsv("lever", "")).toThrow(/name, slug, url/);
     });
 });
 

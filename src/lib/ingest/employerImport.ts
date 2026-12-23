@@ -46,8 +46,8 @@ export function cleanName(name: string | null | undefined, board: string): strin
     return capped.trim() || board.replace(/@eu$/i, "");
 }
 
-/** CSV con comillas (RFC 4180) a una lista de objetos, con la primera línea como nombres de columna. */
-export function parseCsv(text: string): Record<string, string>[] {
+/** CSV con comillas (RFC 4180): cada línea, incluida la del encabezado, como lista de campos. */
+function csvRecords(text: string): string[][] {
     const records: string[][] = [[""]];
     let quoted = false;
     for (let i = 0; i < text.length; i++) {
@@ -62,8 +62,23 @@ export function parseCsv(text: string): Record<string, string>[] {
         else if (char === "\n") records.push([""]);
         else if (char !== "\r") record[record.length - 1] += char;
     }
-    const [header, ...rows] = records.filter((record) => record.length > 1 || record[0]);
+    return records.filter((record) => record.length > 1 || record[0]);
+}
+
+/** Las filas de un CSV como objetos, con la primera línea como nombres de columna. */
+export function parseCsv(text: string): Record<string, string>[] {
+    const [header, ...rows] = csvRecords(text);
     return rows.map((row) => Object.fromEntries(header.map((column, i) => [column, row[i] ?? ""])));
+}
+
+const ATS_SCRAPERS_COLUMNS = ["name", "slug", "url"];
+
+/** Un `ats-companies/<ats>.csv`. Falla si le falta una columna: seguir de largo metería empresas "undefined". */
+export function parseAtsScrapersCsv(ats: string, text: string): AtsScrapersRow[] {
+    const header = csvRecords(text)[0] ?? [];
+    const missing = ATS_SCRAPERS_COLUMNS.filter((column) => !header.includes(column));
+    if (missing.length) throw new Error(`Al encabezado de ${ats}.csv le faltan columnas: ${missing.join(", ")}`);
+    return parseCsv(text).map(({ name, slug, url }) => ({ ats, name, slug, url }));
 }
 
 function decode(value: string): string | null {

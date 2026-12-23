@@ -10,6 +10,8 @@ const directory = vi.hoisted(() => ({
         ["lever", "twin", "Twin Labs"],
         ["lever", "acme@eu", "Mercado Libre S.R.L."],
         ["workable", "meli", "MercadoLibre"],
+        ["lever", "acmeco", "Acme Co"],
+        ["lever", "Europa@eu", "Europa"],
     ],
 }));
 vi.mock("@/data/employers.json", () => ({ default: directory }));
@@ -76,7 +78,14 @@ describe("directorio", () => {
 
     it("canonicalBoard corrige las mayúsculas sin cambiar la identidad", async () => {
         expect(await canonicalBoard(parseAtsBoard("ashby:deepl")!)).toEqual({ source: "ashby", board: "DeepL", key: "ashby:deepl" });
-        expect(await canonical("lever:ACME@EU")).toBe("acme@eu");
+        expect(await canonical("lever:europa@EU")).toBe("Europa@eu"); // el "@eu" no cuenta como minúsculas escritas
+    });
+
+    it("canonicalBoard no toca las mayúsculas que escribió el usuario", async () => {
+        // El directorio puede tener en minúsculas una empresa que la API solo reconoce con mayúsculas
+        expect(await canonical("lever:AcmeCo")).toBe("AcmeCo");
+        expect(await canonical("ashby:DEEPL")).toBe("DEEPL");
+        expect(await canonical("lever:ACME@EU")).toBe("ACME@eu");
     });
 
     it("canonicalBoard deja igual lo que no está, lo ambiguo y lo que ya está bien escrito", async () => {
