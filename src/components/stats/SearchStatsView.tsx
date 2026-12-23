@@ -212,7 +212,7 @@ export function SearchStatsView({ stats }: { stats: SearchStats }) {
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="font-medium">{role.role}</span>
                   {role.desired ? (
-                    <Badge variant="secondary" className="min-w-44 rounded-md text-left font-normal">
+                    <Badge variant="secondary" className="font-normal">
                       lo seguís
                     </Badge>
                   ) : (
