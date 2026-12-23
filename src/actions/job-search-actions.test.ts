@@ -13,17 +13,21 @@ const preview = vi.hoisted(() => ({ previewSearch: vi.fn() }));
 const employers = vi.hoisted(() => ({ searchEmployers: vi.fn(), employersByName: vi.fn(), employerName: vi.fn() }));
 const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn() }));
 
+const lock = vi.hoisted(() => ({ withProfileLock: vi.fn() }));
+const coverage = vi.hoisted(() => ({ findCoverage: vi.fn() }));
+vi.mock("@/lib/profileLock", () => lock);
+vi.mock("@/lib/ingest/coverageLookup", () => coverage);
 vi.mock("@/auth", () => session);
 vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/rateLimit", () => rateLimit);
 vi.mock("@/lib/ingest/preview", () => preview);
 vi.mock("@/lib/ingest/run", () => ({ runSavedSearch: vi.fn() }));
-vi.mock("@/lib/ingest/settings", () => settings);
+vi.mock("@/lib/ingest/settings", () => ({ ...settings, SEARCH_DEFAULTS: { enabled: false, atsBoards: [] } }));
 vi.mock("@/lib/ingest/employers", () => employers);
 vi.mock("@/lib/preferences/preferences", () => ({ listPreferences: vi.fn() }));
 
-import { findEmployers, getJobSearchSettings, previewJobSearch } from "./job-search-actions";
+import { findEmployers, followBoard, getJobSearchSettings, getOfferCoverage, previewJobSearch } from "./job-search-actions";
 
 type PreviewInput = Parameters<typeof previewJobSearch>[0];
 
@@ -172,5 +176,65 @@ describe("getJobSearchSettings: empresas que dejaron de responder", () => {
         employers.employerName.mockRejectedValue(new Error("sin directorio"));
 
         await expect(getJobSearchSettings()).resolves.toMatchObject({ deadBoards: [{ board: "lever:acme", alternatives: [] }] });
+    });
+});
+
+describe("followBoard", () => {
+    const tx = { jobSearchSettings: { findUnique: vi.fn(), upsert: vi.fn() } };
+    beforeEach(() => {
+        lock.withProfileLock.mockImplementation((_profileId: string, fn: (client: typeof tx) => unknown) => fn(tx));
+        tx.jobSearchSettings.findUnique.mockResolvedValue({ enabled: true, atsBoards: ["greenhouse:stripe"] });
+    });
+
+    it("suma la empresa dentro del candado del perfil, sin tocar el resto de la configuración", async () => {
+        await expect(followBoard("Lever:Expana")).resolves.toEqual({ ok: true, data: { enabled: true } });
+
+        expect(lock.withProfileLock).toHaveBeenCalledWith("profile-1", expect.any(Function));
+        expect(tx.jobSearchSettings.upsert).toHaveBeenCalledWith({
+            where: { profileId: "profile-1" },
+            create: { enabled: false, atsBoards: ["greenhouse:stripe", "lever:Expana"], profileId: "profile-1" },
+            update: { atsBoards: ["greenhouse:stripe", "lever:Expana"] },
+        });
+    });
+
+    it("sin configuración guardada la crea con los valores por defecto", async () => {
+        tx.jobSearchSettings.findUnique.mockResolvedValue(null);
+
+        await expect(followBoard("lever:acme")).resolves.toEqual({ ok: true, data: { enabled: false } });
+        expect(tx.jobSearchSettings.upsert.mock.calls[0][0].create).toEqual({ enabled: false, atsBoards: ["lever:acme"], profileId: "profile-1" });
+    });
+
+    it("una que ya sigue (con otras mayúsculas) no se duplica", async () => {
+        await expect(followBoard("greenhouse:Stripe")).resolves.toMatchObject({ ok: true });
+        expect(tx.jobSearchSettings.upsert).not.toHaveBeenCalled();
+    });
+
+    it("con el máximo de empresas avisa y no guarda", async () => {
+        tx.jobSearchSettings.findUnique.mockResolvedValue({ enabled: true, atsBoards: Array.from({ length: 30 }, (_, i) => `lever:e${i}`) });
+
+        await expect(followBoard("lever:acme")).resolves.toMatchObject({ ok: false, message: expect.stringContaining("hasta 30 empresas") });
+        expect(tx.jobSearchSettings.upsert).not.toHaveBeenCalled();
+    });
+
+    it("lo que no es una empresa de un ATS conocido se rechaza", async () => {
+        for (const bad of ["acme", "indeed:acme", 3, "lever:" + "a".repeat(200)]) {
+            await expect(followBoard(bad as string)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(lock.withProfileLock).not.toHaveBeenCalled();
+    });
+});
+
+describe("getOfferCoverage", () => {
+    it("explica con el perfil de la sesión", async () => {
+        const found = { gap: "UNREADABLE_SITE", message: "x", follow: null };
+        coverage.findCoverage.mockResolvedValue(found);
+
+        await expect(getOfferCoverage("https://acme.com/1")).resolves.toEqual(found);
+        expect(coverage.findCoverage).toHaveBeenCalledWith("profile-1", { link: "https://acme.com/1", applyUrl: undefined });
+    });
+
+    it("con algo que no es texto no consulta", async () => {
+        await expect(getOfferCoverage({} as unknown as string)).resolves.toBeNull();
+        expect(coverage.findCoverage).not.toHaveBeenCalled();
     });
 });

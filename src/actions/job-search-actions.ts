@@ -4,14 +4,17 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { boardKey, suggestAtsBoards, type BoardSuggestion } from "@/lib/ingest/boards"
+import type { Coverage } from "@/lib/ingest/coverage"
+import { findCoverage } from "@/lib/ingest/coverageLookup"
 import { deadBoards } from "@/lib/ingest/deadBoards"
 import { employerName, employersByName, searchEmployers, type Employer } from "@/lib/ingest/employers"
 import { previewSearch } from "@/lib/ingest/preview"
 import { runSavedSearch, type SearchDecision } from "@/lib/ingest/run"
-import { loadSearchSettings } from "@/lib/ingest/settings"
+import { SEARCH_DEFAULTS, loadSearchSettings } from "@/lib/ingest/settings"
 import type { SourceStats } from "@/lib/ingest/stats"
 import { AGGREGATOR_SOURCES, parseAtsBoard } from "@/lib/ingest/sources"
 import { listPreferences, type PreferenceRow } from "@/lib/preferences/preferences"
+import { withProfileLock } from "@/lib/profileLock"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import { LIMITS, firstIssueMessage, jobSearchSettingsSchema, type ActionResult } from "@/lib/validation"
 
@@ -94,6 +97,8 @@ async function requireProfileId(): Promise<string> {
   return profile.id
 }
 
+const TOO_MANY_BOARDS = `Podés seguir hasta ${LIMITS.atsBoards} empresas.`
+
 /** Valida la configuración del panel; la comparten guardar y probar filtros. */
 function parseSettings(data: EditableSettings): ActionResult<EditableSettings> {
   const parsed = jobSearchSettingsSchema.safeParse(data)
@@ -109,7 +114,7 @@ function parseSettings(data: EditableSettings): ActionResult<EditableSettings> {
     }
   }
   if (input.atsBoards.length > LIMITS.atsBoards) {
-    return { ok: false, code: "INVALID_INPUT", message: `Podés seguir hasta ${LIMITS.atsBoards} empresas.` }
+    return { ok: false, code: "INVALID_INPUT", message: TOO_MANY_BOARDS }
   }
 
   return {
@@ -198,6 +203,45 @@ export async function saveJobSearchSettings(data: EditableSettings): Promise<Act
   })
   revalidatePath("/user/queue")
   return { ok: true, data: undefined }
+}
+
+/**
+ * Suma una empresa a las seguidas, sin tocar el resto de la configuración: es el "Seguir" de la carga a mano.
+ * `enabled` dice si la búsqueda diaria está activada, para avisar que si no, no la revisa sola.
+ */
+export async function followBoard(board: string): Promise<ActionResult<{ enabled: boolean }>> {
+  const profileId = await requireProfileId()
+  const parsed = typeof board === "string" ? parseAtsBoard(board) : null
+  if (!parsed) return { ok: false, code: "INVALID_INPUT", message: "No reconozco esa empresa." }
+
+  const result = await withProfileLock(profileId, async (tx): Promise<ActionResult<{ enabled: boolean }>> => {
+    const current = await tx.jobSearchSettings.findUnique({
+      where: { profileId },
+      select: { enabled: true, atsBoards: true }
+    })
+    const following = current?.atsBoards ?? []
+    const done = { ok: true as const, data: { enabled: current?.enabled ?? SEARCH_DEFAULTS.enabled } }
+    if (following.some((other) => boardKey(other) === parsed.key)) return done
+    if (following.length >= LIMITS.atsBoards) {
+      return { ok: false, code: "LIMIT_REACHED", message: `${TOO_MANY_BOARDS} Sacá una en Cola → "Búsqueda diaria de ofertas".` }
+    }
+    const atsBoards = [...following, `${parsed.source}:${parsed.board}`]
+    await tx.jobSearchSettings.upsert({
+      where: { profileId },
+      create: { ...SEARCH_DEFAULTS, profileId, atsBoards },
+      update: { atsBoards }
+    })
+    return done
+  })
+  if (result.ok) revalidatePath("/user/queue")
+  return result
+}
+
+/** Por qué la búsqueda no había traído una oferta que se acaba de cargar a mano; null si no hay nada que decir. */
+export async function getOfferCoverage(link?: string, applyUrl?: string): Promise<Coverage | null> {
+  const profileId = await requireProfileId()
+  if ((link !== undefined && typeof link !== "string") || (applyUrl !== undefined && typeof applyUrl !== "string")) return null
+  return findCoverage(profileId, { link, applyUrl })
 }
 
 /** Corre la búsqueda ahora mismo para el usuario, sin esperar al cron. */

@@ -1,4 +1,6 @@
 import { create } from 'zustand';
+import { getOfferCoverage } from '@/actions/job-search-actions';
+import type { Coverage } from '@/lib/ingest/coverage';
 import { createApplication, getApplications, deleteApplication, clearApplications, updateApplicationStatus as updateApplicationStatusAction } from '@/actions/application-actions';
 
 import type { ActionResult, ApplicationStatusValue } from '@/lib/validation';
@@ -50,8 +52,13 @@ interface ApplicationState {
   isLoading: boolean;
   /** La última carga falló: una lista vacía no significa que no haya postulaciones. */
   loadFailed: boolean;
+  /** Por qué la búsqueda no había traído la última oferta cargada a mano. */
+  coverage: { title: string; result: Coverage } | null;
 
   // Actions
+  /** Se llama con la oferta ya guardada; si falla no pasa nada. */
+  checkCoverage: (offer: { jobTitle: string; link?: string; applyUrl?: string }) => Promise<void>;
+  clearCoverage: () => void;
   fetchApplications: () => Promise<void>;
   addApplication: (appData: Omit<JobApplication, 'id' | 'date' | 'detectedWords' | 'status'> & { detectedWords?: string[], provider?: string, reviewed?: boolean, date?: string, status?: string }) => Promise<void>;
   removeApplication: (id: string) => Promise<void>;
@@ -61,11 +68,31 @@ interface ApplicationState {
   setPendingApplication: (app: PendingApplication | null) => void;
 }
 
+// Una respuesta que llega después de otro pedido (o de cerrar el aviso) no se muestra
+let coverageRequest = 0;
+
 export const useApplicationStore = create<ApplicationState>((set, get) => ({
   applications: [],
   pendingApplication: null,
   isLoading: false,
   loadFailed: false,
+  coverage: null,
+
+  checkCoverage: async ({ jobTitle, link, applyUrl }) => {
+    const request = ++coverageRequest;
+    set({ coverage: null });
+    try {
+      const result = await getOfferCoverage(link, applyUrl);
+      if (result && request === coverageRequest) set({ coverage: { title: jobTitle, result } });
+    } catch (error) {
+      console.error('Failed to check coverage:', error);
+    }
+  },
+
+  clearCoverage: () => {
+    coverageRequest++;
+    set({ coverage: null });
+  },
 
   fetchApplications: async () => {
     set({ isLoading: true });

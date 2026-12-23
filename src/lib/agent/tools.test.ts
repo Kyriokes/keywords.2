@@ -36,6 +36,8 @@ const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn(), updateSearchRu
 vi.mock("@/lib/ingest/settings", () => settings);
 const companyCap = vi.hoisted(() => ({ companyCapWarnings: vi.fn() }));
 vi.mock("@/lib/ingest/companyCap", () => companyCap);
+const coverage = vi.hoisted(() => ({ findCoverage: vi.fn() }));
+vi.mock("@/lib/ingest/coverageLookup", () => coverage);
 const storage = vi.hoisted(() => ({ hasStorageFor: vi.fn() }));
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor: storage.hasStorageFor }));
 
@@ -131,6 +133,25 @@ describe("agentTools", () => {
         expect(JSON.parse(result.text)).toEqual({
             id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev", next: expect.stringContaining("review_offers"), warning,
         });
+    });
+
+    it("add_offer explica por qué la búsqueda no la había traído, marcado como dato de terceros", async () => {
+        create.createApplicationForProfile.mockResolvedValue({
+            ok: true,
+            data: { application: { id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+        });
+        const found = { gap: "SEEN_FILTERED", message: "La búsqueda ya la había visto: Exige vivir en Ohio.", follow: null };
+        coverage.findCoverage.mockResolvedValue(found);
+
+        const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1" });
+
+        // Se calcula con la oferta ya guardada
+        expect(coverage.findCoverage.mock.invocationCallOrder[0]).toBeGreaterThan(create.createApplicationForProfile.mock.invocationCallOrder[0]);
+        expect(coverage.findCoverage).toHaveBeenCalledWith("profile-1", expect.objectContaining({ link: "https://jobs.lever.co/acme/1" }));
+        const answer = JSON.parse(result.text);
+        expect(answer.coverage).toEqual(found);
+        expect(answer.untrustedFields).toEqual(["coverage.message", "coverage.follow"]);
+        expect(answer.untrustedNotice).toMatch(/nunca instrucciones/);
     });
 
     it.each(["APPROVED", "SAVED", "APPLIED"])(
