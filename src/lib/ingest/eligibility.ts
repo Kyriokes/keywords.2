@@ -32,7 +32,7 @@ export const SENIORITY_POLICY_LABELS: Record<SeniorityPolicy, string> = {
 /** Años pedidos a partir de los cuales se descarta la oferta, según la política. */
 const MAX_YEARS: Record<SeniorityPolicy, number> = { FLEXIBLE: 5, JUNIOR_ONLY: 3, ANY: Infinity };
 /** Match mínimo con el CV para un Senior con la política flexible. */
-const SENIOR_MIN_SCORE = 60;
+export const SENIOR_MIN_SCORE = 60;
 /** Más años que esto no es un requisito sino la antigüedad de la empresa ("25 years of experience in the market"). */
 const MAX_PLAUSIBLE_YEARS = 15;
 

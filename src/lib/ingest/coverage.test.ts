@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { computeMatchScore } from "@/lib/applications/prepare";
+import { checkEligibility, type EligibilityRules, type OfferForEligibility } from "./eligibility";
 import { coverageUrl, explainMiss, externalIdsFromUrl, urlNeedles } from "./coverage";
 
 const LEVER = "https://jobs.lever.co/acme/0b1f6d2e-aaaa-bbbb-cccc-1234567890ab";
@@ -10,34 +12,98 @@ describe("explainMiss: la búsqueda ya la había visto", () => {
         const result = miss(LEVER, { decision: "REJECTED", reason: "Match 25% (mínimo 40%)" });
         expect(result).toMatchObject({ gap: "SEEN_FILTERED", follow: null });
         expect(result?.message).toContain("Match 25% (mínimo 40%)");
-        expect(result?.message).toContain("match mínimo");
+        expect(result?.message).toContain("Match mínimo con tu CV");
+    });
+
+    const seenRejected = (reason: string) => miss(LEVER, { decision: "REJECTED", reason })?.message ?? "";
+
+    /** El motivo tal como lo arma la búsqueda con los filtros reales: si cambia un texto, estos tests se enteran. */
+    const reasonOf = (offer: Partial<OfferForEligibility>, rules: Partial<EligibilityRules> = {}) =>
+        checkEligibility(
+            { source: "lever", title: "Developer", location: "Remote, Argentina", description: "We build web apps.", seniority: null, ...offer },
+            { workModes: ["REMOTE"], seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null, ...rules }
+        ).blockers.join(" · ");
+
+    const RELOCATE = "You must be willing to relocate. We build web apps.";
+
+    it.each<[string, string, string]>([
+        [reasonOf({ description: "7+ years of experience." }), "Pide 7 años de experiencia", "Cualquier nivel menos liderazgo"],
+        [reasonOf({ seniority: "SENIOR", description: "7+ years of experience." }), "Senior: pide 7 años", "Cualquier nivel menos liderazgo"],
+        [reasonOf({ seniority: "SENIOR" }, { seniorityPolicy: "JUNIOR_ONLY" }), "Senior", "Cualquier nivel menos liderazgo"],
+        [reasonOf({}, { workModes: ["HYBRID"] }), "Remoto", "Modalidades que aceptás"],
+        [reasonOf({ location: "Buenos Aires", description: "Hybrid position." }), "Híbrido", "tienen que ser en Buenos Aires"],
+        [reasonOf({ salaryUsdMonthly: 900 }, { minSalaryUsdMonthly: 2000 }), "Sueldo publicado por debajo de tu mínimo (USD 900)", "Sueldo mínimo (USD por mes)"],
+        [reasonOf({ description: RELOCATE }), "Pide mudanza", "solo si el aviso publica un sueldo"],
+        [reasonOf({ description: RELOCATE, salaryUsdMonthly: 3000 }, { minRelocationSalaryUsd: 5000 }), "Pide mudanza (sueldo USD 3.000)", "menor que ese sueldo"],
+        [reasonOf({ description: RELOCATE }, { minRelocationSalaryUsd: 5000 }), "Pide mudanza sin sueldo publicado", "cambiar tu monto de mudanza no la destraba"],
+        [reasonOf({ description: "We use SAP daily." }, { avoidPhrases: ["sap"] }), "Evitás: sap", "Lo que KeyWords aprendió de vos"],
+    ])("%j dice qué cambiar", (reason, expected, advice) => {
+        expect(reason.replace(/\u00a0/g, " ")).toContain(expected.split(" (")[0]);
+        expect(seenRejected(reason)).toContain(advice);
+    });
+
+    // Los que arma run.ts, con su mismo texto
+    it.each([
+        ["Evitás Acme", "Lo que KeyWords aprendió de vos"],
+        ["Ya tenés 2 ofertas de Acme este mes", "va hasta 10"],
+        ["Los requisitos piden Go, Rust", "CV principal"],
+        ["Match 25% (mínimo 40%)", "Match mínimo con tu CV"],
+    ])("con %j dice qué cambiar", (reason, advice) => {
+        expect(seenRejected(reason)).toContain(advice);
     });
 
     it.each([
-        ["Pide 7 años de experiencia", "Hasta qué nivel postular"],
-        ["Senior", "Hasta qué nivel postular"],
-        ["Híbrido", "Modalidades que aceptás"],
-        ["Sueldo publicado por debajo de tu mínimo (USD 900)", "sueldo mínimo"],
-        ["Pide mudanza", "mudanza"],
-        ["Evitás Acme", "Lo que KeyWords aprendió de vos"],
-        ["Evitás: sap", "Lo que KeyWords aprendió de vos"],
-        ["Ya tenés 2 ofertas de Acme este mes", "Postulaciones por empresa en 30 días"],
-        ["Los requisitos piden Go, Rust", "CV"],
-    ])("con %j dice qué cambiar", (reason, advice) => {
-        expect(miss(LEVER, { decision: "REJECTED", reason })?.message).toContain(advice);
+        reasonOf({ location: "United States" }),
+        reasonOf({ title: "Developer (Europe)", location: null }),
+        reasonOf({ description: "US citizenship required." }),
+        reasonOf({ description: "You must reside in Ohio." }),
+        reasonOf({ description: "You must be authorized to work in Canada." }),
+        reasonOf({ description: "Fluent German required." }),
+        reasonOf({ description: "Join our talent pool. We keep every profile on file for future openings." }),
+        reasonOf({ title: "Unpaid Developer" }),
+        reasonOf({ title: "AI Trainer" }),
+        reasonOf({ title: "Tech Lead" }),
+        reasonOf({ location: "Córdoba, Argentina", title: "Developer presencial" }, { workModes: ["ONSITE"] }),
+        "Aviso en otro idioma",
+    ])("con %j avisa que ese filtro no se puede cambiar", (reason) => {
+        expect(reason).not.toBe("");
+        expect(seenRejected(reason)).toContain("no se puede cambiar");
     });
 
-    it.each(["Pide ciudadanía o clearance", "Solo para Estados Unidos", "Pide alemán", "Presencial fuera de Buenos Aires"])(
-        "con %j avisa que ese filtro no se puede cambiar",
-        (reason) => {
-            expect(miss(LEVER, { decision: "REJECTED", reason })?.message).toContain("no se puede cambiar");
-        }
-    );
+    it("un Senior al que se le pide 60 no se destraba bajando el match mínimo", () => {
+        const { minScore } = checkEligibility(
+            { source: "lever", title: "Senior Developer", location: null, description: "Remote.", seniority: "SENIOR" },
+            { workModes: ["REMOTE"], seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null }
+        );
+        expect(minScore).toBe(60);
+        expect(seenRejected(`Match 50% (mínimo ${minScore}%)`)).toContain("bajarlo no alcanza");
+        // Con 60 o más de match, bajar el mínimo sí alcanza
+        expect(seenRejected("Match 65% (mínimo 70%)")).not.toContain("bajarlo no alcanza");
+        expect(seenRejected("Match 25% (mínimo 40%)")).not.toContain("bajarlo no alcanza");
+    });
+
+    it("sin match calculable no promete que sumando al CV entra", () => {
+        expect(computeMatchScore([], ["node"])).toBeNull();
+        expect(computeMatchScore([{ id: "node", category: "LENGUAJE" }], [])).toBeNull();
+        const message = seenRejected("Sin keywords para comparar con el CV");
+        expect(message).toContain("el aviso no nombre tecnologías");
+        expect(message).toContain("no hay ajuste");
+    });
+
+    it("con un motivo que no conoce no inventa si se puede cambiar", () => {
+        expect(seenRejected("Un filtro nuevo")).toBe("La búsqueda ya la había visto y la descartó la última vez: Un filtro nuevo.");
+    });
+
+    it("una que no se pudo guardar no se cuenta como descartada", () => {
+        const message = seenRejected("No se pudo guardar: El título no puede estar vacío.");
+        expect(message).toContain("no la pudo guardar");
+        expect(message).not.toContain("descartó");
+    });
 
     it("con un filtro fijo y otro que se puede cambiar no promete que cambiando entra", () => {
-        const message = miss(LEVER, { decision: "REJECTED", reason: "Pide alemán · Match 25% (mínimo 40%)" })?.message;
-        expect(message).toContain("match mínimo");
-        expect(message).toContain("no se puede cambiar");
+        const message = seenRejected("Pide alemán · Match 25% (mínimo 40%)");
+        expect(message).toContain("Match mínimo con tu CV");
+        expect(message).toContain("igual queda afuera");
     });
 
     it("de otro puesto: manda a los puestos deseados", () => {
@@ -74,7 +140,10 @@ describe("explainMiss: la búsqueda nunca la vio", () => {
     it("seguida (sin mirar mayúsculas) y nunca vista", () => {
         const result = miss("https://jobs.lever.co/Acme/123", null, ["greenhouse:otra", "lever:acme"]);
         expect(result).toMatchObject({ gap: "FOLLOWED_NOT_SEEN", follow: null });
-        expect(result?.message).toContain("próxima búsqueda");
+        // Ya está cargada: la búsqueda no la vuelve a sumar, así que no se promete que entra
+        expect(result?.message).toContain("no la va a volver a sumar");
+        expect(result?.message).toContain("otras ofertas");
+        expect(result?.message).not.toContain("Entra en la próxima búsqueda");
     });
 
     it("la de Europa no es la misma empresa que la de Estados Unidos", () => {
@@ -83,6 +152,22 @@ describe("explainMiss: la búsqueda nunca la vio", () => {
 
     it("de SmartRecruiters seguida recuerda que solo se toman las de Argentina", () => {
         expect(miss("https://jobs.smartrecruiters.com/Acme/744000-dev", null, ["smartrecruiters:acme"])?.message).toContain("Argentina");
+    });
+
+    it("de SmartRecruiters sin seguir también avisa que solo se toman las de Argentina", () => {
+        expect(miss("https://jobs.smartrecruiters.com/Acme/744000-dev")?.message).toContain("Argentina");
+    });
+
+    it.each(["https://acme.com/jobs?gh_jid=123", "https://acme.com/careers?ashby_jid=ab-12"])(
+        "%j es de un ATS que sí se lee, en el dominio de la empresa: nada cierto para decir",
+        (url) => {
+            expect(miss(url)).toBeNull();
+            expect(miss(url, { decision: "OTHER_ROLE", reason: null })?.gap).toBe("SEEN_OTHER_ROLE");
+        }
+    );
+
+    it("no manda a cargar de nuevo la oferta que ya está guardada", () => {
+        expect(miss("https://linkedin.com/jobs/view/1")?.message).not.toMatch(/cargá/i);
     });
 
     it("dominio desconocido", () => {
