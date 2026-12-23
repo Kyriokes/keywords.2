@@ -7,6 +7,7 @@ const db = vi.hoisted(() => ({
     cV: { findFirst: vi.fn() },
     cVKeyword: { findMany: vi.fn() },
     keyword: { findMany: vi.fn() },
+    applicationEvent: { create: vi.fn() },
 }));
 const detectKeywords = vi.hoisted(() => vi.fn());
 const resolveTerms = vi.hoisted(() => vi.fn());
@@ -250,6 +251,7 @@ describe("createApplicationForProfile", () => {
                 findMany: vi.fn().mockResolvedValue([]),
                 create: vi.fn().mockResolvedValue({ id: "app-tx" }),
             },
+            applicationEvent: { create: vi.fn() },
         };
         withProfileLock.mockImplementation(async (_profileId: string, fn: (client: typeof tx) => unknown) => fn(tx));
 
@@ -261,6 +263,9 @@ describe("createApplicationForProfile", () => {
         expect(tx.jobApplication.findMany).toHaveBeenCalledTimes(1);
         expect(tx.jobApplication.create).toHaveBeenCalledTimes(1);
         expect(db.jobApplication.create).not.toHaveBeenCalled();
+        // El historial va en la misma transacción
+        expect(tx.applicationEvent.create).toHaveBeenCalledTimes(1);
+        expect(db.applicationEvent.create).not.toHaveBeenCalled();
     });
 
     it("si otro pedido llenó el cupo mientras tanto, el control dentro del candado lo frena", async () => {
@@ -367,5 +372,34 @@ describe("createApplicationFromWeb", () => {
             await expect(createApplicationFromWeb("profile-1", data)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
         }
         expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+});
+
+describe("historial de una postulación que entra enviada", () => {
+    const events = () => db.applicationEvent.create.mock.calls.map((call) => call[0].data);
+
+    it("sin estado (la base la deja enviada) anota el envío en su fecha de envío", async () => {
+        await createApplicationForProfile("profile-1", base);
+
+        const { appliedAt } = db.jobApplication.create.mock.calls[0][0].data;
+        expect(events()).toEqual([
+            { applicationId: "app-1", type: "STATUS", status: "APPLIED", actor: "USER", approximate: false, occurredAt: appliedAt },
+        ]);
+    });
+
+    it.each(["INTERVIEW", "REJECTED"])("restaurada en %s anota el envío y el estado con fecha aproximada", async (status) => {
+        await createApplicationFromWeb("profile-1", { ...base, status, date: "2026-11-02" });
+
+        expect(events()).toEqual([
+            expect.objectContaining({ status: "APPLIED", approximate: true, occurredAt: db.jobApplication.create.mock.calls[0][0].data.appliedAt }),
+            expect.objectContaining({ status, approximate: true }),
+        ]);
+        expect(events()[1].occurredAt.getTime()).toBeGreaterThanOrEqual(events()[0].occurredAt.getTime());
+    });
+
+    it.each(["READY", "APPROVED", "SAVED"])("una que entra %s no anota nada", async (status) => {
+        await createApplicationForProfile("profile-1", { ...base, status });
+
+        expect(events()).toEqual([]);
     });
 });

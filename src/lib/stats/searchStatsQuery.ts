@@ -1,6 +1,7 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { EVENT_ORDER } from "@/lib/applications/events";
 import type { SourceStats } from "@/lib/ingest/stats";
 import {
     buildFunnel,
@@ -74,7 +75,14 @@ export async function loadSearchStats(profileId: string, days: StatsPeriod, now:
         }),
         prisma.jobApplication.findMany({
             where: { profileId, date: { gte: since } },
-            select: { source: true, status: true, company: true, skipReason: true, skipDetail: true },
+            select: {
+                source: true,
+                status: true,
+                company: true,
+                skipReason: true,
+                skipDetail: true,
+                events: { where: { type: "STATUS" }, orderBy: EVENT_ORDER, select: { type: true, status: true } },
+            },
         }),
         prisma.searchRun.findMany({
             where: { profileId },

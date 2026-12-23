@@ -1,4 +1,5 @@
 // Resúmenes de las estadísticas de la búsqueda. Todo puro, sin Prisma: lo usan la página y la herramienta del agente.
+import { reachedInterview } from "@/lib/applications/events";
 import { SKIP_REASON_LABELS, isSkipReason } from "@/lib/applications/skipReasons";
 import { sourceLabel, type SourceStats } from "@/lib/ingest/stats";
 
@@ -22,6 +23,8 @@ export interface ApplicationRow {
     /** Por qué la descartó el usuario, si fue él (valores en src/lib/applications/skipReasons.ts). */
     skipReason?: string | null;
     skipDetail?: string | null;
+    /** Su historial de estados, en orden cronológico. */
+    events: { type: string; status: string | null }[];
 }
 export interface AnswerRow {
     question: string;
@@ -58,6 +61,7 @@ export interface SourceRank {
     rejected: number;
     /** Postulaciones con status APPLIED, INTERVIEW o REJECTED. */
     applied: number;
+    /** Las que llegaron a entrevista, hoy estén como estén (reachedInterview). */
     interviews: number;
     /** Qué parte de las ofertas de tus puestos pasa los filtros; null si no hubo ninguna. */
     yield: number | null;
@@ -110,7 +114,7 @@ export function rankSources(
     for (const application of applications) {
         const rank = rankOf(application.source ?? "");
         if (APPLIED.has(application.status)) rank.applied++;
-        if (application.status === "INTERVIEW") rank.interviews++;
+        if (reachedInterview(application)) rank.interviews++;
     }
 
     // La clave de la búsqueda es "remotive" o "greenhouse:stripe": los boards se juntan en su ATS
@@ -226,7 +230,7 @@ export function buildFunnel(offers: OfferRow[], applications: ApplicationRow[]):
         queued: decisions.filter((decision) => decision === "QUEUED").length,
         approved: statuses.filter((status) => APPROVED.has(status)).length,
         applied: statuses.filter((status) => APPLIED.has(status)).length,
-        interviews: statuses.filter((status) => status === "INTERVIEW").length,
+        interviews: applications.filter(reachedInterview).length,
     };
 }
 

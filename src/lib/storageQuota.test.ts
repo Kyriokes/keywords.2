@@ -14,6 +14,14 @@ describe("textBytes", () => {
 });
 
 describe("profileStorageBytes", () => {
+    it("suma las notas del historial de cada postulación", async () => {
+        const tx = txWith(0);
+        await profileStorageBytes(tx, "p1");
+
+        const [strings] = vi.mocked(tx.$queryRaw).mock.calls[0] as unknown as [TemplateStringsArray];
+        expect(strings.join("?")).toContain('FROM "ApplicationEvent"');
+    });
+
     it("lee el total que devuelve la base, venga como bigint o como texto", async () => {
         await expect(profileStorageBytes(txWith(BigInt(1234)), "p1")).resolves.toBe(1234);
         await expect(profileStorageBytes(txWith("99"), "p1")).resolves.toBe(99);

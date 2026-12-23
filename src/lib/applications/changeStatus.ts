@@ -3,6 +3,7 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { parseApplicationStatus, type ActionResult, type ApplicationStatusValue } from "@/lib/validation";
 import { isManualOffer } from "./applyMode";
+import { recordStatusEvent } from "./events";
 import { skipApplications } from "./skip";
 import { STATUS_LABELS, isApplicationStatus } from "./status";
 import { canUserTransition, isSentStatus, transitionPatch, wasSent } from "./transitions";
@@ -34,7 +35,7 @@ function refusal(current: { status: string; appliedAt: Date | null }, to: Applic
 /**
  * Cambia el estado de una postulación del perfil por pedido del usuario en la web. Solo acepta las
  * transiciones de la tabla (transitions.ts) y escribe junto con el estado lo que la transición implica:
- * fecha de envío, motivo del descarte y quién aprobó.
+ * fecha de envío, motivo del descarte, quién aprobó y el paso en el historial.
  */
 export async function changeApplicationStatus(
     profileId: string,
@@ -70,9 +71,14 @@ export async function changeApplicationStatus(
             : {};
 
     // Solo se escribe si sigue en el estado que se leyó: el agente o la búsqueda pudieron cambiarlo recién
-    const { count } = await prisma.jobApplication.updateMany({
-        where: { id, profileId, status: current.status },
-        data: { ...transitionPatch(current, to, { approvedBy: "USER" }), ...applyMode },
+    // Con el historial en la misma transacción: si no se puede anotar, el estado tampoco cambia
+    const count = await prisma.$transaction(async (tx) => {
+        const updated = await tx.jobApplication.updateMany({
+            where: { id, profileId, status: current.status },
+            data: { ...transitionPatch(current, to, { approvedBy: "USER" }), ...applyMode },
+        });
+        if (updated.count === 1) await recordStatusEvent(tx, id, to, "USER");
+        return updated.count;
     });
     return count === 1 ? { ok: true, data: { id, status: to } } : changedMeanwhile;
 }

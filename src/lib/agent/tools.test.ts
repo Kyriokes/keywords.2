@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
     $executeRaw: vi.fn(),
     applicationAnswer: { deleteMany: vi.fn(), createMany: vi.fn(), groupBy: vi.fn(), findMany: vi.fn() },
     coverLetter: { upsert: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
+    applicationEvent: { create: vi.fn() },
     user: { findUnique: vi.fn() },
     cV: { findFirst: vi.fn(), findMany: vi.fn() },
     mediaAsset: { findMany: vi.fn() },
@@ -305,6 +306,23 @@ describe("agentTools", () => {
         expect(response.text).toContain("No se guardó nada");
         expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("record_result con APPLIED anota el envío en el historial, a nombre del agente", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null });
+
+        await callTool("record_result", { id: "app-1", status: "APPLIED" });
+
+        expect(db.applicationEvent.create).toHaveBeenCalledTimes(1);
+        expect(db.applicationEvent.create.mock.calls[0][0].data).toMatchObject({ applicationId: "app-1", type: "STATUS", status: "APPLIED", actor: "AGENT" });
+    });
+
+    it("record_result con NEEDS_USER no anota nada en el historial", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null });
+
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER" });
+
+        expect(db.applicationEvent.create).not.toHaveBeenCalled();
     });
 
     it("record_result no reescribe la fecha de envío de una oferta que ya la tenía", async () => {

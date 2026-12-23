@@ -7,7 +7,8 @@ import {
 const offer = (fields: Partial<OfferRow> = {}): OfferRow => ({
     source: "remotive", board: null, company: "Acme", roleName: "Full Stack Developer", decision: "QUEUED", reason: null, score: 60, ...fields,
 });
-const application = (fields: Partial<ApplicationRow> = {}): ApplicationRow => ({ source: "remotive", status: "APPLIED", company: null, ...fields });
+const application = (fields: Partial<ApplicationRow> = {}): ApplicationRow => ({ source: "remotive", status: "APPLIED", company: null, events: [], ...fields });
+const rejectedAfterInterview = { status: "REJECTED", events: [{ type: "STATUS", status: "INTERVIEW" }, { type: "STATUS", status: "REJECTED" }] };
 
 describe("reasonCategory", () => {
     it("agrupa los motivos que llevan números o lugares", () => {
@@ -55,6 +56,12 @@ describe("summarizeUserSkips", () => {
 });
 
 describe("rankSources", () => {
+    it("una rechazada después de una entrevista suma 1 entrevista", () => {
+        const [rank] = rankSources([], [application(rejectedAfterInterview), application({ status: "REJECTED" })]);
+
+        expect(rank).toMatchObject({ applied: 2, interviews: 1 });
+    });
+
     it("ordena los portales por ofertas de tus puestos y cruza con lo enviado", () => {
         const offers = [
             offer(), offer({ decision: "REJECTED", reason: "Presencial" }), offer({ decision: "OTHER_ROLE", roleName: "Marketing" }),
@@ -87,6 +94,12 @@ describe("rankSources", () => {
 });
 
 describe("buildFunnel", () => {
+    it("una rechazada después de una entrevista suma 1 entrevista", () => {
+        const funnel = buildFunnel([], [application(rejectedAfterInterview), application({ status: "REJECTED" })]);
+
+        expect(funnel).toMatchObject({ applied: 2, interviews: 1 });
+    });
+
     it("cuenta cada etapa del embudo", () => {
         const offers = [offer(), offer({ decision: "PASSES" }), offer({ decision: "REJECTED" }), offer({ decision: "OTHER_ROLE" }), offer({ decision: "IN_ACCOUNT" })];
         const applications = ["APPROVED", "APPLIED", "INTERVIEW", "REJECTED", "READY", "SKIPPED"].map((status) => application({ status }));

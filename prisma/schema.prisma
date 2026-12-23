@@ -209,6 +209,7 @@ model JobApplication {
 
   coverLetter CoverLetter?
   answers     ApplicationAnswer[]
+  events      ApplicationEvent[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -309,6 +310,23 @@ model ApplicationAnswer {
   origin String? // De dónde salió la respuesta; valores en src/lib/validation.ts (ANSWER_ORIGINS)
 
   @@index([applicationId])
+}
+
+// Historial de la postulación: los pasos de estado, los seguimientos y las respuestas
+model ApplicationEvent {
+  id            String   @id @default(cuid())
+  type          String // Valores en src/lib/applications/events.ts (EVENT_TYPES)
+  status        String? // Estado al que pasó, si type es STATUS
+  note          String?  @db.Text
+  actor         String // USER, AGENT o SYSTEM
+  approximate   Boolean  @default(false) // Fecha reconstruida, no observada
+  occurredAt    DateTime @default(now())
+  createdAt     DateTime @default(now())
+
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, occurredAt])
 }
 
 // Archivos reutilizables para postular, como el video de presentación

@@ -10,6 +10,7 @@ import { createApplicationForProfile } from "@/lib/applications/create";
 import { appendNote } from "@/lib/applications/notes";
 import { learnFromSkip, skipApplications, skipData, type Learned } from "@/lib/applications/skip";
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
+import { recordStatusEvent } from "@/lib/applications/events";
 import { allowedSources, canTransition, transitionPatch } from "@/lib/applications/transitions";
 import { WRITING_GUIDE } from "@/lib/applications/voice";
 import { companyCapWarnings } from "@/lib/ingest/companyCap";
@@ -625,6 +626,7 @@ const recordResult = defineTool({
             if (count !== 1) {
                 throw new ToolError("La oferta cambió de estado mientras se registraba el resultado. No se guardó nada: volvé a leerla con get_application.");
             }
+            await recordStatusEvent(tx, application.id, input.status, "AGENT");
 
             if (input.answers) {
                 await tx.applicationAnswer.deleteMany({ where: { applicationId: application.id } });
