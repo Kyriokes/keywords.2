@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { atsBoardFromUrl, suggestAtsBoards } from "./boards";
+import { addBoard, atsBoardFromUrl, followedKeys, linkedBoard, platformLabel, replaceBoard, suggestAtsBoards } from "./boards";
 
 describe("atsBoardFromUrl", () => {
     it("reconoce la página de empleos de cada ATS", () => {
@@ -98,5 +98,45 @@ describe("suggestAtsBoards", () => {
         expect(suggestAtsBoards([["https://jobs.lever.co/webfx/1", "https://jobs.lever.co/webfx/1/apply"]], [])).toEqual([
             { board: "lever:webfx", offers: 1 },
         ]);
+    });
+});
+
+describe("linkedBoard", () => {
+    it("lo que no es un link es un nombre para buscar", () => {
+        for (const text of ["Despegar", "Node.js", "booking.com", "acme / labs", ""]) expect(linkedBoard(text)).toBeNull();
+    });
+
+    it("de un link pegado sale la empresa, con o sin https y por largo que sea", () => {
+        expect(linkedBoard(" https://jobs.lever.co/Expana/123 ")).toEqual({ board: "lever:Expana" });
+        expect(linkedBoard("jobs.ashbyhq.com/supabase")).toEqual({ board: "ashby:supabase" });
+        expect(linkedBoard(`https://jobs.eu.lever.co/acme?x=${"a".repeat(500)}`)).toEqual({ board: "lever:acme@eu" });
+    });
+
+    it("un link a otro sitio no da ninguna empresa", () => {
+        expect(linkedBoard("https://www.linkedin.com/jobs/view/1/")).toEqual({ board: null });
+        expect(linkedBoard("https://jobs.lever.co")).toEqual({ board: null });
+    });
+});
+
+describe("las líneas de empresas seguidas", () => {
+    it("identifica cada empresa sin mirar mayúsculas", () => {
+        expect(followedKeys("lever:Acme\n\n ashby:DeepL ,lever:acme")).toEqual(new Set(["lever:acme", "ashby:deepl"]));
+    });
+
+    it("suma una al final", () => {
+        expect(addBoard("", "lever:despegar")).toBe("lever:despegar");
+        expect(addBoard("ashby:notion\n", "lever:despegar")).toBe("ashby:notion\nlever:despegar");
+    });
+
+    it("cambia la que dejó de responder, en su lugar", () => {
+        expect(replaceBoard("ashby:notion\nLever:Acme\ngreenhouse:stripe", "lever:acme", "ashby:acme")).toBe(
+            "ashby:notion\nashby:acme\ngreenhouse:stripe"
+        );
+    });
+
+    it("dice en qué plataforma está, separando Europa", () => {
+        expect(platformLabel("lever:acme")).toBe("Lever");
+        expect(platformLabel("lever:acme@eu")).toBe("Lever (Europa)");
+        expect(platformLabel("smartrecruiters:Endava")).toBe("SmartRecruiters");
     });
 });

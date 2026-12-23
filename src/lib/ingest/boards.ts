@@ -4,7 +4,7 @@
  * puede tener más vacantes. Funciones puras.
  */
 
-import { parseAtsBoard, type AtsSource } from "./sources";
+import { parseAtsBoard, SOURCE_LABELS, type AtsSource } from "./sources";
 
 // Solo los dominios que leen las APIs de sources.ts. Greenhouse en Europa responde en la misma API que el resto;
 // Lever usa otra, que se pide con "@eu" (ver abajo)
@@ -41,6 +41,41 @@ export function atsBoardFromUrl(url: string): string | null {
     const region = host === "jobs.eu.lever.co" ? "@eu" : "";
     const valid = parseAtsBoard(`${source}:${board}${region}`);
     return valid ? `${valid.source}:${valid.board}` : null;
+}
+
+/** Un link sin "https://" delante: "jobs.lever.co/acme". Un nombre con punto ("booking.com") no lleva barra. */
+const BARE_LINK = /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i;
+
+/**
+ * Lo que se pegó en el buscador de empresas, si es un link: la empresa que dice, o null si no es de un portal que
+ * se pueda leer. null a secas: no es un link, es un nombre. El link nunca se pide.
+ */
+export function linkedBoard(text: string): { board: string | null } | null {
+    const link = text.trim();
+    if (/^https?:\/\//i.test(link)) return { board: atsBoardFromUrl(link) };
+    return BARE_LINK.test(link) ? { board: atsBoardFromUrl(`https://${link}`) } : null;
+}
+
+// El cuadro de "Empresas a seguir": una por línea, aunque también se aceptan comas
+const boardLines = (text: string) => text.split(/[\n,]/).map((line) => line.trim()).filter(Boolean);
+
+/** La identidad de una línea: dos que solo cambian en las mayúsculas son la misma empresa. */
+export const boardKey = (line: string) => parseAtsBoard(line)?.key ?? line.trim().toLowerCase();
+
+export const followedKeys = (text: string) => new Set(boardLines(text).map(boardKey));
+
+export const addBoard = (text: string, board: string) => (text.trim() ? `${text.trim()}\n${board}` : board);
+
+export const replaceBoard = (text: string, old: string, board: string) =>
+    boardLines(text)
+        .map((line) => (boardKey(line) === boardKey(old) ? board : line))
+        .join("\n");
+
+/** "lever:acme@eu" → "Lever (Europa)": la de Europa es otra empresa que la de Estados Unidos con el mismo nombre. */
+export function platformLabel(follow: string): string {
+    const parsed = parseAtsBoard(follow);
+    if (!parsed) return follow;
+    return /@eu$/i.test(parsed.board) ? `${SOURCE_LABELS[parsed.source]} (Europa)` : SOURCE_LABELS[parsed.source];
 }
 
 export interface BoardSuggestion {

@@ -3,14 +3,24 @@
 import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
-import { suggestAtsBoards, type BoardSuggestion } from "@/lib/ingest/boards"
+import { boardKey, suggestAtsBoards, type BoardSuggestion } from "@/lib/ingest/boards"
+import { deadBoards } from "@/lib/ingest/deadBoards"
+import { employerName, employersByName, searchEmployers, type Employer } from "@/lib/ingest/employers"
 import { previewSearch } from "@/lib/ingest/preview"
 import { runSavedSearch, type SearchDecision } from "@/lib/ingest/run"
 import { loadSearchSettings } from "@/lib/ingest/settings"
+import type { SourceStats } from "@/lib/ingest/stats"
 import { AGGREGATOR_SOURCES, parseAtsBoard } from "@/lib/ingest/sources"
 import { listPreferences, type PreferenceRow } from "@/lib/preferences/preferences"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import { LIMITS, firstIssueMessage, jobSearchSettingsSchema, type ActionResult } from "@/lib/validation"
+
+export interface DeadBoard {
+  /** Como está en las empresas seguidas. */
+  board: string
+  /** La misma empresa en otra dirección del directorio, sin las que ya se siguen. */
+  alternatives: Employer[]
+}
 
 export interface JobSearchSettingsData {
   enabled: boolean
@@ -34,12 +44,22 @@ export interface JobSearchSettingsData {
   lastResult: string | null
   /** Empresas que aparecen en los links de las ofertas y todavía no se siguen. */
   suggestedBoards: BoardSuggestion[]
+  /** Empresas seguidas que dejaron de responder: se marcan, nunca se sacan solas. */
+  deadBoards: DeadBoard[]
   /** Tecnologías y empresas a evitar y frases que descartan: lo que cargó el usuario y lo aprendido de sus descartes. */
   preferences: PreferenceRow[]
 }
 
 // Ofertas recientes que se miran para sugerir empresas
 const SUGGESTION_SAMPLE = 1_000
+
+// Búsquedas recientes que se miran para saber qué empresas dejaron de responder: de sobra para juntar tres consultas
+const DEAD_BOARD_RUNS = 30
+/** Otras direcciones que se ofrecen para una empresa que dejó de responder, como mucho. */
+const MAX_ALTERNATIVES = 5
+
+// El buscador de empresas consulta mientras se escribe
+const EMPLOYER_SEARCHES_PER_MINUTE = 60
 
 type EditableSettings = Pick<
   JobSearchSettingsData,
@@ -101,6 +121,32 @@ function parseSettings(data: EditableSettings): ActionResult<EditableSettings> {
   }
 }
 
+/** Las empresas seguidas que dejaron de responder y dónde más está cada una. */
+async function findDeadBoards(profileId: string, following: string[]): Promise<DeadBoard[]> {
+  if (following.length === 0) return []
+  const runs = await prisma.searchRun.findMany({
+    where: { profileId, NOT: { bySource: { equals: {} } } },
+    orderBy: { startedAt: "desc" },
+    take: DEAD_BOARD_RUNS,
+    select: { bySource: true }
+  })
+  const followed = new Set(following.map(boardKey))
+
+  return Promise.all(
+    deadBoards(runs.map((run) => (run.bySource ?? {}) as unknown as Record<string, SourceStats>), following).map(async (board) => {
+      try {
+        const name = (await employerName(board)) ?? board.slice(board.indexOf(":") + 1).replace(/@eu$/i, "")
+        const alternatives = (await employersByName(name)).filter((employer) => !followed.has(boardKey(employer.follow)))
+        return { board, alternatives: alternatives.slice(0, MAX_ALTERNATIVES) }
+      } catch (error) {
+        // Sin directorio no hay qué ofrecer, pero la marca vale igual y el panel tiene que cargar
+        console.error("No se pudo leer el directorio de empresas", error)
+        return { board, alternatives: [] }
+      }
+    })
+  )
+}
+
 export async function getJobSearchSettings(): Promise<JobSearchSettingsData> {
   const profileId = await requireProfileId()
   const [settings, preferences, offers] = await Promise.all([
@@ -119,12 +165,25 @@ export async function getJobSearchSettings(): Promise<JobSearchSettingsData> {
   return {
     ...editable,
     lastRunAt: lastRunAt?.toISOString() ?? null,
+    deadBoards: await findDeadBoards(profileId, settings.atsBoards),
     suggestedBoards: suggestAtsBoards(
       offers.map((offer) => [offer.link, offer.applyUrl]),
       settings.atsBoards
     ),
     preferences
   }
+}
+
+/** Empresas del directorio cuyo nombre coincide con lo escrito, para seguirlas. */
+export async function findEmployers(query: string): Promise<ActionResult<Employer[]>> {
+  const profileId = await requireProfileId()
+  if (typeof query !== "string" || query.length > LIMITS.employerQuery) {
+    return { ok: false, code: "INVALID_INPUT", message: `Buscá con hasta ${LIMITS.employerQuery} caracteres.` }
+  }
+  if (await isRateLimitedShared(`find-employers:${profileId}`, EMPLOYER_SEARCHES_PER_MINUTE, 60_000)) {
+    return { ok: false, code: "RATE_LIMITED", message: "Buscaste muchas veces seguidas. Esperá un minuto y probá de nuevo." }
+  }
+  return { ok: true, data: await searchEmployers(query) }
 }
 
 export async function saveJobSearchSettings(data: EditableSettings): Promise<ActionResult> {

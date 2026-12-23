@@ -610,6 +610,16 @@ function redirectTarget(from: string, location: string | null): string {
     return target.href;
 }
 
+/** El portal contestó, pero con un error: `status` dice cuál sin tener que leer el mensaje. */
+export class HttpError extends Error {
+    constructor(
+        readonly status: number,
+        message: string
+    ) {
+        super(message);
+    }
+}
+
 /**
  * Un GET que no sigue redirecciones a ciegas. El pedido sale del servidor y lo comparten todos los perfiles: si un
  * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
@@ -624,7 +634,7 @@ async function fetchSameSite(url: string, headers: Record<string, string>, abort
     for (let hops = 0; ; hops++) {
         const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
         if (!REDIRECT_STATUSES.has(response.status)) {
-            if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+            if (!response.ok) throw new HttpError(response.status, `${response.status} ${response.statusText} (${url})`);
             return response;
         }
         await response.body?.cancel().catch(() => undefined);

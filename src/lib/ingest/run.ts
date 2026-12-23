@@ -26,6 +26,7 @@ import {
     type WorkMode,
 } from "./eligibility";
 import {
+    HttpError,
     AGGREGATOR_SOURCES,
     ATS_SOURCES,
     SEARCH_BY_TERM_SOURCES,
@@ -314,6 +315,7 @@ export async function runJobSearch(
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             stats.error = message;
+            if (error instanceof HttpError && error.status === 404) stats.notFound = true;
             result.errors.push(`${request.label}: ${message}`);
             return [];
         }

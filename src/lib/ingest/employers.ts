@@ -70,12 +70,15 @@ interface Directory {
     byName: Map<string, Employer[]>;
     /** Cómo está escrita cada empresa, por "ats:empresa" en minúsculas. */
     spellings: Map<string, string[]>;
+    /** Cómo se llama cada empresa, por la misma clave. */
+    names: Map<string, string>;
 }
 
 function indexDirectory(data: string[][]): Directory {
     const rows: Employer[] = [];
     const byName = new Map<string, Employer[]>();
     const spellings = new Map<string, string[]>();
+    const names = new Map<string, string>();
     const push = <T>(map: Map<string, T[]>, key: string, value: T) => {
         const list = map.get(key);
         if (list) list.push(value);
@@ -86,9 +89,11 @@ function indexDirectory(data: string[][]): Directory {
         rows.push(row);
         const key = companyKey(name);
         if (key) push(byName, key, row);
-        push(spellings, `${source}:${board.toLowerCase()}`, board);
+        const boardKey = `${source}:${board.toLowerCase()}`;
+        push(spellings, boardKey, board);
+        names.set(boardKey, name);
     }
-    return { rows, byName, spellings };
+    return { rows, byName, spellings, names };
 }
 
 let loading: Promise<Directory> | null = null;
@@ -110,6 +115,11 @@ export async function searchEmployers(query: string, limit = DEFAULT_LIMIT): Pro
 export async function employersByName(name: string): Promise<Employer[]> {
     const key = companyKey(name);
     return key ? [...((await loadDirectory()).byName.get(key) ?? [])] : [];
+}
+
+/** El nombre de la empresa de "ats:empresa" (sin mirar mayúsculas); null si no figura. */
+export async function employerName(follow: string): Promise<string | null> {
+    return (await loadDirectory()).names.get(follow.toLowerCase()) ?? null;
 }
 
 /**

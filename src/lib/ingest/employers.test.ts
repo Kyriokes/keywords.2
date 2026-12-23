@@ -16,7 +16,7 @@ const directory = vi.hoisted(() => ({
 }));
 vi.mock("@/data/employers.json", () => ({ default: directory }));
 
-import { canonicalBoard, employersByName, rankEmployers, searchEmployers, type Employer } from "./employers";
+import { canonicalBoard, employerName, employersByName, rankEmployers, searchEmployers, type Employer } from "./employers";
 import { parseAtsBoard } from "./sources";
 
 const employer = (name: string, board: string): Employer => ({ source: "lever", board, name, follow: `lever:${board}` });
@@ -95,5 +95,11 @@ describe("directorio", () => {
         expect(await canonical("lever:twin")).toBe("twin");
         expect(await canonical("lever:Twin")).toBe("Twin");
         expect(await canonical("lever:acme")).toBe("acme"); // "acme@eu" es otra empresa
+    });
+
+    it("employerName dice cómo se llama la empresa que se sigue, sin mirar mayúsculas", async () => {
+        const [meli] = (await employersByName("mercado libre")).filter((item) => item.follow === "workable:meli");
+        expect(await employerName("workable:MELI")).toBe(meli.name);
+        expect(await employerName("lever:no-figura")).toBeNull();
     });
 });

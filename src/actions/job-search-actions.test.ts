@@ -3,9 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 const session = vi.hoisted(() => ({ auth: vi.fn() }));
-const db = vi.hoisted(() => ({ profile: { findUnique: vi.fn() } }));
+const db = vi.hoisted(() => ({
+    profile: { findUnique: vi.fn() },
+    jobApplication: { findMany: vi.fn() },
+    searchRun: { findMany: vi.fn() },
+}));
 const rateLimit = vi.hoisted(() => ({ isRateLimitedShared: vi.fn() }));
 const preview = vi.hoisted(() => ({ previewSearch: vi.fn() }));
+const employers = vi.hoisted(() => ({ searchEmployers: vi.fn(), employersByName: vi.fn(), employerName: vi.fn() }));
+const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn() }));
 
 vi.mock("@/auth", () => session);
 vi.mock("@/lib/prisma", () => ({ default: db }));
@@ -13,10 +19,11 @@ vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/rateLimit", () => rateLimit);
 vi.mock("@/lib/ingest/preview", () => preview);
 vi.mock("@/lib/ingest/run", () => ({ runSavedSearch: vi.fn() }));
-vi.mock("@/lib/ingest/settings", () => ({ loadSearchSettings: vi.fn() }));
+vi.mock("@/lib/ingest/settings", () => settings);
+vi.mock("@/lib/ingest/employers", () => employers);
 vi.mock("@/lib/preferences/preferences", () => ({ listPreferences: vi.fn() }));
 
-import { previewJobSearch } from "./job-search-actions";
+import { findEmployers, getJobSearchSettings, previewJobSearch } from "./job-search-actions";
 
 type PreviewInput = Parameters<typeof previewJobSearch>[0];
 
@@ -85,5 +92,85 @@ describe("previewJobSearch", () => {
 
         await expect(previewJobSearch(input)).resolves.toMatchObject({ ok: false, code: "TOO_SOON" });
         expect(preview.previewSearch).not.toHaveBeenCalled();
+    });
+});
+
+describe("findEmployers", () => {
+    const despegar = { source: "lever", board: "despegar", name: "Despegar", follow: "lever:despegar" };
+    beforeEach(() => employers.searchEmployers.mockResolvedValue([despegar]));
+
+    it("sin sesión falla y no busca", async () => {
+        session.auth.mockResolvedValue(null);
+
+        await expect(findEmployers("despe")).rejects.toThrow("Unauthorized");
+        expect(employers.searchEmployers).not.toHaveBeenCalled();
+    });
+
+    it("busca en el directorio", async () => {
+        await expect(findEmployers("despe")).resolves.toEqual({ ok: true, data: [despegar] });
+        expect(employers.searchEmployers).toHaveBeenCalledWith("despe");
+    });
+
+    it("admite 60 búsquedas por minuto y perfil", async () => {
+        await findEmployers("despe");
+        expect(rateLimit.isRateLimitedShared).toHaveBeenCalledWith("find-employers:profile-1", 60, 60_000);
+
+        rateLimit.isRateLimitedShared.mockResolvedValue(true);
+        employers.searchEmployers.mockClear();
+        await expect(findEmployers("despe")).resolves.toMatchObject({ ok: false, code: "RATE_LIMITED" });
+        expect(employers.searchEmployers).not.toHaveBeenCalled();
+    });
+
+    it("una consulta de más de 100 caracteres, o que no es texto, no es válida y no gasta del tope", async () => {
+        await expect(findEmployers("a".repeat(100))).resolves.toMatchObject({ ok: true });
+        rateLimit.isRateLimitedShared.mockClear();
+
+        for (const bad of ["a".repeat(101), 7, null]) {
+            await expect(findEmployers(bad as string)).resolves.toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        }
+        expect(rateLimit.isRateLimitedShared).not.toHaveBeenCalled();
+    });
+});
+
+describe("getJobSearchSettings: empresas que dejaron de responder", () => {
+    const gone = { fetched: 0, fresh: 0, matchedRole: 0, passed: 0, rejected: 0, error: "404 Not Found", notFound: true };
+    const employer = (source: string, board: string) => ({ source, board, name: "Acme Inc", follow: `${source}:${board}` });
+
+    beforeEach(() => {
+        settings.loadSearchSettings.mockResolvedValue({ ...input, atsBoards: ["lever:acme", "ashby:acme-labs"], exists: true, lastRunAt: null, lastResult: null });
+        db.jobApplication.findMany.mockResolvedValue([]);
+        db.searchRun.findMany.mockResolvedValue([1, 2, 3].map(() => ({ bySource: { "lever:acme": gone } })));
+        employers.employerName.mockResolvedValue("Acme Inc");
+        employers.employersByName.mockResolvedValue([employer("lever", "Acme"), employer("ashby", "acme-labs"), employer("greenhouse", "acme")]);
+    });
+
+    it("lee solo las corridas del perfil, de la más nueva a la más vieja", async () => {
+        await getJobSearchSettings();
+
+        expect(db.searchRun.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { profileId: "profile-1", NOT: { bySource: { equals: {} } } }, orderBy: { startedAt: "desc" } })
+        );
+    });
+
+    it("ofrece dónde más está, sin la que no responde ni las que ya sigue", async () => {
+        const { deadBoards } = await getJobSearchSettings();
+
+        expect(employers.employerName).toHaveBeenCalledWith("lever:acme");
+        expect(employers.employersByName).toHaveBeenCalledWith("Acme Inc");
+        expect(deadBoards).toEqual([{ board: "lever:acme", alternatives: [employer("greenhouse", "acme")] }]);
+    });
+
+    it("si no está en el directorio, busca por lo que se escribió", async () => {
+        employers.employerName.mockResolvedValue(null);
+        await getJobSearchSettings();
+
+        expect(employers.employersByName).toHaveBeenCalledWith("acme");
+    });
+
+    it("si el directorio no carga, la marca igual y la página no se rompe", async () => {
+        vi.spyOn(console, "error").mockImplementation(() => undefined);
+        employers.employerName.mockRejectedValue(new Error("sin directorio"));
+
+        await expect(getJobSearchSettings()).resolves.toMatchObject({ deadBoards: [{ board: "lever:acme", alternatives: [] }] });
     });
 });

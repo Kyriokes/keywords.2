@@ -35,6 +35,8 @@ export const LIMITS = {
     mediaAssets: 10,
     coverLettersPerDay: 60,
     atsBoards: 30,
+    /** Lo que se escribe en el buscador de empresas. */
+    employerQuery: 100,
     cvFilePath: 500,
     searchMaxPerRun: 60,
     preferences: 200,

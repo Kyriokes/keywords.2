@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { FlaskConical, Loader2, Plus, Search, X } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
+import { EmployerSearch } from '@/components/EmployerSearch'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -372,6 +373,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                 </fieldset>
 
                 <div className="space-y-2">
+                    <EmployerSearch boards={boards} onBoardsChange={setBoards} dead={initial.deadBoards} />
                     <Label htmlFor="atsBoards">Empresas a seguir (una por línea)</Label>
                     <Textarea
                         id="atsBoards"
@@ -381,9 +383,9 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                         className="min-h-24 font-mono text-sm"
                     />
                     <p className="text-xs text-muted-foreground">
-                        El nombre sale del link de empleos de la empresa: boards.greenhouse.io/<strong>stripe</strong>, jobs.lever.co/
-                        <strong>netflix</strong>, jobs.ashbyhq.com/<strong>notion</strong>, apply.workable.com/<strong>workstate</strong>,
-                        jobs.smartrecruiters.com/<strong>Endava</strong> (de SmartRecruiters se toman las publicadas en Argentina).
+                        También podés escribirla a mano, como ats:nombre, con el nombre de su link de empleos: jobs.lever.co/
+                        <strong>netflix</strong> es lever:netflix (si es de jobs.eu.lever.co, lever:nombre@eu). De SmartRecruiters se
+                        toman las publicadas en Argentina.
                     </p>
                     {suggestions.length > 0 && (
                         <div className="space-y-2 rounded-md bg-muted px-3 py-2">

@@ -50,6 +50,7 @@ vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeo
 vi.mock("./record", () => record);
 vi.mock("./employers", () => ({ canonicalBoard }));
 
+import { HttpError } from "./sources";
 import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
 
 const NO_PREFERENCES = { avoidTechNames: [], avoidTechKeywordIds: new Set<string>(), avoidCompanyKeys: new Set<string>(), avoidPhrases: [] };
@@ -1021,6 +1022,17 @@ describe("runJobSearch", () => {
             expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["deepl", "DeepL"]);
             expect(wrong.bySource["ashby:deepl"].error).toBe("404 Not Found");
             expect(right.bySource["ashby:deepl"].error).toBeNull();
+        });
+
+        it("anota 'no encontrada' solo ante un 404 del ATS, no ante otros errores", async () => {
+            const noteFor = async (error: Error) => {
+                fetchAtsBoard.mockRejectedValue(error);
+                return (await runJobSearch("profile-1", ats)).bySource["ashby:deepl"].notFound;
+            };
+
+            expect(await noteFor(new HttpError(404, "404 Not Found"))).toBe(true);
+            for (const status of [403, 429, 500, 503]) expect(await noteFor(new HttpError(status, "error"))).toBeUndefined();
+            expect(await noteFor(new Error("404 Not Found"))).toBeUndefined();
         });
 
         it("las pruebas guardan la respuesta por escritura exacta y cuentan el tope por empresa", async () => {

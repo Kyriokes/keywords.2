@@ -22,6 +22,7 @@ import {
     parseRemotive,
     parseSmartRecruitersPosting,
     parseWorkable,
+    HttpError,
 } from "./sources";
 
 describe("htmlToText", () => {
@@ -583,6 +584,15 @@ describe("redirecciones de los portales", () => {
         vi.stubGlobal("fetch", fetchMock);
         return fetchMock;
     };
+
+    it("un pedido rechazado dice con qué estado respondió el portal", async () => {
+        stubFetch(new Response("no", { status: 404, statusText: "Not Found" }));
+
+        const error = await fetchAtsBoard("greenhouse", "acme").catch((caught: unknown) => caught);
+
+        expect(error).toBeInstanceOf(HttpError);
+        expect(error).toMatchObject({ status: 404, message: `404 Not Found (${BOARD_URL})` });
+    });
 
     it("no deja que fetch siga las redirecciones por su cuenta", async () => {
         const fetchMock = stubFetch(Response.json(board));
