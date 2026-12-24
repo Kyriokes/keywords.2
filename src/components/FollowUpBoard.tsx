@@ -1,11 +1,12 @@
 'use client'
 
-import { startTransition as inTransition, useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { startTransition as inTransition, useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode } from 'react'
 import { CalendarPlus, ClipboardPaste, ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { FollowUpDraftPanel, useFollowUpDraft } from '@/components/FollowUpDraftPanel'
-import { confirmUnsavedLoss, InterviewCard, markUnsaved, type UnsavedForms } from '@/components/InterviewCard'
+import { InterviewCard } from '@/components/InterviewCard'
 import { InterviewForm } from '@/components/InterviewForm'
+import { useUnsaved } from '@/components/QueueWorkspace'
 import { ReplyPanel, usePastedReply, type JustSaved } from '@/components/ReplyPanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -17,8 +18,9 @@ import { CLOSE_AFTER_DAYS } from '@/lib/applications/followUp'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
 import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
 import type { PeopleData } from '@/lib/applications/interviewQuery'
-import { savedReplyText } from '@/lib/applications/replyView'
+import { candidateName, savedReplyText } from '@/lib/applications/replyView'
 import { canTransition, needsRefresh } from '@/lib/applications/transitions'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import { useClock, useHydrated } from '@/lib/useClock'
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from '@/lib/validation'
 
@@ -35,26 +37,6 @@ const dayFormatter = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'lon
 
 /** Corre un cambio en el servidor. Las listas llegan con la página ya actualizada: acá no se guarda ninguna copia. */
 type RunAction = (action: () => Promise<ActionResult<unknown>>, onSaved: () => void) => void
-
-/** Lo que se perdería al sacar una tarjeta de la lista. Cada pregunta devuelve true si se puede seguir. */
-interface LossGuard {
-    /** El borrador del mensaje, y una entrevista o un contacto a medio cargar. */
-    drafts: () => Promise<boolean>
-    /** El resumen de una respuesta pegada. */
-    reply: () => Promise<boolean>
-}
-
-/** Los resguardos de las tarjetas en pantalla: una respuesta pegada en otro lado también puede sacarlas de la lista. */
-type LossGuards = RefObject<Map<string, LossGuard>>
-
-/** El resguardo del aviso de lo último que se anotó: otra respuesta lo reemplaza, con la entrevista que se esté cargando. */
-const NOTICE = 'notice'
-
-/** Pregunta por lo que haya sin guardar en esa tarjeta, si está en pantalla. true si se puede seguir. */
-async function confirmLossIn(guards: LossGuards, id: string, { keepsReply = false } = {}): Promise<boolean> {
-    const guard = guards.current.get(id)
-    return !guard || ((await guard.drafts()) && (keepsReply || (await guard.reply())))
-}
 
 /** Con una nota opcional para acordarse de qué se escribió. */
 function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: string) => void; onCancel: () => void }) {
@@ -88,20 +70,20 @@ function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: st
 interface FollowUpCardProps {
     item: FollowUpItem
     people: PeopleData['byApplication']
-    guards: LossGuards
     onDone: () => void
     onReplySaved: (saved: JustSaved) => void
     select?: { checked: boolean; onChange: () => void }
 }
 
-function FollowUpCard({ item, people, guards, onDone, onReplySaved, select }: FollowUpCardProps) {
+function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCardProps) {
     const [panel, setPanel] = useState<'note' | 'reply' | null>(null)
     const [busy, startTransition] = useTransition()
-    const draft = useFollowUpDraft(item, onDone)
+    const unsaved = useUnsaved()
+    const owner: UnsavedOwner = { place: 'follow-up', applicationId: item.id, name: candidateName(item) }
+    const draft = useFollowUpDraft(item, owner, onDone)
     const reply = usePastedReply({
         fixed: item,
-        // Guardar el resumen de esta tarjeta no lo pierde; el de otra, sí
-        confirmLossOf: async (id) => (await confirmLossIn(guards, id, { keepsReply: id === item.id })) && confirmLossIn(guards, NOTICE),
+        owner,
         onDone: (saved) => {
             if (saved) {
                 setPanel(null)
@@ -113,23 +95,10 @@ function FollowUpCard({ item, people, guards, onDone, onReplySaved, select }: Fo
     const titleId = useId()
     const openerRef = useRef<HTMLDivElement>(null)
     const clock = useClock()
-    const unsavedForms: UnsavedForms = useRef(new Set())
     // Con la entrevista por delante no hay a quién escribirle todavía
     const isWaiting = item.state.urgency === 'WAITING'
 
-    const confirmDraftLoss = () =>
-        draft.confirmLoss({
-            title: '¿Seguir sin copiar lo que editaste?',
-            description: 'La postulación sale de esta lista y el borrador no se guarda: tus cambios se pierden.',
-            confirmLabel: 'Seguir igual',
-        })
-
-    // Sin dependencias: las preguntas miran lo que hay escrito en este momento
-    useEffect(() => {
-        const all = guards.current
-        all.set(item.id, { drafts: async () => (await confirmDraftLoss()) && confirmUnsavedLoss(unsavedForms), reply: reply.confirmLoss })
-        return () => void all.delete(item.id)
-    })
+    const here = { place: 'follow-up', applicationIds: [item.id] } as const
 
     const run: RunAction = (action, onSaved) =>
         startTransition(async () => {
@@ -146,25 +115,25 @@ function FollowUpCard({ item, people, guards, onDone, onReplySaved, select }: Fo
 
     // Cualquiera de estos cambios saca la tarjeta de la lista, y con ella el borrador
     const changeStatus = async (status: ApplicationStatusValue, onSaved: () => void) => {
-        if (await confirmLossIn(guards, item.id)) run(() => updateApplicationStatus(item.id, status), onSaved)
+        if (await unsaved.confirmLoss(here)) run(() => updateApplicationStatus(item.id, status), onSaved)
     }
 
     /** Lo que contestó la empresa, sin pegar el mail. Una entrevista lo dice en el aviso, que ofrece cargar la fecha. */
     const markReply = async ({ status, done }: (typeof REPLIES)[number]) => {
         if (status !== 'INTERVIEW') return changeStatus(status, () => toast.success(done))
-        if (!(await confirmLossIn(guards, NOTICE))) return
+        if (!(await unsaved.confirmLoss({ place: 'notice' }))) return
         await changeStatus(status, () =>
             onReplySaved({ applicationId: item.id, replyId: null, canUndo: false, isInterview: true, text: savedReplyText('INTERVIEW', item, false) })
         )
     }
 
     const saveNote = async (note: string) => {
-        const confirmed = await draft.confirmLoss({
+        const draftQuestion = {
             title: '¿Anotarlo sin copiar lo que editaste?',
             description: 'Queda anotado que escribiste, pero KeyWords no guarda el texto del mensaje: tus cambios se pierden.',
             confirmLabel: 'Anotar igual',
-        })
-        if (confirmed && (await confirmUnsavedLoss(unsavedForms)) && (await reply.confirmLoss())) run(() => recordFollowUp(item.id, note), () => toast.success('Anotado'))
+        }
+        if (await unsaved.confirmLoss(here, { questions: { draft: draftQuestion } })) run(() => recordFollowUp(item.id, note), () => toast.success('Anotado'))
     }
 
     // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
@@ -306,8 +275,7 @@ function FollowUpCard({ item, people, guards, onDone, onReplySaved, select }: Fo
                 application={item}
                 people={people[item.id]}
                 titleId={titleId}
-                unsaved={unsavedForms}
-                confirmMove={async () => (await confirmDraftLoss()) && reply.confirmLoss()}
+                owner={owner}
                 onMoved={onDone}
                 onReject={() => changeStatus('REJECTED', () => toast.success('Anotado como rechazada'))}
             />
@@ -336,7 +304,8 @@ function CardList({ list, children }: { list: FollowUpList; children: (item: Fol
 }
 
 /** Las que ya no conviene escribir, plegadas. Las que llevan mucho sin movimiento se pueden cerrar juntas. */
-function ColdList({ list, people, guards, onDone, onReplySaved }: { list: FollowUpList } & Pick<FollowUpCardProps, 'people' | 'guards' | 'onDone' | 'onReplySaved'>) {
+function ColdList({ list, people, onDone, onReplySaved }: { list: FollowUpList } & Pick<FollowUpCardProps, 'people' | 'onDone' | 'onReplySaved'>) {
+    const unsaved = useUnsaved()
     const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
     const [busy, startTransition] = useTransition()
     // Solo cuenta lo que sigue en la lista: lo que se fue por otro cambio no se manda a cerrar
@@ -357,10 +326,7 @@ function ColdList({ list, people, guards, onDone, onReplySaved }: { list: Follow
             description: 'Quedan como "Sin respuesta". Si alguna empresa contesta más adelante, la encontrás en "Mis postulaciones".',
             confirmLabel: `Cerrar ${count}`,
         })
-        if (!confirmed) return
-        for (const id of ids) {
-            if (!(await confirmLossIn(guards, id))) return
-        }
+        if (!confirmed || !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: ids }))) return
         startTransition(async () => {
             try {
                 const result = await closeWithoutReply(ids)
@@ -404,7 +370,6 @@ function ColdList({ list, people, guards, onDone, onReplySaved }: { list: Follow
                             key={item.id}
                             item={item}
                             people={people}
-                            guards={guards}
                             onDone={onDone}
                             onReplySaved={onReplySaved}
                             select={item.closable ? { checked: checked.has(item.id), onChange: () => toggle(item.id) } : undefined}
@@ -416,13 +381,15 @@ function ColdList({ list, people, guards, onDone, onReplySaved }: { list: Follow
     )
 }
 
+const PASTED: UnsavedOwner = { place: 'other', applicationId: null, name: null }
+
 /** Pegar una respuesta sin saber de cuál es: la busca entre todas las enviadas, también las cerradas sin respuesta. */
-function PasteReply({ guards, onDone, onReplySaved, children }: { children: ReactNode } & Pick<FollowUpCardProps, 'guards' | 'onDone' | 'onReplySaved'>) {
+function PasteReply({ onDone, onReplySaved, children }: { children: ReactNode } & Pick<FollowUpCardProps, 'onDone' | 'onReplySaved'>) {
     const [isOpen, setIsOpen] = useState(false)
     const openerRef = useRef<HTMLButtonElement>(null)
     const reply = usePastedReply({
         fixed: null,
-        confirmLossOf: async (id) => (await confirmLossIn(guards, id)) && confirmLossIn(guards, NOTICE),
+        owner: PASTED,
         onDone: (saved) => {
             if (saved) {
                 setIsOpen(false)
@@ -459,7 +426,6 @@ function PasteReply({ guards, onDone, onReplySaved, children }: { children: Reac
 interface SavedReplyNoticeProps {
     saved: JustSaved | null
     people: PeopleData['byApplication']
-    guards: LossGuards
     onClose: () => void
 }
 
@@ -469,28 +435,23 @@ interface SavedReplyNoticeProps {
  * respuesta; hasta cuándo se puede deshacer lo decide el servidor. Al cargar la entrevista se va, y con él "Deshacer":
  * si no, la entrevista quedaría en una postulación que volvió a enviada.
  */
-function SavedReplyNotice({ saved, people, guards, onClose }: SavedReplyNoticeProps) {
+function SavedReplyNotice({ saved, people, onClose }: SavedReplyNoticeProps) {
     const [busy, startTransition] = useTransition()
     const clock = useClock()
     // Con cuál se abrió: otra respuesta llega con el formulario cerrado
     const [loadingFor, setLoadingFor] = useState<JustSaved | null>(null)
     const openerRef = useRef<HTMLButtonElement>(null)
-    const unsavedForms: UnsavedForms = useRef(new Set())
+    const unsaved = useUnsaved()
     const isLoading = saved !== null && loadingFor === saved
 
-    useEffect(() => {
-        const all = guards.current
-        all.set(NOTICE, { drafts: () => confirmUnsavedLoss(unsavedForms), reply: async () => true })
-        return () => void all.delete(NOTICE)
-    }, [guards])
-
     const close = async () => {
-        if (await confirmUnsavedLoss(unsavedForms)) onClose()
+        if (await unsaved.confirmLoss({ place: 'notice' })) onClose()
     }
 
     const undo = async ({ applicationId, replyId }: JustSaved) => {
         // Si la tarjeta sigue en la lista, deshacer la puede sacar con lo que tenga escrito
-        if (!replyId || !(await confirmUnsavedLoss(unsavedForms)) || !(await confirmLossIn(guards, applicationId))) return
+        if (!replyId || !(await unsaved.confirmLoss({ place: 'notice' }))) return
+        if (!(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [applicationId] }))) return
         startTransition(async () => {
             try {
                 const result = await undoReply(applicationId, replyId)
@@ -539,13 +500,11 @@ function SavedReplyNotice({ saved, people, guards, onClose }: SavedReplyNoticePr
             {isLoading && clock && (
                 <InterviewForm
                     applicationId={saved.applicationId}
+                    owner={{ place: 'notice', applicationId: saved.applicationId, name: null }}
                     interviews={people[saved.applicationId]?.interviews ?? []}
                     edited={null}
                     clock={clock}
-                    onDirtyChange={(isDirty) => markUnsaved(unsavedForms, 'interview', isDirty)}
-                    confirmMove={() => confirmLossIn(guards, saved.applicationId)}
                     onSaved={onClose}
-                    onStale={onClose}
                     onCancel={cancelLoading}
                 />
             )}
@@ -563,7 +522,6 @@ export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpV
     const agendaId = useId()
     const headingId = useId()
     const headingRef = useRef<HTMLHeadingElement>(null)
-    const guards: LossGuards = useRef(new Map())
     const [saved, setSaved] = useState<JustSaved | null>(null)
     // La tarjeta resuelta desaparece con el foco adentro: pasa al título, que además dice cuántas quedan. Va en una
     // transición para que se aplique junto con la lista nueva: antes, el lector de pantalla leía el número viejo
@@ -592,20 +550,20 @@ export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpV
     return (
         <section aria-labelledby={headingId} className="space-y-4">
             {canPasteReply ? (
-                <PasteReply guards={guards} onDone={focusHeading} onReplySaved={setSaved}>
+                <PasteReply onDone={focusHeading} onReplySaved={setSaved}>
                     {header}
                 </PasteReply>
             ) : (
                 header
             )}
 
-            <SavedReplyNotice saved={saved} people={people} guards={guards} onClose={closeNotice} />
+            <SavedReplyNotice saved={saved} people={people} onClose={closeNotice} />
 
             {today.total === 0 ? (
                 <p className="text-sm">Nada para seguir hoy.</p>
             ) : (
                 <CardList list={today}>
-                    {(item) => <FollowUpCard key={item.id} item={item} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+                    {(item) => <FollowUpCard key={item.id} item={item} people={people} onDone={focusHeading} onReplySaved={setSaved} />}
                 </CardList>
             )}
 
@@ -613,7 +571,7 @@ export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpV
                 <section aria-labelledby={agendaId} className="space-y-3">
                     <h3 id={agendaId} className="font-semibold">Entrevistas en agenda ({interviews.total})</h3>
                     <CardList list={interviews}>
-                        {(item) => <FollowUpCard key={item.id} item={item} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+                        {(item) => <FollowUpCard key={item.id} item={item} people={people} onDone={focusHeading} onReplySaved={setSaved} />}
                     </CardList>
                 </section>
             )}
@@ -625,7 +583,7 @@ export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpV
                 </p>
             )}
 
-            {cold.total > 0 && <ColdList list={cold} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+            {cold.total > 0 && <ColdList list={cold} people={people} onDone={focusHeading} onReplySaved={setSaved} />}
         </section>
     )
 }

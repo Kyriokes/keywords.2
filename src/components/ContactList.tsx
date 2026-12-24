@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, useTransition, type FormEvent } from 'react'
+import { useId, useRef, useState, useTransition, type FormEvent } from 'react'
 import { Loader2, Pencil, Trash2, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
+import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -12,6 +13,7 @@ import { addContact, editContact, moveContact, removeContact } from '@/actions/i
 import { CONTACT_ROLE_LABELS, type ContactItem } from '@/lib/applications/interview'
 import { CONTACT_ROLES, type ContactRole } from '@/lib/applications/interviewKinds'
 import type { SavedContact } from '@/lib/applications/interviewRecord'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import { LIMITS } from '@/lib/validation'
 
 const roleOf = (role: string): ContactRole => CONTACT_ROLES.find((known) => known === role) ?? 'OTHER'
@@ -21,11 +23,11 @@ interface ContactFormProps {
     applicationId: string | null
     company: string | null
     edited: ContactItem | null
-    onDirtyChange: (isDirty: boolean) => void
+    owner: UnsavedOwner
     onClose: () => void
 }
 
-function ContactForm({ applicationId, company, edited, onDirtyChange, onClose }: ContactFormProps) {
+function ContactForm({ applicationId, company, edited, owner, onClose }: ContactFormProps) {
     const [initial] = useState(() => ({ name: edited?.name ?? '', company: edited?.company ?? company ?? '', email: edited?.email ?? '', role: roleOf(edited?.role ?? 'RECRUITER') }))
     const [values, setValues] = useState(initial)
     const [repeated, setRepeated] = useState<SavedContact['repeated']>(null)
@@ -34,46 +36,58 @@ function ContactForm({ applicationId, company, edited, onDirtyChange, onClose }:
     const id = useId()
     const isDirty = (Object.keys(initial) as (keyof typeof initial)[]).some((key) => values[key] !== initial[key])
 
-    useEffect(() => {
-        onDirtyChange(isDirty)
-        return () => onDirtyChange(false)
-    }, [isDirty, onDirtyChange])
+    const unsaved = useUnsaved()
+    const key = useUnsavedWork(
+        isDirty ? { ...owner, kind: 'contact', text: [values.name, values.email, values.company, CONTACT_ROLE_LABELS[values.role]].filter(Boolean).join('\n') } : null
+    )
 
     const set = (change: Partial<typeof initial>) => {
         setValues((current) => ({ ...current, ...change }))
         setRepeated(null)
     }
 
-    const run = (action: () => Promise<void>) => {
+    /** `action` devuelve qué decir si quedó guardado, o null si el formulario sigue. */
+    const run = (action: () => Promise<string | null>) => {
         if (saving.current) return
         saving.current = true
+        const finish = unsaved.saving(key)
         startTransition(async () => {
+            let done: string | null = null
             try {
-                await action()
+                done = await action()
             } catch {
                 toast.error('No se pudo guardar el contacto')
-            } finally {
-                saving.current = false
             }
+            saving.current = false
+            finish(done !== null)
+            if (!done) return
+            toast.success(done)
+            onClose()
         })
+    }
+
+    const cancel = () => {
+        unsaved.discard(key)
+        onClose()
     }
 
     const save = (allowRepeated: boolean) =>
         run(async () => {
             const result = edited ? await editContact(edited.id, values, allowRepeated) : applicationId ? await addContact(applicationId, values, allowRepeated) : null
-            if (!result) return
-            if (!result.ok) return void toast.error(result.message)
-            if (result.data.repeated) return setRepeated(result.data.repeated)
-            toast.success(edited ? 'Contacto actualizado' : 'Contacto guardado')
-            onClose()
+            if (!result?.ok) {
+                if (result) toast.error(result.message)
+                return null
+            }
+            setRepeated(result.data.repeated)
+            return result.data.repeated ? null : edited ? 'Contacto actualizado' : 'Contacto guardado'
         })
 
     const takeExisting = (existingId: string, target: string) =>
         run(async () => {
             const result = await moveContact(existingId, target)
-            if (!result.ok) return void toast.error(result.message)
-            toast.success('Listo: el contacto quedó en esta postulación')
-            onClose()
+            if (result.ok) return 'Listo: el contacto quedó en esta postulación'
+            toast.error(result.message)
+            return null
         })
 
     const submit = (event: FormEvent) => {
@@ -81,7 +95,9 @@ function ContactForm({ applicationId, company, edited, onDirtyChange, onClose }:
         save(false)
     }
 
-    const isHere = repeated !== null && repeated.applicationId === applicationId
+    const isHere = repeated !== null && applicationId !== null && repeated.applicationId === applicationId
+    // Al editar uno no se ofrece usar el otro
+    const canTake = !edited && !isHere && applicationId !== null
     return (
         <form onSubmit={submit} aria-label={edited ? `Editar a ${edited.name}` : 'Agregar un contacto'} className="space-y-3 rounded-md border p-3">
             <div className="grid gap-3 sm:grid-cols-2">
@@ -111,10 +127,11 @@ function ContactForm({ applicationId, company, edited, onDirtyChange, onClose }:
                     <div className="space-y-2 rounded bg-yellow-500/10 p-2">
                         <p className="break-words">
                             Ya tenés ese mail en {values.company}: {repeated.name}
-                            {isHere ? ', en esta postulación.' : repeated.jobTitle ? `, en ${repeated.jobTitle}. Si lo usás acá, deja de figurar ahí.` : ', sin postulación.'}
+                            {isHere ? ', en esta postulación.' : repeated.jobTitle ? `, en ${repeated.jobTitle}.` : ', sin postulación.'}
+                            {canTake && repeated.jobTitle && ' Si lo usás acá, deja de figurar ahí.'}
                         </p>
                         <div className="flex flex-wrap gap-2">
-                            {!edited && !isHere && applicationId && (
+                            {canTake && (
                                 <Button type="button" size="sm" onClick={() => takeExisting(repeated.id, applicationId)} disabled={busy}>
                                     Usar el que ya está
                                 </Button>
@@ -131,7 +148,7 @@ function ContactForm({ applicationId, company, edited, onDirtyChange, onClose }:
                     {busy && <Loader2 className="size-4 animate-spin" />}
                     Guardar contacto
                 </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={onClose} disabled={busy}>
+                <Button type="button" size="sm" variant="ghost" onClick={cancel} disabled={busy}>
                     Cancelar
                 </Button>
             </div>
@@ -143,13 +160,15 @@ interface ContactListProps {
     contacts: ContactItem[]
     applicationId: string | null
     company: string | null
-    onDirtyChange: (isDirty: boolean) => void
+    owner: UnsavedOwner
 }
 
 /** Los contactos de una postulación. Solo lo que escribió el usuario: nada se saca de un mail ni de una invitación. */
-export function ContactList({ contacts, applicationId, company, onDirtyChange }: ContactListProps) {
+export function ContactList({ contacts, applicationId, company, owner }: ContactListProps) {
     /** El id del que se edita, o "new". */
-    const [open, setOpen] = useState<string | null>(null)
+    const [opened, setOpen] = useState<string | null>(null)
+    // Si lo borraron en otro lado, ya no se está editando nada
+    const open = opened === 'new' || contacts.some(({ id }) => id === opened) ? opened : null
     const [busy, startTransition] = useTransition()
     const rootRef = useRef<HTMLDivElement>(null)
 
@@ -185,7 +204,7 @@ export function ContactList({ contacts, applicationId, company, onDirtyChange }:
                     {contacts.map((contact) =>
                         open === contact.id ? (
                             <li key={contact.id}>
-                                <ContactForm applicationId={applicationId} company={company} edited={contact} onDirtyChange={onDirtyChange} onClose={close} />
+                                <ContactForm applicationId={applicationId} company={company} edited={contact} owner={owner} onClose={close} />
                             </li>
                         ) : (
                             <li key={contact.id} className="flex flex-wrap items-start justify-between gap-2">
@@ -212,7 +231,7 @@ export function ContactList({ contacts, applicationId, company, onDirtyChange }:
             )}
             {applicationId !== null &&
                 (open === 'new' ? (
-                    <ContactForm applicationId={applicationId} company={company} edited={null} onDirtyChange={onDirtyChange} onClose={close} />
+                    <ContactForm applicationId={applicationId} company={company} edited={null} owner={owner} onClose={close} />
                 ) : (
                     <Button size="sm" variant="outline" data-contact="new" onClick={() => setOpen('new')} disabled={busy || open !== null}>
                         <UserPlus className="size-4" />
@@ -223,7 +242,7 @@ export function ContactList({ contacts, applicationId, company, onDirtyChange }:
     )
 }
 
-const ignoreDirty = () => {}
+const LOOSE: UnsavedOwner = { place: 'other', applicationId: null, name: null }
 
 /** Los que quedaron de postulaciones borradas: sin esto no habría dónde verlos ni borrarlos. */
 export function LooseContacts({ contacts }: { contacts: ContactItem[] }) {
@@ -233,7 +252,7 @@ export function LooseContacts({ contacts }: { contacts: ContactItem[] }) {
             <summary className="cursor-pointer font-medium">Contactos sin postulación ({contacts.length})</summary>
             <div className="mt-4 space-y-3">
                 <p className="text-muted-foreground">Quedaron de postulaciones que borraste.</p>
-                <ContactList contacts={contacts} applicationId={null} company={null} onDirtyChange={ignoreDirty} />
+                <ContactList contacts={contacts} applicationId={null} company={null} owner={LOOSE} />
             </div>
         </details>
     )

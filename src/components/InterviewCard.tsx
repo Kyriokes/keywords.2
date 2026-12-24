@@ -1,10 +1,11 @@
 'use client'
 
-import { useRef, useState, useTransition, type RefObject } from 'react'
+import { useRef, useState, useTransition } from 'react'
 import { CalendarPlus, Download, Pencil, Trash2, Video } from 'lucide-react'
 import { toast } from 'sonner'
 import { ContactList } from '@/components/ContactList'
 import { InterviewForm } from '@/components/InterviewForm'
+import { useUnsaved } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { NativeSelect } from '@/components/ui/native-select'
@@ -23,31 +24,10 @@ import {
 } from '@/lib/applications/interview'
 import { INTERVIEW_OUTCOMES, isInterviewOutcome } from '@/lib/applications/interviewKinds'
 import { needsRefresh } from '@/lib/applications/transitions'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import { useClock, type Clock } from '@/lib/useClock'
 import { httpsLink, LIMITS } from '@/lib/validation'
 import { describeInstant } from '@/lib/zonedTime'
-
-type FormName = 'interview' | 'contact'
-
-/** Los formularios con algo escrito que se perdería si la tarjeta sale de su lista. */
-export type UnsavedForms = RefObject<Set<FormName>>
-
-/** Anota si ese formulario tiene algo escrito. */
-export function markUnsaved(unsaved: UnsavedForms, name: FormName, isDirty: boolean) {
-    if (isDirty) unsaved.current.add(name)
-    else unsaved.current.delete(name)
-}
-
-/** true si se puede seguir: no hay nada a medio cargar, o el usuario acepta perderlo. `except` es lo que se está guardando. */
-export async function confirmUnsavedLoss(unsaved: UnsavedForms, except?: FormName): Promise<boolean> {
-    if (![...unsaved.current].some((name) => name !== except)) return true
-    return confirmAction({
-        title: '¿Seguir sin guardar lo que cargaste?',
-        description: 'Tenés una entrevista o un contacto a medio cargar en esta postulación: lo que escribiste se pierde.',
-        confirmLabel: 'Seguir igual',
-        destructive: true,
-    })
-}
 
 const EMPTY: ApplicationPeople = { interviews: [], contacts: [] }
 
@@ -56,25 +36,23 @@ interface InterviewCardProps {
     people: ApplicationPeople | undefined
     /** El título de la tarjeta, para que cada botón diga de cuál es. */
     titleId?: string
-    unsaved: UnsavedForms
-    /** Pregunta por lo demás que se perdería si la tarjeta sale de su lista. */
-    confirmMove?: () => Promise<boolean>
+    owner: UnsavedOwner
     /** Corre cuando la tarjeta pudo cambiar de lugar. */
     onMoved?: () => void
     /** Pasa la postulación a rechazada. Sin esto no se ofrece. */
     onReject?: () => void
 }
 
-const allow = async () => true
-
 /** Las entrevistas y los contactos de una postulación, en su tarjeta. */
-export function InterviewCard({ application, people = EMPTY, titleId, unsaved, confirmMove = allow, onMoved, onReject }: InterviewCardProps) {
+export function InterviewCard({ application, people = EMPTY, titleId, owner, onMoved, onReject }: InterviewCardProps) {
     const clock = useClock()
     const { interviews, contacts } = people
     /** El id de la que se edita, o "new". */
-    const [open, setOpen] = useState<string | null>(null)
+    const [opened, setOpen] = useState<string | null>(null)
     const rootRef = useRef<HTMLDivElement>(null)
-    const edited = interviews.find(({ id }) => id === open) ?? null
+    const edited = interviews.find(({ id }) => id === opened) ?? null
+    // Si la borraron en otro lado, ya no se está editando nada
+    const open = opened === 'new' || edited ? opened : null
 
     const close = () => {
         const opener = open
@@ -101,7 +79,6 @@ export function InterviewCard({ application, people = EMPTY, titleId, unsaved, c
             titleId={titleId}
             isEditing={open !== null}
             onEdit={() => setOpen(interview.id)}
-            confirmRemoval={async () => (await confirmMove()) && (await confirmUnsavedLoss(unsaved))}
             onRemoved={() => (onMoved ? onMoved() : rootRef.current?.focus())}
             onReject={onReject}
         />
@@ -117,17 +94,15 @@ export function InterviewCard({ application, people = EMPTY, titleId, unsaved, c
                 </details>
             )}
 
-            {clock && open !== null && (open === 'new' || edited) ? (
+            {clock && open !== null ? (
                 <InterviewForm
                     key={open}
                     applicationId={application.id}
+                    owner={owner}
                     interviews={interviews}
                     edited={edited}
                     clock={clock}
-                    onDirtyChange={(isDirty) => markUnsaved(unsaved, 'interview', isDirty)}
-                    confirmMove={async () => (await confirmMove()) && (await confirmUnsavedLoss(unsaved, 'interview'))}
                     onSaved={moved}
-                    onStale={moved}
                     onCancel={close}
                 />
             ) : (
@@ -143,7 +118,7 @@ export function InterviewCard({ application, people = EMPTY, titleId, unsaved, c
             <details>
                 <summary className="cursor-pointer font-medium">Contactos ({contacts.length})</summary>
                 <div className="mt-3">
-                    <ContactList contacts={contacts} applicationId={application.id} company={application.company} onDirtyChange={(isDirty) => markUnsaved(unsaved, 'contact', isDirty)} />
+                    <ContactList contacts={contacts} applicationId={application.id} company={application.company} owner={owner} />
                 </div>
             </details>
         </div>
@@ -173,12 +148,12 @@ interface InterviewRowProps extends Pick<InterviewCardProps, 'application' | 'ti
     clock: Clock
     isEditing: boolean
     onEdit: () => void
-    confirmRemoval: () => Promise<boolean>
     onRemoved: () => void
 }
 
-function InterviewRow({ interview, application, clock, titleId, isEditing, onEdit, confirmRemoval, onRemoved, onReject }: InterviewRowProps) {
+function InterviewRow({ interview, application, clock, titleId, isEditing, onEdit, onRemoved, onReject }: InterviewRowProps) {
     const [busy, startTransition] = useTransition()
+    const unsaved = useUnsaved()
     const startsAt = new Date(interview.startsAt)
     const { here, there } = describeInstant(startsAt, clock.timeZone, interview.timeZone, clock.now)
     const link = interview.meetingUrl && httpsLink(interview.meetingUrl)
@@ -194,7 +169,8 @@ function InterviewRow({ interview, application, clock, titleId, isEditing, onEdi
             confirmLabel: 'Borrar',
             destructive: true,
         })
-        if (!confirmed || !(await confirmRemoval())) return
+        // Puede mover la tarjeta de "Para seguir", también si se borra desde "Enviadas"
+        if (!confirmed || !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [application.id] }))) return
         startTransition(async () => {
             try {
                 const result = await removeInterview(interview.id)
@@ -264,11 +240,11 @@ function InterviewRow({ interview, application, clock, titleId, isEditing, onEdi
                         Agregar al calendario
                     </Button>
                 )}
-                <Button size="sm" variant="ghost" data-interview={interview.id} aria-describedby={titleId} onClick={onEdit} disabled={busy || isEditing}>
+                <Button size="sm" variant="ghost" data-interview={interview.id} aria-label={`Editar la entrevista del ${here}`} aria-describedby={titleId} onClick={onEdit} disabled={busy || isEditing}>
                     <Pencil className="size-4" />
                     Editar
                 </Button>
-                <Button size="sm" variant="ghost" aria-describedby={titleId} onClick={remove} disabled={busy || isEditing}>
+                <Button size="sm" variant="ghost" aria-label={`Borrar la entrevista del ${here}`} aria-describedby={titleId} onClick={remove} disabled={busy || isEditing}>
                     <Trash2 className="size-4" />
                     Borrar
                 </Button>

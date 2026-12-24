@@ -4,6 +4,7 @@ import { useId, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
 import { Copy, Loader2, Mail, Sparkles, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -13,6 +14,7 @@ import { draftFollowUp } from '@/actions/follow-up-actions'
 import { DRAFT_LIMITS, editableWarnings, followUpMailto, followUpPlan, type FollowUpDraft, type FollowUpKind } from '@/lib/applications/followUpDraft'
 import type { WrittenFollowUp } from '@/lib/applications/followUpMessage'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import { needsRefresh } from '@/lib/applications/transitions'
 
 const TITLES: Record<FollowUpKind, string> = {
@@ -30,7 +32,7 @@ const NO_RETRY = ['NO_CV', 'LIMIT_REACHED']
  * seguimiento. Cerrado queda en memoria, así volver a abrirlo no gasta otro pedido a la IA. `onStale` corre si la
  * postulación ya no estaba como la veía el usuario.
  */
-export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
+export function useFollowUpDraft(item: FollowUpItem, owner: UnsavedOwner, onStale: () => void) {
     const plan = followUpPlan(item.state)
     const [isOpen, setIsOpen] = useState(false)
     const [generated, setGenerated] = useState<WrittenFollowUp | null>(null)
@@ -41,6 +43,8 @@ export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
     const [error, setError] = useState<{ code: string; message: string } | null>(null)
     const [busy, startTransition] = useTransition()
     const isDirty = text.subject !== kept.subject || text.body !== kept.body
+
+    useUnsavedWork(isDirty ? { ...owner, kind: 'draft', text: `${text.subject}\n\n${text.body}` } : null)
 
     /** true si se puede seguir: no hay cambios sin copiar, o el usuario acepta perderlos. */
     const confirmLoss = async (question: { title: string; description: string; confirmLabel: string }) =>
@@ -112,7 +116,7 @@ export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
 
     const edit = (field: keyof FollowUpDraft, value: string) => setText((current) => ({ ...current, [field]: value }))
 
-    return { plan, isOpen, open, close, confirmLoss, generate, generated, text, edit, copy, markTaken, copied, error, busy }
+    return { plan, isOpen, open, close, generate, generated, text, edit, copy, markTaken, copied, error, busy }
 }
 
 function Warnings({ title, items }: { title: string; items: string[] }) {

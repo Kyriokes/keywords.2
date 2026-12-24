@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useId, useRef, useState, useTransition, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, useTransition, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { CalendarCheck, FileInput, Loader2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -10,11 +11,11 @@ import { NativeSelect } from '@/components/ui/native-select'
 import { Textarea } from '@/components/ui/textarea'
 import { addInterview, editInterview } from '@/actions/interview-actions'
 import { parseIcs, type IcsEvent } from '@/lib/applications/ics'
-import { DEFAULT_DURATION_MINUTES, nextRound, type InterviewItem } from '@/lib/applications/interview'
-import { needsRefresh } from '@/lib/applications/transitions'
+import { DEFAULT_DURATION_MINUTES, findStart, nextRound, type InterviewItem } from '@/lib/applications/interview'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import type { Clock } from '@/lib/useClock'
 import { LIMITS } from '@/lib/validation'
-import { COMMON_ZONES, describeInstant, instantToWall, wallToInstant, zoneCity } from '@/lib/zonedTime'
+import { COMMON_ZONES, describeInstant, instantToWall, zoneCity, type WallInstant } from '@/lib/zonedTime'
 
 /** Lo que hay escrito en los campos, como texto. */
 interface Values {
@@ -41,6 +42,12 @@ function initialValues(edited: InterviewItem | null, interviews: InterviewItem[]
         meetingUrl: edited.meetingUrl ?? '',
         notes: edited.notes ?? '',
     }
+}
+
+/** Lo escrito en texto, por si hay que devolvérselo al usuario. */
+function describeValues({ date, time, timeZone, duration, platform, meetingUrl, notes }: Values): string {
+    const zone = timeZone && `(${zoneCity(timeZone)})`
+    return [[date, time, zone].filter(Boolean).join(' '), duration && `${duration} minutos`, platform, meetingUrl, notes].filter(Boolean).join('\n')
 }
 
 /** Lo que hay que mirar de una invitación antes de guardar. */
@@ -196,22 +203,17 @@ function Field({ label, children, className }: { label: string; children: (id: s
 
 interface InterviewFormProps {
     applicationId: string
+    owner: UnsavedOwner
     interviews: InterviewItem[]
     /** La que se edita, o null para cargar una nueva. */
     edited: InterviewItem | null
     clock: Clock
-    /** Avisa si hay algo escrito que se perdería al sacar el formulario. */
-    onDirtyChange: (isDirty: boolean) => void
-    /** Pregunta antes de un cambio que puede sacar la tarjeta de su lista. true si se puede seguir. */
-    confirmMove: () => Promise<boolean>
     onSaved: () => void
-    /** Lo que se veía ya no estaba como se veía. */
-    onStale: () => void
     onCancel: () => void
 }
 
 /** Cargar o editar una entrevista. Nada se guarda hasta que el usuario lo confirma, tampoco con una invitación. */
-export function InterviewForm({ applicationId, interviews, edited, clock, onDirtyChange, confirmMove, onSaved, onStale, onCancel }: InterviewFormProps) {
+export function InterviewForm({ applicationId, owner, interviews, edited, clock, onSaved, onCancel }: InterviewFormProps) {
     const [initial] = useState(() => initialValues(edited, interviews, clock.timeZone))
     const [values, setValues] = useState(initial)
     const [busy, startTransition] = useTransition()
@@ -220,35 +222,43 @@ export function InterviewForm({ applicationId, interviews, edited, clock, onDirt
     const statusId = useId()
     const isDirty = (Object.keys(initial) as (keyof Values)[]).some((key) => values[key] !== initial[key])
 
-    useEffect(() => {
-        onDirtyChange(isDirty)
-        return () => onDirtyChange(false)
-    }, [isDirty, onDirtyChange])
+    const unsaved = useUnsaved()
+    const key = useUnsavedWork(isDirty ? { ...owner, kind: 'interview', text: describeValues(values) } : null)
+    /** El instante de la última invitación que lo dice con su zona. */
+    const [invited, setInvited] = useState<Date | null>(null)
 
     const set = (key: keyof Values) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
         const { value } = event.target
         setValues((current) => ({ ...current, [key]: value }))
     }
 
+    const readInvitation = (event: IcsEvent, previous: IcsEvent | null) => {
+        setValues((current) => fromInvitation(event, previous, current, clock.timeZone))
+        setInvited(event.timeZone && !event.allDay ? event.startsAt : null)
+    }
+
+    const cancel = () => {
+        unsaved.discard(key)
+        onCancel()
+    }
+
     const isSameTime = edited !== null && (['date', 'time', 'timeZone'] as const).every((key) => values[key] === initial[key])
-    // Sin tocar la hora queda el mismo instante: una hora repetida pudo ser la segunda
-    const found = isSameTime
-        ? ({ at: new Date(edited.startsAt), kind: 'EXACT' } as const)
-        : values.date && values.time && values.timeZone
-          ? wallToInstant(`${values.date}T${values.time}`, values.timeZone)
-          : null
+    const known = [edited && new Date(edited.startsAt), invited].filter((at) => at !== null)
+    const found = findStart(`${values.date}T${values.time}`, values.timeZone, known)
     const isMissing = found?.kind === 'MISSING'
 
     const save = async (event: FormEvent) => {
         event.preventDefault()
         if (saving.current || !found || isMissing) return
         saving.current = true
-        // Cambiar solo otros datos no mueve la tarjeta
-        if (!isSameTime && !(await confirmMove())) {
+        // La fecha puede mover la tarjeta de "Para seguir", también si se carga desde "Enviadas". Los otros datos, no
+        if (!isSameTime && !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [applicationId] }, { except: key }))) {
             saving.current = false
             return
         }
+        const finish = unsaved.saving(key)
         startTransition(async () => {
+            let isSaved = false
             const form = {
                 startsAt: found.at.toISOString(),
                 timeZone: values.timeZone,
@@ -260,27 +270,28 @@ export function InterviewForm({ applicationId, interviews, edited, clock, onDirt
             }
             try {
                 const result = edited ? await editInterview(edited.id, form) : await addInterview(applicationId, form)
-                if (result.ok) {
+                isSaved = result.ok
+                // Si falla, lo escrito queda: en el formulario o, si la tarjeta se fue, en el aviso de arriba
+                if (!result.ok) toast.error(result.message)
+                else {
                     const movedToInterview = !edited && result.data !== undefined && result.data.statusChanged
                     toast.success(edited ? 'Entrevista actualizada' : 'Entrevista cargada', {
                         description: movedToInterview ? 'La postulación pasó a "Entrevista".' : undefined,
                     })
-                    onSaved()
-                } else {
-                    toast.error(result.message)
-                    if (needsRefresh(result)) onStale()
                 }
             } catch {
                 toast.error('No se pudo guardar la entrevista')
             } finally {
                 saving.current = false
+                finish(isSaved)
+                if (isSaved) onSaved()
             }
         })
     }
 
     return (
         <form onSubmit={save} aria-label={edited ? 'Editar la entrevista' : 'Cargar una entrevista'} className="space-y-4 rounded-md border p-3 text-sm">
-            <InvitationReader onRead={(event, previous) => setValues((current) => fromInvitation(event, previous, current, clock.timeZone))} />
+            <InvitationReader onRead={readInvitation} />
             <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Día">{(id) => <Input id={id} type="date" required value={values.date} onChange={set('date')} autoFocus />}</Field>
                 <Field label="Hora">{(id) => <Input id={id} type="time" required value={values.time} onChange={set('time')} aria-describedby={statusId} aria-invalid={isMissing} />}</Field>
@@ -315,7 +326,7 @@ export function InterviewForm({ applicationId, interviews, edited, clock, onDirt
                     {busy ? <Loader2 className="size-4 animate-spin" /> : <CalendarCheck className="size-4" />}
                     {edited ? 'Guardar cambios' : 'Guardar entrevista'}
                 </Button>
-                <Button type="button" size="sm" variant="ghost" onClick={onCancel} disabled={busy}>
+                <Button type="button" size="sm" variant="ghost" onClick={cancel} disabled={busy}>
                     Cancelar
                 </Button>
             </div>
@@ -324,7 +335,7 @@ export function InterviewForm({ applicationId, interviews, edited, clock, onDirt
 }
 
 /** Qué instante queda: en la hora del usuario y, si es otra, también en la de la empresa. */
-function TimeSummary({ found, values, clock }: { found: ReturnType<typeof wallToInstant>; values: Values; clock: Clock }) {
+function TimeSummary({ found, values, clock }: { found: WallInstant | null; values: Values; clock: Clock }) {
     if (!found) return values.date && values.time && !values.timeZone ? <p>Elegí de qué zona horaria es la hora.</p> : null
     const city = zoneCity(values.timeZone)
     if (found.kind === 'MISSING') {

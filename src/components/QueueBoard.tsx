@@ -3,7 +3,8 @@
 import { useId, useRef, useState } from 'react'
 import { Check, CheckCheck, ExternalLink, Loader2, MailX, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { InterviewCard, type UnsavedForms } from '@/components/InterviewCard'
+import { InterviewCard } from '@/components/InterviewCard'
+import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -27,7 +28,9 @@ import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from 
 import { approvalNote } from '@/lib/applications/status'
 import type { PeopleData } from '@/lib/applications/interviewQuery'
 import { canTransition, isSentStatus } from '@/lib/applications/transitions'
+import { candidateName } from '@/lib/applications/replyView'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
+import type { UnsavedOwner } from '@/lib/unsavedWork'
 import type { ApplicationStatusValue } from '@/lib/validation'
 
 const APPLY_MODE_LABELS: Record<string, string> = {
@@ -141,7 +144,7 @@ const STATUSES_WITH_ACTIONS: Record<QueueCardVariant, string[]> = {
 const RESULT_BADGES: Record<string, string> = { INTERVIEW: 'Entrevista', REJECTED: 'Rechazada', NO_RESPONSE: 'Sin respuesta' }
 
 /** Carta de una oferta pendiente: la que Claude va a usar. Se puede generar con la IA y editar. */
-function CoverLetterEditor({ item }: { item: QueueItem }) {
+function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwner }) {
     const [saved, setSaved] = useState(item.coverLetter ?? '')
     const [text, setText] = useState(saved)
     const [busy, setBusy] = useState<'save' | 'generate' | null>(null)
@@ -149,6 +152,8 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     // links ajenos). No viaja con la cola: se pide al abrir la carta y se actualiza al generarla o guardarla.
     const [warnings, setWarnings] = useState<string[]>([])
     const reviewed = useRef(false)
+    const isDirty = text.trim() !== '' && text.trim() !== saved.trim()
+    useUnsavedWork(isDirty ? { ...owner, kind: 'letter', text } : null)
 
     const review = async () => {
         reviewed.current = true
@@ -233,7 +238,7 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
                     </p>
                 )}
                 <div className="flex flex-wrap gap-2">
-                    {text.trim() !== saved && text.trim() && (
+                    {isDirty && (
                         <Button size="sm" onClick={save} disabled={busy !== null}>
                             {busy === 'save' && <Loader2 className="size-4 animate-spin" />}
                             Guardar carta
@@ -260,8 +265,7 @@ interface QueueCardProps {
 function QueueCard({ item, variant, people, onStatus, onSkip }: QueueCardProps) {
     const [skipping, setSkipping] = useState(false)
     const titleId = useId()
-    // Acá la tarjeta no cambia de lista: lo que está a medio cargar no se pierde
-    const unsavedForms: UnsavedForms = useRef(new Set())
+    const owner: UnsavedOwner = { place: 'queue', applicationId: item.id, name: candidateName(item) }
     const formUrl = item.applyUrl ?? item.link
     // En las pendientes la carta se edita aparte; en las enviadas es parte de lo que se envió
     const isPending = variant === 'pending'
@@ -338,14 +342,14 @@ function QueueCard({ item, variant, people, onStatus, onSkip }: QueueCardProps) 
                 </details>
             )}
 
-            {isPending && <CoverLetterEditor item={item} />}
+            {isPending && <CoverLetterEditor item={item} owner={owner} />}
 
             {!isPending && isSentStatus(item.status) && (
                 <InterviewCard
                     application={item}
                     people={people?.[item.id]}
                     titleId={titleId}
-                    unsaved={unsavedForms}
+                    owner={owner}
                     onReject={canTransition('USER', item.status, 'REJECTED') ? () => onStatus(item, 'REJECTED') : undefined}
                 />
             )}
@@ -374,6 +378,7 @@ const DEFAULT_BULK_SCORE = 50
 function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (ids: string[], approved: number) => Promise<void> }) {
     const [minScore, setMinScore] = useState(DEFAULT_BULK_SCORE)
     const [busy, setBusy] = useState(false)
+    const unsaved = useUnsaved()
     // Lo que se cuenta acá es lo que se manda a aprobar: el servidor no aprueba nada que no esté en esta lista
     const selection = selectBulkApproval(ready, minScore)
     const count = selection.ids.length
@@ -384,7 +389,8 @@ function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (i
             description: bulkApprovalDescription(minScore, selection),
             confirmLabel: `Aprobar ${count}`,
         })
-        if (!confirmed) return
+        // Cambian de pestaña, con la carta que se esté editando
+        if (!confirmed || !(await unsaved.confirmLoss({ place: 'queue', applicationIds: selection.ids }))) return
         setBusy(true)
         try {
             const result = await approveQueueByScore(minScore, selection.ids)
@@ -453,6 +459,7 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
     const [submitted, setSubmitted] = useState(initial.submitted)
     // La página vuelve a mandar la cola después de cada cambio, también de los que se hacen en "Para seguir":
     // se toma esa lista en vez de seguir mostrando la de cuando se abrió
+    const unsaved = useUnsaved()
     const [shown, setShown] = useState(initial)
     if (shown !== initial) {
         setShown(initial)
@@ -461,6 +468,7 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
     }
 
     const skipItem: OnSkip = async (item, reason, detail) => {
+        if (!(await unsaved.confirmLoss({ place: 'queue', applicationIds: [item.id] }))) return
         try {
             const result = await skipApplication(item.id, reason, detail)
             if (!result.ok) return void toast.error(result.message)
@@ -477,6 +485,8 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
     }
 
     const changeStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
+        // La tarjeta cambia de pestaña o se va, con la carta que se esté editando
+        if (!(await unsaved.confirmLoss({ place: 'queue', applicationIds: [item.id] }))) return
         try {
             const result = await updateApplicationStatus(item.id, status)
             if (!result.ok) return void toast.error(result.message)
@@ -498,8 +508,9 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
         }
     }
 
-    // Una enviada sigue en su lista: solo cambia la respuesta de la empresa
+    // Una enviada sigue en su lista: solo cambia la respuesta de la empresa. La que se va es la de "Para seguir"
     const changeSubmittedStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
+        if (!(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [item.id] }))) return
         try {
             const result = await updateApplicationStatus(item.id, status)
             if (!result.ok) return void toast.error(result.message)
@@ -532,19 +543,28 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
     const approved = byStatus('APPROVED')
     const needsUser = byStatus('NEEDS_USER')
 
+    const [tab, setTab] = useState(needsUser.length > 0 ? 'needs-user' : 'approved')
+    // Una pestaña abierta queda montada aunque se mire otra: así no se pierde lo que se esté escribiendo ahí
+    const [visited, setVisited] = useState<ReadonlySet<string>>(() => new Set([tab]))
+    const openTab = (value: string) => {
+        setTab(value)
+        setVisited((current) => new Set(current).add(value))
+    }
+    const panel = (value: string) => ({ value, forceMount: visited.has(value) || undefined, className: 'data-[state=inactive]:hidden' }) as const
+
     return (
-        <Tabs defaultValue={needsUser.length > 0 ? 'needs-user' : 'approved'} className="space-y-4">
+        <Tabs value={tab} onValueChange={openTab} className="space-y-4">
             <TabsList className="flex h-auto flex-wrap">
                 <TabsTrigger value="ready">Por aprobar ({ready.length})</TabsTrigger>
                 <TabsTrigger value="approved">Aprobadas ({approved.length})</TabsTrigger>
                 <TabsTrigger value="needs-user">Requieren acción ({needsUser.length})</TabsTrigger>
                 <TabsTrigger value="submitted">Enviadas ({submitted.length})</TabsTrigger>
             </TabsList>
-            <TabsContent value="ready">
+            <TabsContent {...panel('ready')}>
                 <BulkApprove ready={ready} onApproved={markApproved} />
                 <QueueList items={ready} onStatus={changeStatus} onSkip={skipItem} empty="No hay ofertas esperando tu aprobación." />
             </TabsContent>
-            <TabsContent value="approved">
+            <TabsContent {...panel('approved')}>
                 <QueueList
                     items={approved}
                     onStatus={changeStatus}
@@ -552,10 +572,10 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
                     empty='No hay ofertas aprobadas. Cargá una con "Que la complete Claude" o aprobá alguna de la cola.'
                 />
             </TabsContent>
-            <TabsContent value="needs-user">
+            <TabsContent {...panel('needs-user')}>
                 <QueueList items={needsUser} onStatus={changeStatus} onSkip={skipItem} empty="Nada trabado: Claude no necesitó ayuda." />
             </TabsContent>
-            <TabsContent value="submitted">
+            <TabsContent {...panel('submitted')}>
                 <QueueList
                     items={submitted}
                     variant="submitted"

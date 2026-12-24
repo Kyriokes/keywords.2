@@ -3,6 +3,7 @@
 import { useId, useRef, useState, useTransition } from 'react'
 import { Check, Loader2, ScanSearch, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
@@ -13,6 +14,7 @@ import type { ReplyCandidate } from '@/lib/applications/followUpQuery'
 import { classifyReply, matchReply, summarizeReply, type ReplyKind } from '@/lib/applications/reply'
 import { candidateName, findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText, REPLY_CHOICES, type ReplyChoice } from '@/lib/applications/replyView'
 import { STATUS_LABELS, isApplicationStatus } from '@/lib/applications/status'
+import { LOSS_QUESTIONS, type UnsavedOwner } from '@/lib/unsavedWork'
 import { needsRefresh } from '@/lib/applications/transitions'
 import { LIMITS } from '@/lib/validation'
 
@@ -48,8 +50,7 @@ export interface JustSaved {
 interface ReplyOptions {
     /** La postulación de la tarjeta, si se pega desde una. */
     fixed: ReplyCandidate | null
-    /** Pregunta si guardar en esa postulación hace perder un texto editado en su tarjeta. true si se puede seguir. */
-    confirmLossOf: (applicationId: string) => Promise<boolean>
+    owner: UnsavedOwner
     /** Corre cuando cambió la lista: se guardó `saved` o, con null, la postulación ya no estaba como la veía el usuario. */
     onDone: (saved: JustSaved | null) => void
 }
@@ -58,7 +59,7 @@ interface ReplyOptions {
  * El mail pegado y lo que se reconoció. El texto vive en la pantalla y no sale del navegador: al servidor viaja solo el
  * resumen que el usuario confirma. Mientras no se cierre, cambiar de panel no lo pierde.
  */
-export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
+export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
     const [text, setText] = useState('')
     const [found, setFound] = useState<Recognized | null>(null)
     const [choice, setChoice] = useState<ReplyChoice | null>(null)
@@ -72,16 +73,11 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
     const known = found && fixed ? [fixed, ...found.candidates] : (found?.candidates ?? [])
     const application = known.find(({ id }) => id === applicationId) ?? null
     const isDirty = found !== null && choice !== 'RECEIPT' && note !== found.summary && note.trim() !== ''
+    const unsaved = useUnsaved()
+    const key = useUnsavedWork(isDirty ? { ...owner, kind: 'reply', text: note } : null)
 
     /** true si se puede seguir: no hay un resumen editado, o el usuario acepta perderlo. */
-    const confirmLoss = async () =>
-        !isDirty ||
-        (await confirmAction({
-            title: '¿Seguir sin guardar el resumen?',
-            description: 'Editaste el resumen de la respuesta y todavía no lo confirmaste: tus cambios se pierden.',
-            confirmLabel: 'Seguir igual',
-            destructive: true,
-        }))
+    const confirmLoss = async () => !isDirty || (await confirmAction({ ...LOSS_QUESTIONS.reply, destructive: true }))
 
     const recognize = () =>
         startTransition(async () => {
@@ -128,13 +124,20 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
     const save = async () => {
         if (saving.current || !choice || choice === 'RECEIPT' || !application) return
         saving.current = true
-        if (!(await confirmLossOf(application.id))) {
+        // Su tarjeta se puede ir de la lista, y este aviso reemplaza al anterior
+        const confirmed =
+            (await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [application.id] }, { except: key })) &&
+            (await unsaved.confirmLoss({ place: 'notice' }))
+        if (!confirmed) {
             saving.current = false
             return
         }
+        const finish = unsaved.saving(key)
         startTransition(async () => {
+            let isSaved = false
             try {
                 const result = await recordReply(application.id, choice, note)
+                isSaved = result.ok
                 if (result.ok) {
                     // Lo dice el aviso con "Deshacer", que se queda más que un toast
                     reset()
@@ -142,8 +145,9 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
                     onDone({ applicationId: application.id, replyId, canUndo, isInterview: choice === 'INTERVIEW', text: savedReplyText(choice, application, alreadySaved) })
                 } else {
                     toast.error(result.message)
-                    // La lista con la que se reconoció quedó vieja: hay que volver a mirarla
-                    if (needsRefresh(result)) {
+                    // La lista con la que se reconoció quedó vieja: hay que volver a mirarla. Un resumen editado no se
+                    // tira: queda a la vista para copiarlo o confirmarlo en otra
+                    if (needsRefresh(result) && !isDirty) {
                         setFound(null)
                         onDone(null)
                     }
@@ -152,11 +156,12 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
                 toast.error('No se pudo guardar la respuesta')
             } finally {
                 saving.current = false
+                finish(isSaved)
             }
         })
     }
 
-    return { text, setText, found, choice, setChoice, application, setApplicationId, note, setNote, busy, returned, recognize, back, close, confirmLoss, save }
+    return { text, setText, found, choice, setChoice, application, setApplicationId, note, setNote, busy, returned, recognize, back, close, save }
 }
 
 type PastedReply = ReturnType<typeof usePastedReply>
