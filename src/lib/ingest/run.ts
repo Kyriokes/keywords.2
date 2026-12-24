@@ -362,6 +362,7 @@ export async function runJobSearch(
             const { jobs, openIds, warning } = await request.load();
             if (warning) {
                 stats.error = warning;
+                stats.partial = true;
                 incomplete.push({ label: request.label, message: warning });
             }
             if (openIds) published.set(request.label, openIds);
@@ -764,7 +765,7 @@ export async function runJobSearch(
         : "";
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
-            (failedRequests.length ? ` Fallaron: ${failedRequests.map(sourceLabel).join(", ")}.` : "") +
+            (failedRequests.length ? ` Fallaron: ${Array.from(new Set(failedRequests.map(sourceLabel))).join(", ")}.` : "") +
             (incomplete.length ? ` Llegaron incompletas: ${Array.from(new Set(incomplete.map(({ label }) => sourceLabel(label.split(":")[0])))).join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
@@ -791,7 +792,7 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
     if (!bySource || typeof bySource !== "object" || Array.isArray(bySource)) return boards;
     for (const [label, stats] of Object.entries(bySource)) {
         // Si esa vez el board falló, lo que haya anotado no dice nada sobre qué estaba publicado
-        if (!stats || typeof stats !== "object" || Array.isArray(stats) || stats.error) continue;
+        if (!stats || typeof stats !== "object" || Array.isArray(stats) || (stats.error && stats.partial !== true)) continue;
         const missing = Array.isArray(stats.missing) ? stats.missing.filter((id): id is string => typeof id === "string") : [];
         boards.set(label, { fetched: typeof stats.fetched === "number" ? stats.fetched : 0, missing: new Set(missing) });
     }
@@ -801,7 +802,8 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
 /**
  * Descarta (CLOSED) las ofertas READY/APPROVED que su ATS dejó de publicar. Cerrar de más le saca al usuario
  * ofertas que ya aprobó y siguen abiertas, así que solo se cierra con evidencia firme:
- * - el board respondió bien y mandó la lista completa de lo que publica (no alcanza con lo que se llegó a leer);
+ * - el board respondió (aunque sea con algún aviso sin leer) y mandó la lista completa de lo que publica (no alcanza
+ *   con lo que se llegó a leer);
  * - la oferta falta en dos búsquedas seguidas: la primera vez solo queda anotada en las estadísticas del board;
  * - si el board pasó de tener ofertas a ninguna de una búsqueda a la otra, todavía no se cierra nada: es más
  *   probable una respuesta rota que una empresa que cerró todo de golpe.
@@ -814,7 +816,7 @@ async function closeMissingBoardOffers(
     fetched: Map<string, IngestedJob>,
     signal?: AbortSignal
 ): Promise<number> {
-    const complete = boards.filter(({ key }) => !bySource[key]?.error && published.has(key));
+    const complete = boards.filter(({ key }) => !(bySource[key]?.error && !bySource[key].partial) && published.has(key));
     if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({

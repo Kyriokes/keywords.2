@@ -936,6 +936,44 @@ describe("runJobSearch", () => {
         });
     });
 
+    describe("lecturas a medias y cierre de ofertas", () => {
+        const search = { ...settings, sources: [], atsBoards: ["hiringroom:acme"] };
+        const posting = job("acme:1", { source: "hiringroom", url: "https://acme.hiringroom.com/jobs/get_vacancy/1", location: "Remoto" });
+        /** Corre `runs` búsquedas seguidas, cada una leyendo lo que anotó la anterior. La 999 sigue abierta y no se lista. */
+        const closedByRun = async (runs: number) => {
+            db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown } }) =>
+                where.status ? [{ id: "app-999", externalId: "hiringroom:acme:999" }] : []
+            );
+            const closed: number[] = [];
+            for (let run = 0; run < runs; run++) {
+                const result = await runJobSearch("profile-1", search);
+                closed.push(result.closed);
+                // Como queda en la base: una columna JSON
+                db.searchRun.findFirst.mockResolvedValue({ bySource: JSON.parse(JSON.stringify(result.bySource)) });
+            }
+            return closed;
+        };
+
+        it("con un aviso y la lista completa, cierra igual lo que falta dos veces seguidas", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1"], warning: "no se pudo leer 1 aviso", outOfTime: false });
+
+            expect(await closedByRun(5)).toEqual([0, 1, 1, 1, 1]);
+        });
+
+        it("con un aviso y la lista incompleta no cierra nada", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "no se pudo leer entera la lista de avisos", outOfTime: false });
+
+            expect(await closedByRun(3)).toEqual([0, 0, 0]);
+        });
+
+        it("con un error de verdad no cierra nada", async () => {
+            fetchAtsBoard.mockRejectedValue(new Error("500"));
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "hiringroom:acme": { fetched: 1, error: null, missing: ["hiringroom:acme:999"] } } });
+
+            expect(await closedByRun(3)).toEqual([0, 0, 0]);
+        });
+    });
+
     it("si el ATS falló, no da por cerrada ninguna oferta", async () => {
         fetchAggregator.mockResolvedValue([]);
         fetchAtsBoard.mockRejectedValue(new Error("500"));
@@ -1504,7 +1542,7 @@ describe("Bumeran y ZonaJobs", () => {
         const result = await runJobSearch("profile-1", bumeran);
 
         expect(result.created).toBe(1);
-        expect(result.bySource.bumeran.error).toBe("el sitio respondió 429 y no se pidió más");
+        expect(result.bySource.bumeran).toMatchObject({ error: "el sitio respondió 429 y no se pidió más", partial: true });
         expect(result.errors).toEqual(["bumeran: el sitio respondió 429 y no se pidió más"]);
         expect(result.summary).toContain("Llegaron incompletas: Bumeran y ZonaJobs.");
         expect(result.summary).not.toContain("Fallaron");
@@ -1655,6 +1693,15 @@ describe("HiringRoom: tiempo y lecturas a medias", () => {
         expect(result.summary).toContain("Llegaron incompletas: HiringRoom.");
         expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
         expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    it("con varias empresas caídas, el resumen nombra a HiringRoom una sola vez", async () => {
+        fetchAtsBoard.mockRejectedValue(new Error("caída"));
+
+        const result = await runJobSearch("profile-1", { ...search, atsBoards: ["hiringroom:acme", "hiringroom:otra"] });
+
+        expect(result.summary).toContain("Fallaron: HiringRoom.");
+        expect(result.errors).toHaveLength(2);
     });
 
     it("lo que frenó el sitio se comparte, con su aviso: no se insiste", async () => {
