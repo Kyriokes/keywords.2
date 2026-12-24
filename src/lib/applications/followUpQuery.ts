@@ -5,8 +5,8 @@ import { LIMITS } from "@/lib/validation";
 import { FOLLOW_UP_STATUSES, canCloseWithoutReply, followUpState, type FollowUpState } from "./followUp";
 import { AWAITING_REPLY_STATUSES } from "./replyOutcome";
 
-/** El estado del seguimiento como viaja al navegador: con la fecha en texto ISO. */
-export type FollowUpItemState = Omit<FollowUpState, "dueAt"> & { dueAt: string | null };
+/** El estado del seguimiento como viaja al navegador: con las fechas en texto ISO. */
+export type FollowUpItemState = Omit<FollowUpState, "dueAt" | "interviewAt"> & { dueAt: string | null; interviewAt: string | null };
 
 export interface FollowUpItem {
     id: string;
@@ -15,7 +15,7 @@ export interface FollowUpItem {
     link: string | null;
     status: string;
     appliedAt: string;
-    /** Todavía no se guardan contactos: siempre null. */
+    /** El mail del último contacto que el usuario cargó en la postulación, de los que tienen mail. */
     contactEmail: string | null;
     /** Si se puede cerrar junto con otras (canCloseWithoutReply). El servidor lo vuelve a comprobar al cerrar. */
     closable: boolean;
@@ -40,18 +40,20 @@ export async function findFollowUps(profileId: string, now: Date): Promise<Follo
             status: true,
             appliedAt: true,
             events: { select: { type: true, status: true, occurredAt: true, approximate: true } },
+            interviews: { select: { startsAt: true } },
+            contacts: { where: { email: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { email: true } },
         },
     });
 
-    return applications.flatMap(({ events, appliedAt, ...app }) => {
-        const state = followUpState({ status: app.status, appliedAt, events }, now);
+    return applications.flatMap(({ events, interviews, contacts, appliedAt, ...app }) => {
+        const state = followUpState({ status: app.status, appliedAt, events, interviews }, now);
         if (!state || !appliedAt) return [];
         return {
             ...app,
             appliedAt: appliedAt.toISOString(),
-            contactEmail: null,
+            contactEmail: contacts[0]?.email ?? null,
             closable: canCloseWithoutReply({ status: app.status, appliedAt, events }, now),
-            state: { ...state, dueAt: state.dueAt?.toISOString() ?? null },
+            state: { ...state, dueAt: state.dueAt?.toISOString() ?? null, interviewAt: state.interviewAt?.toISOString() ?? null },
         };
     });
 }

@@ -39,8 +39,10 @@ export interface FollowUpState {
     daysSinceApplied: number;
     /** Lo último que hizo la empresa, desde donde se mide todo; null si todavía no hubo nada. */
     lastFact: CompanyFact | null;
-    /** Días desde que se anotó `lastFact`; null si no hubo nada o si la fecha de la entrevista no se observó. */
+    /** Días desde `lastFact`; null si no hubo nada, si la fecha de la entrevista no se observó o si todavía no fue. */
     daysSinceFact: number | null;
+    /** Cuándo es o fue la entrevista, si es `lastFact` y el usuario cargó la fecha: sin ella solo se sabe cuándo la anotó. */
+    interviewAt: Date | null;
 }
 
 /** Para cerrar de a varias: las que llevan más de estos días sin ningún movimiento. */
@@ -79,12 +81,15 @@ const PLANS = {
 /**
  * En qué anda el seguimiento de una postulación, o null si no lleva: solo las enviadas sin respuesta todavía
  * (APPLIED) y las que están en entrevista, y con fecha de envío. Los días son períodos completos de 24 horas.
+ * Con entrevistas cargadas vale la fecha de la última en lugar de cuándo se anotó: hasta que pase no hay nada que
+ * agradecer. Si la postulación no está en entrevista no cuentan: volverla a enviada es corregir una por error.
  */
 export function followUpState(
     app: {
         status: string;
         appliedAt: Date | null;
         events: { type: string; status: string | null; occurredAt: Date; approximate: boolean }[];
+        interviews?: { startsAt: Date }[];
     },
     now: Date
 ): FollowUpState | null {
@@ -101,8 +106,11 @@ export function followUpState(
     const replyAt = latest(timesOf((event) => event.type === "REPLY"));
     const isInterview = (event: (typeof events)[number]) => event.type === "STATUS" && event.status === "INTERVIEW";
     const interviewEvent = latest(timesOf(isInterview));
-    const interviewAt = status !== "INTERVIEW" ? -Infinity : interviewEvent === -Infinity ? sent : interviewEvent;
-    const observed = events.some((event) => isInterview(event) && !event.approximate && event.occurredAt.getTime() === interviewEvent);
+    const loadedAt = latest((app.interviews ?? []).map(({ startsAt }) => startsAt.getTime()));
+    const isLoaded = loadedAt !== -Infinity;
+    const notedAt = interviewEvent === -Infinity ? sent : interviewEvent;
+    const interviewAt = status !== "INTERVIEW" ? -Infinity : isLoaded ? loadedAt : notedAt;
+    const observed = isLoaded || events.some((event) => isInterview(event) && !event.approximate && event.occurredAt.getTime() === interviewEvent);
 
     // Manda lo último que hizo la empresa
     const fact = Math.max(replyAt, interviewAt);
@@ -130,7 +138,8 @@ export function followUpState(
         dueAt: exhausted || urgency === "COLD" ? null : new Date(due),
         daysSinceApplied: daysBetween(sent, now),
         lastFact,
-        daysSinceFact: lastFact === null || undated ? null : daysBetween(fact, now),
+        daysSinceFact: lastFact === null || undated || fact > now.getTime() ? null : daysBetween(fact, now),
+        interviewAt: lastFact === "INTERVIEW" && isLoaded ? new Date(loadedAt) : null,
     };
 }
 

@@ -9,6 +9,7 @@ const state = (overrides: Partial<FollowUpItemState> = {}): FollowUpItemState =>
     daysSinceApplied: 9,
     lastFact: null,
     daysSinceFact: null,
+    interviewAt: null,
     ...overrides,
 });
 
@@ -48,7 +49,48 @@ describe("followUpText", () => {
     });
 });
 
+describe("followUpText con la fecha de la entrevista", () => {
+    const NOW = new Date("2026-12-24T12:00:00.000Z");
+    const loaded = { lastFact: "INTERVIEW", interviewAt: "2027-01-12T18:00:00.000Z" } as const;
+    const text = (overrides: Partial<FollowUpItemState>, timeZone: string | null = "America/Argentina/Buenos_Aires") =>
+        followUpText(state({ ...loaded, ...overrides }), timeZone ? { timeZone, now: NOW } : undefined);
+
+    it("mientras espera dice cuándo es, en la hora del usuario", () => {
+        expect(text({ urgency: "WAITING" })).toBe("Entrevista el 12 de enero, 15:00.");
+        expect(text({ urgency: "WAITING" }, "Europe/Madrid")).toBe("Entrevista el 12 de enero, 19:00.");
+        // En el servidor no se sabe la zona: no se dice una hora que después cambia
+        expect(text({ urgency: "WAITING" }, null)).toBe("Tenés una entrevista cargada.");
+    });
+
+    it("al día siguiente propone agradecer y dice cuándo fue", () => {
+        const past = { urgency: "URGENT", interviewAt: "2026-12-22T18:00:00.000Z", daysSinceFact: 1 } as const;
+        expect(text(past)).toBe("La entrevista fue el 22 de diciembre. Buen momento para agradecer.");
+        expect(text(past, null)).toBe("Ya pasó la entrevista. Buen momento para agradecer.");
+    });
+
+    it("ya agradecida o fría, dice lo de siempre", () => {
+        expect(text({ urgency: "OVERDUE", count: 1 })).toBe("En entrevista, sin novedades anotadas. Ya escribiste una vez.");
+        expect(text({ urgency: "COLD", dueAt: null })).toBe("En entrevista, sin novedades anotadas.");
+    });
+});
+
 describe("groupFollowUps", () => {
+    it("las que tienen la entrevista cargada y esperan se ven aparte, por fecha, y no se cuentan entre las que esperan", () => {
+        const upcoming = (id: string, interviewAt: string) => item(id, { urgency: "WAITING", lastFact: "INTERVIEW", interviewAt, dueAt: "2026-12-26T12:00:00.000Z" });
+        const view = groupFollowUps([
+            upcoming("después", "2027-01-12T18:00:00.000Z"),
+            upcoming("antes", "2026-12-28T18:00:00.000Z"),
+            item("espera", { urgency: "WAITING", dueAt: "2026-12-29T12:00:00.000Z" }),
+            // Ya le agradeció: espera el segundo mensaje como cualquiera
+            { ...upcoming("agradecida", "2026-12-20T18:00:00.000Z"), state: state({ urgency: "WAITING", lastFact: "INTERVIEW", count: 1, interviewAt: "2026-12-20T18:00:00.000Z", dueAt: "2026-12-30T12:00:00.000Z" }) },
+        ]);
+
+        expect(view.interviews.items.map(({ id }) => id)).toEqual(["antes", "después"]);
+        expect(view.interviews.total).toBe(2);
+        expect(view.waiting).toEqual({ count: 2, nextDueAt: "2026-12-29T12:00:00.000Z" });
+        expect(view.today.total).toBe(0);
+    });
+
     it("para seguir son las urgentes y las vencidas; las que esperan y las frías van aparte", () => {
         const view = groupFollowUps([
             item("espera-2", { urgency: "WAITING", dueAt: "2026-12-29T12:00:00.000Z" }),

@@ -11,7 +11,7 @@ import { groupFollowUps } from "./followUpView";
 const NOW = new Date("2026-12-24T12:00:00.000Z");
 const ago = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
 const row = (id: string, status: string, days: number, events: object[] = []) => ({
-    id, jobTitle: "Backend Developer", company: "Acme", link: null, status, appliedAt: ago(days), events,
+    id, jobTitle: "Backend Developer", company: "Acme", link: null, status, appliedAt: ago(days), events, interviews: [] as object[], contacts: [] as object[],
 });
 
 beforeEach(() => vi.clearAllMocks());
@@ -26,8 +26,11 @@ describe("findFollowUps", () => {
         const { where, take, select } = db.jobApplication.findMany.mock.calls[0][0];
         expect(where).toEqual({ profileId: "profile-1", status: { in: ["APPLIED", "INTERVIEW"] }, appliedAt: { not: null } });
         expect(take).toBe(LIMITS.applicationsPerProfile);
-        expect(Object.keys(select).sort()).toEqual(["appliedAt", "company", "events", "id", "jobTitle", "link", "status"]);
+        expect(Object.keys(select).sort()).toEqual(["appliedAt", "company", "contacts", "events", "id", "interviews", "jobTitle", "link", "status"]);
         expect(select.events.select).toEqual({ type: true, status: true, occurredAt: true, approximate: true });
+        expect(select.interviews).toEqual({ select: { startsAt: true } });
+        // El último cargado de los que tienen mail, y solo el mail
+        expect(select.contacts).toEqual({ where: { email: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { email: true } });
     });
 
     it("devuelve cada una con su estado y las fechas como texto ISO", async () => {
@@ -50,9 +53,22 @@ describe("findFollowUps", () => {
             appliedAt: ago(9).toISOString(),
             contactEmail: null,
             closable: false,
-            state: { urgency: "OVERDUE", count: 0, dueAt: ago(2).toISOString(), daysSinceApplied: 9, lastFact: null, daysSinceFact: null },
+            state: { urgency: "OVERDUE", count: 0, dueAt: ago(2).toISOString(), daysSinceApplied: 9, lastFact: null, daysSinceFact: null, interviewAt: null },
         });
         expect(items[1]).toMatchObject({ id: "b", closable: true, state: { urgency: "COLD", count: 2, dueAt: null } });
+    });
+
+    it("usa la fecha de la entrevista cargada, y el mail es el del contacto de la postulación", async () => {
+        const startsAt = new Date(NOW.getTime() + 60_000);
+        db.jobApplication.findMany.mockResolvedValue([
+            { ...row("a", "INTERVIEW", 9, [{ type: "STATUS", status: "INTERVIEW", occurredAt: ago(5), approximate: false }]), interviews: [{ startsAt }], contacts: [{ email: "ana@acme.example" }] },
+        ]);
+
+        const [item] = await findFollowUps("profile-1", NOW);
+
+        expect(item).toMatchObject({ contactEmail: "ana@acme.example", state: { urgency: "WAITING", interviewAt: startsAt.toISOString() } });
+        expect(item).not.toHaveProperty("interviews");
+        expect(item).not.toHaveProperty("contacts");
     });
 
     it("quien nunca anotó un seguimiento no ve sus enviadas de hace meses para seguir hoy: van a las frías y se cierran juntas", async () => {

@@ -1,5 +1,6 @@
 // Cómo se muestra "Para seguir": qué va en cada parte y qué dice cada postulación. Puro: lo usan la página y el
 // componente.
+import { describeInstant, formatDay } from "@/lib/zonedTime";
 import { URGENCIES } from "./followUp";
 import type { FollowUpItem, FollowUpItemState } from "./followUpQuery";
 
@@ -15,7 +16,9 @@ export interface FollowUpList {
 export interface FollowUpView {
     /** Las que conviene escribir hoy: urgentes y vencidas. */
     today: FollowUpList;
-    /** Las que todavía no: solo cuántas son y cuándo toca la próxima, si a alguna le queda un mensaje por mandar. */
+    /** Las que esperan una entrevista con fecha cargada, de la más cercana a la más lejana. */
+    interviews: FollowUpList;
+    /** Las demás que todavía no: solo cuántas son y cuándo toca la próxima, si a alguna le queda un mensaje por mandar. */
     waiting: { count: number; nextDueAt: string | null };
     /** Las que ya no conviene escribir. */
     cold: FollowUpList;
@@ -47,11 +50,15 @@ const toList = (items: FollowUpItem[], compare: (a: FollowUpItem, b: FollowUpIte
     total: items.length,
 });
 
+/** Si espera una entrevista cargada, o que pase el día para agradecerla. Una ya agradecida espera como las demás. */
+const hasInterviewAhead = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.interviewAt !== null && state.count === 0;
+
 export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
-    const waiting = items.filter(({ state }) => state.urgency === "WAITING");
+    const waiting = items.filter((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item));
     const dueDates = waiting.flatMap(({ state }) => state.dueAt ?? []).sort();
     return {
         today: toList(items.filter(({ state }) => state.urgency === "URGENT" || state.urgency === "OVERDUE"), compareFollowUps),
+        interviews: toList(items.filter(hasInterviewAhead), (a, b) => (a.state.interviewAt ?? "").localeCompare(b.state.interviewAt ?? "")),
         waiting: { count: waiting.length, nextDueAt: dueDates[0] ?? null },
         cold: toList(items.filter(({ state }) => state.urgency === "COLD"), compareCold),
     };
@@ -59,9 +66,19 @@ export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
 
 const daysAgo = (days: number) => (days === 0 ? "hoy" : `hace ${days} ${days === 1 ? "día" : "días"}`);
 
-/** Lo que dice cada postulación. La fecha de la entrevista es la de cuando se anotó, no la de cuando fue: no se dice. */
-export function followUpText(state: FollowUpItemState): string {
+/**
+ * Lo que dice cada postulación. La fecha de la entrevista se dice solo si el usuario la cargó: si no, la que hay es la
+ * de cuando se anotó. `clock` es la zona de quien mira; en el servidor no se sabe, y ahí el texto va sin fecha.
+ */
+export function followUpText(state: FollowUpItemState, clock?: { timeZone: string; now: Date }): string {
     const written = state.count === 0 ? "" : state.count === 1 ? " Ya escribiste una vez." : ` Ya escribiste ${state.count} veces.`;
+    if (state.interviewAt !== null && state.count === 0 && state.urgency !== "COLD") {
+        const at = new Date(state.interviewAt);
+        if (state.urgency === "WAITING") {
+            return clock ? `Entrevista el ${describeInstant(at, clock.timeZone, clock.timeZone, clock.now).here}.` : "Tenés una entrevista cargada.";
+        }
+        return `${clock ? `La entrevista fue el ${formatDay(at, clock.timeZone, clock.now)}` : "Ya pasó la entrevista"}. Buen momento para agradecer.`;
+    }
     if (state.lastFact === "INTERVIEW") {
         if (state.count === 0 && state.urgency !== "COLD") return "¿Ya tuviste la entrevista? Buen momento para agradecer.";
         return `En entrevista, sin novedades anotadas.${written}`;

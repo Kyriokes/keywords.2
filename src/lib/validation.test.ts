@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
     answerTemplateSchema,
+    contactSchema,
     createApplicationSchema,
     cvFileSchema,
+    firstIssueMessage,
+    httpsLink,
+    interviewSchema,
     jobSearchSettingsSchema,
     mediaAssetSchema,
     parseApplicationDate,
@@ -261,5 +265,70 @@ describe("templateQuestionKey", () => {
     it("preguntas distintas siguen siendo distintas", () => {
         expect(templateQuestionKey("Pretensión salarial")).not.toBe(templateQuestionKey("Expectativa salarial"));
         expect(templateQuestionKey("Años de experiencia en C")).not.toBe(templateQuestionKey("Años de experiencia en C++"));
+    });
+});
+
+describe("httpsLink", () => {
+    it.each(["http://zoom.us/j/1", "javascript:alert(1)", "zoom.us/j/1", "https://", "", `https://a.example/${"a".repeat(3_000)}`])("%s no es un link seguro", (link) => {
+        expect(httpsLink(link)).toBeNull();
+    });
+
+    it("lo devuelve sin caracteres de control", () => {
+        expect(httpsLink(" https://meet.google.com/abc\r\nX:1 ")).toBe("https://meet.google.com/abcX:1");
+    });
+});
+
+describe("interviewSchema", () => {
+    const input = { startsAt: "2027-01-12T18:00:00.000Z", timeZone: "America/New_York", round: 1, durationMinutes: 45, platform: " Meet ", meetingUrl: "https://meet.google.com/abc", notes: "" };
+    const message = (extra: object) => {
+        const parsed = interviewSchema.safeParse({ ...input, ...extra });
+        return parsed.success ? null : firstIssueMessage(parsed.error);
+    };
+
+    it("deja la fecha como instante y los textos vacíos en null", () => {
+        expect(interviewSchema.parse(input)).toEqual({ ...input, startsAt: new Date(input.startsAt), platform: "Meet", notes: null });
+        expect(interviewSchema.parse({ ...input, durationMinutes: null, platform: null, meetingUrl: "  ", notes: undefined })).toMatchObject({ durationMinutes: null, platform: null, meetingUrl: null, notes: null });
+    });
+
+    it.each([null, undefined, "", "Argentina Standard Time", "Marte/Olimpo"])("sin una zona válida (%s) no se guarda: hay que elegirla", (timeZone) => {
+        expect(message({ timeZone })).toBe("Elegí de qué zona horaria es la hora.");
+    });
+
+    it.each([null, "", "2027-01-12", "mañana", "2027-01-12T15:00"])("sin un instante (%s) pide el día y la hora", (startsAt) => {
+        expect(message({ startsAt })).toBe("Elegí el día y la hora de la entrevista.");
+    });
+
+    it.each([
+        [{ startsAt: "0207-01-12T18:00:00.000Z" }, "La fecha de la entrevista no es válida."],
+        [{ round: 0 }, "La ronda no es válida."],
+        [{ round: 1.5 }, "La ronda no es válida."],
+        [{ round: 21 }, "La ronda va de 1 a 20."],
+        [{ durationMinutes: 0 }, "La duración no es válida."],
+        [{ durationMinutes: 1_441 }, "La duración no puede pasar de un día."],
+        [{ platform: "a".repeat(101) }, "El lugar supera el máximo de 100 caracteres."],
+        [{ notes: "a".repeat(2_001) }, "Las notas superan el máximo de 2000 caracteres."],
+        [{ meetingUrl: "http://zoom.us/j/1" }, "El link de la reunión tiene que empezar con https://"],
+        [{ meetingUrl: "javascript:alert(1)" }, "El link de la reunión tiene que empezar con https://"],
+    ])("%j: %s", (extra, expected) => expect(message(extra)).toBe(expected));
+
+    it("un link sin esquema se toma como https", () => {
+        expect(interviewSchema.parse({ ...input, meetingUrl: "meet.google.com/abc" }).meetingUrl).toBe("https://meet.google.com/abc");
+    });
+});
+
+describe("contactSchema", () => {
+    const input = { name: " Ana Pérez ", company: "Acme", email: " ana@acme.example ", role: "RECRUITER" };
+
+    it("limpia lo que escribió el usuario; el mail es opcional", () => {
+        expect(contactSchema.parse(input)).toEqual({ name: "Ana Pérez", company: "Acme", email: "ana@acme.example", role: "RECRUITER" });
+        for (const email of ["", "  ", null, undefined]) expect(contactSchema.parse({ ...input, email }).email).toBeNull();
+    });
+
+    it.each(["ana", "ana@", "ana@acme.example?bcc=x@y.example", "ana@acme.example,x@y.example", "Ana <ana@acme.example>", "a@b.example\nBcc: x@y.example"])("%s no es un mail", (email) => {
+        expect(contactSchema.safeParse({ ...input, email }).success).toBe(false);
+    });
+
+    it.each([{ name: " " }, { company: "" }, { role: "BOSS" }, { name: "a".repeat(201) }, { company: "a".repeat(201) }, { email: `${"a".repeat(250)}@acme.example` }])("%j no sirve", (extra) => {
+        expect(contactSchema.safeParse({ ...input, ...extra }).success).toBe(false);
     });
 });

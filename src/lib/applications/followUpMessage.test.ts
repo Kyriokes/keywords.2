@@ -233,3 +233,20 @@ describe("writeFollowUpDraft", () => {
         expect(await write()).toMatchObject({ ok: true, data: { warnings: [] } });
     });
 });
+
+describe("con la fecha de la entrevista cargada", () => {
+    const interviewed = (startsAt: Date) =>
+        application({ status: "INTERVIEW", events: [event("STATUS", 5, { status: "INTERVIEW" })], interviews: [{ startsAt }] });
+
+    it("antes de que sea no hay nada para agradecer, y no gasta un pedido", async () => {
+        interviewed(new Date(NOW.getTime() + DAY_MS));
+        expect(await write()).toMatchObject({ ok: false, code: "NOT_DUE" });
+        expect(postToMcp).not.toHaveBeenCalled();
+    });
+
+    it("al día siguiente escribe el agradecimiento", async () => {
+        interviewed(ago(1));
+        expect(await write()).toMatchObject({ ok: true, data: { kind: "THANKS" } });
+        expect(db.jobApplication.findFirst.mock.calls[0][0].select.interviews).toEqual({ select: { startsAt: true } });
+    });
+});

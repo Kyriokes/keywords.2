@@ -66,6 +66,7 @@ export async function writeFollowUpDraft(profileId: string, id: string, timeZone
             status: true,
             appliedAt: true,
             events: { select: { type: true, status: true, occurredAt: true, approximate: true, note: true } },
+            interviews: { select: { startsAt: true } },
             cvVariant: { select: { text: true } },
             profile: { select: { userId: true, user: { select: { name: true } } } },
         },

@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { MIN_AVOID_PHRASE_LENGTH, SENIORITY_POLICIES, WORK_MODES, isValidAvoidPhrase } from "@/lib/ingest/eligibility";
 import { SKIP_REASONS } from "@/lib/applications/skipReasons";
+import { CONTACT_ROLES } from "@/lib/applications/interviewKinds";
 import { SENIORITY_LEVELS } from "@/lib/positions/rules";
 import { PREFERENCE_KINDS } from "@/lib/preferences/kinds";
 import { plainTerm } from "@/lib/keywords/core";
+import { isTimeZone } from "@/lib/zonedTime";
 
 export const LIMITS = {
     title: 200,
@@ -48,6 +50,17 @@ export const LIMITS = {
     followUpNote: 500,
     /** El mail de la empresa que se pega para reconocerlo. No se guarda. */
     replyText: 20_000,
+    interviewsPerApplication: 20,
+    interviewRound: 20,
+    /** Minutos: más de un día no es una entrevista. */
+    interviewDuration: 1_440,
+    interviewPlatform: 100,
+    interviewNotes: 2_000,
+    contactsPerProfile: 500,
+    contactName: 200,
+    contactEmail: 254,
+    /** Bytes de una invitación de calendario. No se guarda. */
+    icsBytes: 100 * 1024,
 } as const;
 
 /** Resultado de las server actions cuyos errores esperados se muestran al usuario. */
@@ -101,6 +114,18 @@ export function normalizeLink(raw: string): string | null {
     try {
         const { protocol } = new URL(withScheme);
         return protocol === "http:" || protocol === "https:" ? withScheme : null;
+    } catch {
+        return null;
+    }
+}
+
+/** El link si es `https:`, como lo escribe el navegador y sin caracteres de control; null si es cualquier otra cosa. */
+export function httpsLink(raw: string): string | null {
+    const trimmed = raw.trim();
+    if (!/^https:\/\//i.test(trimmed) || trimmed.length > LIMITS.link) return null;
+    try {
+        const { href } = new URL(trimmed);
+        return href.length <= LIMITS.link ? href : null;
     } catch {
         return null;
     }
@@ -350,6 +375,72 @@ export const followUpNoteSchema = z
     .max(LIMITS.followUpNote, `La nota supera el máximo de ${LIMITS.followUpNote} caracteres.`)
     .optional()
     .transform((value) => value || null);
+
+/** Un texto opcional que se guarda sin espacios de más, y null si quedó vacío. A diferencia de `optionalText`, no recorta: avisa. */
+const nullableText = (max: number, message: string) =>
+    z
+        .string()
+        .overwrite(withoutNul)
+        .trim()
+        .max(max, message)
+        .nullish()
+        .transform((value) => value || null);
+
+/** Las fechas de entrevista que se aceptan: afuera de esto es un error de tipeo. */
+const isInterviewDate = (at: Date) => at.getUTCFullYear() >= 2000 && at.getUTCFullYear() < 2100;
+
+/** Lo que el usuario confirma de una entrevista. La fecha llega como instante; la zona es la de la empresa y va aparte. */
+export const interviewSchema = z.object({
+    startsAt: z.iso.datetime("Elegí el día y la hora de la entrevista.").transform((value) => new Date(value)).refine(isInterviewDate, "La fecha de la entrevista no es válida."),
+    timeZone: z.string("Elegí de qué zona horaria es la hora.").refine(isTimeZone, "Elegí de qué zona horaria es la hora."),
+    round: z.number("La ronda no es válida.").int("La ronda no es válida.").min(1, "La ronda no es válida.").max(LIMITS.interviewRound, `La ronda va de 1 a ${LIMITS.interviewRound}.`),
+    durationMinutes: z
+        .number("La duración no es válida.")
+        .int("La duración va en minutos enteros.")
+        .min(1, "La duración no es válida.")
+        .max(LIMITS.interviewDuration, "La duración no puede pasar de un día.")
+        .nullable(),
+    platform: nullableText(LIMITS.interviewPlatform, `El lugar supera el máximo de ${LIMITS.interviewPlatform} caracteres.`),
+    meetingUrl: z
+        .string()
+        .nullish()
+        .transform((value, ctx) => {
+            if (!value?.trim()) return null;
+            // "meet.google.com/abc" sin esquema se toma como https, igual que los demás links
+            const link = httpsLink(normalizeLink(value) ?? "");
+            if (!link) {
+                ctx.addIssue({ code: "custom", message: "El link de la reunión tiene que empezar con https://" });
+                return z.NEVER;
+            }
+            return link;
+        }),
+    notes: nullableText(LIMITS.interviewNotes, `Las notas superan el máximo de ${LIMITS.interviewNotes} caracteres.`),
+});
+export type InterviewInput = z.output<typeof interviewSchema>;
+
+/** Una persona de la empresa, cargada por el usuario. */
+export const contactSchema = z.object({
+    name: z
+        .string()
+        .overwrite(withoutNul)
+        .trim()
+        .min(1, "Escribí el nombre del contacto.")
+        .max(LIMITS.contactName, `El nombre supera el máximo de ${LIMITS.contactName} caracteres.`),
+    company: z
+        .string()
+        .overwrite(withoutNul)
+        .trim()
+        .min(1, "Escribí la empresa del contacto.")
+        .max(LIMITS.company, `La empresa supera el máximo de ${LIMITS.company} caracteres.`),
+    email: z
+        .string()
+        .trim()
+        .nullish()
+        .transform((value) => value || null)
+        .pipe(z.email("El mail del contacto no es válido.").max(LIMITS.contactEmail, "El mail del contacto es demasiado largo.").nullable()),
+    role: z.enum(CONTACT_ROLES, "Elegí qué hace el contacto."),
+});
+export type ContactInput = z.output<typeof contactSchema>;
 
 /** Idiomas en los que el usuario puede tener su CV; `/postular` elige el del idioma de la oferta. */
 export const CV_LANGUAGES = ["en", "es"] as const;
