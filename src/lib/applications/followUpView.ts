@@ -34,8 +34,16 @@ function compareFollowUps(a: FollowUpItem, b: FollowUpItem): number {
     );
 }
 
-const toList = (items: FollowUpItem[]): FollowUpList => ({
-    items: [...items].sort(compareFollowUps).slice(0, FOLLOW_UP_LIST_SIZE),
+/**
+ * Las frías que se pueden cerrar juntas van primero, de la más vieja a la más nueva: si no, las recientes ocupan todo
+ * lo que viaja y ninguna casilla llega a la pantalla. Las demás quedan como venían.
+ */
+function compareCold(a: FollowUpItem, b: FollowUpItem): number {
+    return Number(b.closable) - Number(a.closable) || (a.closable ? a.appliedAt.localeCompare(b.appliedAt) : 0);
+}
+
+const toList = (items: FollowUpItem[], compare: (a: FollowUpItem, b: FollowUpItem) => number): FollowUpList => ({
+    items: [...items].sort(compare).slice(0, FOLLOW_UP_LIST_SIZE),
     total: items.length,
 });
 
@@ -43,9 +51,9 @@ export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
     const waiting = items.filter(({ state }) => state.urgency === "WAITING");
     const dueDates = waiting.flatMap(({ state }) => state.dueAt ?? []).sort();
     return {
-        today: toList(items.filter(({ state }) => state.urgency === "URGENT" || state.urgency === "OVERDUE")),
+        today: toList(items.filter(({ state }) => state.urgency === "URGENT" || state.urgency === "OVERDUE"), compareFollowUps),
         waiting: { count: waiting.length, nextDueAt: dueDates[0] ?? null },
-        cold: toList(items.filter(({ state }) => state.urgency === "COLD")),
+        cold: toList(items.filter(({ state }) => state.urgency === "COLD"), compareCold),
     };
 }
 

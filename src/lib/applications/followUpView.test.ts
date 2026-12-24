@@ -80,6 +80,20 @@ describe("groupFollowUps", () => {
         expect(view.today.items.map(({ id }) => id)).toEqual(["respondida", "reciente", "vieja"]);
     });
 
+    it.each([15, 60, 100])("con %i frías recientes por delante, igual llegan todas las que se pueden cerrar juntas, de la más vieja a la más nueva", (recent) => {
+        const cold = { urgency: "COLD", dueAt: null } as const;
+        const sentOn = (index: number) => new Date(Date.UTC(2026, 10, 20) - index * 24 * 60 * 60 * 1000).toISOString();
+        // Como las manda la consulta: de la más nueva a la más vieja
+        const items = Array.from({ length: recent + 80 }, (_, index) => ({ ...item(`c${index}`, cold), appliedAt: sentOn(index), closable: index >= recent }));
+
+        const list = groupFollowUps(items).cold;
+
+        expect(list.total).toBe(recent + 80);
+        expect(list.items.slice(0, 80).map(({ id }) => id)).toEqual(items.slice(recent).reverse().map(({ id }) => id));
+        // Después las demás, como venían
+        expect(list.items.slice(80).map(({ id }) => id)).toEqual(items.slice(0, Math.min(recent, FOLLOW_UP_LIST_SIZE - 80)).map(({ id }) => id));
+    });
+
     it("con cientos manda una parte de cada lista y el total de verdad", () => {
         const many = Array.from({ length: 300 }, (_, index) => [item(`v${index}`), item(`f${index}`, { urgency: "COLD", dueAt: null })]).flat();
 
