@@ -1,6 +1,6 @@
 'use client'
 
-import { useId, useState, useTransition } from 'react'
+import { useId, useRef, useState, useTransition } from 'react'
 import Link from 'next/link'
 import { Copy, Loader2, Mail, Sparkles, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
@@ -42,16 +42,18 @@ export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
     const [busy, startTransition] = useTransition()
     const isDirty = text.subject !== kept.subject || text.body !== kept.body
 
+    /** true si se puede seguir: no hay cambios sin copiar, o el usuario acepta perderlos. */
+    const confirmLoss = async (question: { title: string; description: string; confirmLabel: string }) =>
+        !isDirty || (await confirmAction({ ...question, destructive: true }))
+
     const generate = async () => {
-        if (isDirty) {
-            const confirmed = await confirmAction({
-                title: '¿Reemplazar lo que editaste?',
-                description: 'La IA escribe un mensaje nuevo y tus cambios se pierden.',
-                confirmLabel: 'Reemplazar',
-                destructive: true,
-            })
-            if (!confirmed) return
-        }
+        if (busy) return
+        const confirmed = await confirmLoss({
+            title: '¿Reemplazar lo que editaste?',
+            description: 'La IA escribe un mensaje nuevo y tus cambios se pierden.',
+            confirmLabel: 'Reemplazar',
+        })
+        if (!confirmed) return
         setError(null)
         startTransition(async () => {
             try {
@@ -80,16 +82,13 @@ export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
 
     /** true si se cerró: con cambios sin copiar, primero pregunta. */
     const close = async () => {
-        if (isDirty) {
-            const confirmed = await confirmAction({
-                title: '¿Cerrar sin copiar lo que editaste?',
-                description: 'El borrador no se guarda: tus cambios se pierden.',
-                confirmLabel: 'Cerrar igual',
-                destructive: true,
-            })
-            if (!confirmed) return false
-            setText(kept)
-        }
+        const confirmed = await confirmLoss({
+            title: '¿Cerrar sin copiar lo que editaste?',
+            description: 'El borrador no se guarda: tus cambios se pierden.',
+            confirmLabel: 'Cerrar igual',
+        })
+        if (!confirmed) return false
+        setText(kept)
         setIsOpen(false)
         return true
     }
@@ -113,7 +112,7 @@ export function useFollowUpDraft(item: FollowUpItem, onStale: () => void) {
 
     const edit = (field: keyof FollowUpDraft, value: string) => setText((current) => ({ ...current, [field]: value }))
 
-    return { plan, isOpen, open, close, generate, generated, text, edit, copy, markTaken, copied, error, busy }
+    return { plan, isOpen, open, close, confirmLoss, generate, generated, text, edit, copy, markTaken, copied, error, busy }
 }
 
 function Warnings({ title, items }: { title: string; items: string[] }) {
@@ -138,10 +137,19 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
     const { generated, text, busy, copied, error } = draft
     const subjectId = useId()
     const bodyId = useId()
+    const panelRef = useRef<HTMLDivElement>(null)
     const kind = generated?.kind ?? draft.plan?.kind ?? 'FIRST'
+    const editable = generated ? editableWarnings(text, item.jobTitle) : []
+    const isEdited = generated !== null && (text.subject !== generated.subject || text.body !== generated.body)
+
+    const retry = () => {
+        // El botón desaparece mientras se escribe: el foco queda en el panel, que sigue ahí
+        panelRef.current?.focus()
+        void draft.generate()
+    }
 
     return (
-        <div role="group" aria-label={TITLES[kind]} className="space-y-3 rounded-md border p-3 text-sm">
+        <div ref={panelRef} tabIndex={-1} role="group" aria-label={TITLES[kind]} className="space-y-3 rounded-md border p-3 text-sm outline-none">
             <div className="space-y-1">
                 <p className="font-medium">{TITLES[kind]}</p>
                 <p className="text-muted-foreground">
@@ -157,7 +165,12 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
                         Escribiendo el mensaje. Puede tardar un minuto.
                     </p>
                 )}
-                {!busy && generated && !copied && !error && <span className="sr-only">Borrador listo.</span>}
+                {!busy && generated && !copied && !error && <span className="sr-only">Borrador listo.{generated.warnings.length > 0 && ' Hay avisos sobre lo que escribió la IA.'}</span>}
+            </div>
+            {/* Los avisos llevan números que cambian con cada palabra: acá se anuncia solo cuando aparece o se va uno */}
+            <div role="status" className="sr-only">
+                {!busy && editable.length > 0 && `Para revisar: el mensaje ${editable.map(({ about }) => about).join(', ')}.`}
+                {!busy && editable.length === 0 && isEdited && 'Nada para revisar en lo que editaste.'}
             </div>
 
             {error && !busy && (
@@ -169,7 +182,7 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
                         </Link>
                     )}
                     {!NO_RETRY.includes(error.code) && !generated && (
-                        <Button size="sm" variant="outline" onClick={draft.generate}>
+                        <Button size="sm" variant="outline" onClick={retry}>
                             Reintentar
                         </Button>
                     )}
@@ -178,8 +191,8 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
 
             {generated && (
                 <>
-                    <div aria-live="polite" className="space-y-2">
-                        <Warnings title="Antes de mandarlo:" items={editableWarnings(text, item.jobTitle)} />
+                    <div className="space-y-2">
+                        <Warnings title="Antes de mandarlo:" items={editable.map((warning) => warning.text)} />
                         <Warnings title="En el texto que escribió la IA (no se vuelve a revisar si lo editás):" items={generated.warnings} />
                     </div>
 
@@ -223,7 +236,8 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
                                     </a>
                                 </Button>
                             )}
-                            <Button size="sm" variant="outline" onClick={draft.generate} disabled={busy}>
+                            {/* Sin `disabled`: el botón perdería el foco mientras se escribe */}
+                            <Button size="sm" variant="outline" onClick={draft.generate} aria-disabled={busy} className="aria-disabled:opacity-50">
                                 <Sparkles className="size-4" />
                                 Escribir otro
                             </Button>

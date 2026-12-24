@@ -16,6 +16,7 @@ const isRateLimitedShared = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared }));
 vi.mock("@/lib/profileLock", () => ({ withProfileLock: vi.fn() }));
 
+import { ProviderTruncatedError } from "@/lib/ia/helpers/classifyProviderError";
 import { writeFollowUpDraft } from "./followUpMessage";
 
 const NOW = new Date("2026-12-24T12:00:00.000Z");
@@ -142,6 +143,37 @@ describe("writeFollowUpDraft", () => {
     it("nombrar el puesto no es decir que uno sabe la tecnología del título", async () => {
         expect(await write()).toMatchObject({ ok: true, data: { warnings: [] } });
         expect(prompt()).toContain("La oferta pide Go, React y el CV no los menciona");
+    });
+
+    it.each([
+        ["React Native (Remoto)", "Trabajé con React Native en KeyWords."],
+        ["React Developer", "Trabajé tres años como React Developer."],
+    ])("avisa si dice que uno trabajó con la tecnología del título: %s", async (jobTitle, sentence) => {
+        application({ jobTitle });
+        postToMcp.mockResolvedValue(answer(message(sentence).replace("React Developer", jobTitle.replace(" (Remoto)", ""))));
+        expect(await write()).toMatchObject({ ok: true, data: { warnings: ["Nombra tecnologías que no están en tu CV: React."] } });
+    });
+
+    it("una respuesta cortada es inválida: se puede reintentar", async () => {
+        postToMcp.mockRejectedValue(new ProviderTruncatedError("groq"));
+        expect(await write()).toMatchObject({ ok: false, code: "AI_INVALID" });
+        expect(postToMcp).toHaveBeenCalledWith(expect.any(String), { rejectTruncated: true });
+        // Un proveedor respondió: ocupa el lugar, como cualquier respuesta que no sirve
+        expect(db.usageLog.delete).not.toHaveBeenCalled();
+    });
+
+    it("si el segundo intento viene cortado queda el primero", async () => {
+        postToMcp.mockResolvedValueOnce(answer(CLAIMS_GO)).mockRejectedValueOnce(new ProviderTruncatedError("groq"));
+        expect(await write()).toMatchObject({ ok: true, data: { body: CLAIMS_GO } });
+    });
+
+    it("si repite la nota privada lo pide de nuevo, y si insiste avisa", async () => {
+        const note = "Ana dijo que pagan poco y tarde";
+        application({ appliedAt: ago(16), events: [event("FOLLOW_UP", 8, { note })] });
+        const leak = message(`${note}.`).replace("15 de diciembre", "8 de diciembre");
+        postToMcp.mockResolvedValue(answer(leak));
+        expect(await write()).toMatchObject({ ok: true, data: { warnings: ["Repite tu nota privada."] } });
+        expect(prompt(1)).toContain("Repetía la NOTA");
     });
 
     it("con problemas lo pide una vez más y se queda con el que salió mejor", async () => {

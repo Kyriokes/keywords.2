@@ -100,13 +100,17 @@ ${INTERVIEW_RULES}
 
 /** Frases de seguimiento que no dicen nada y que el que recibe el mensaje leyó mil veces. */
 const BANNED_PHRASES: ReadonlyArray<{ label: string; pattern: RegExp }> = [
-    { label: "just checking in", pattern: /\bchecking in\b/i },
+    {
+        label: "just checking in",
+        // "type checking in React" es otra cosa: tiene que haber alguien que consulta o algo por lo que consulta
+        pattern: /\b(?:just|simply|i'm|i am) checking in\b|(?:^|[.!?:] )checking in\b|\bchecking in (?:on|about|regarding|again|to see)\b|\b(?:want|wanted|like) to check in\b/i,
+    },
     { label: "just following up", pattern: /\bjust (?:wanted to )?follow(?:ing)? up\b/i },
     { label: "touching base", pattern: /\btouch(?:ing)? base\b/i },
     { label: "circling back", pattern: /\bcircl(?:e|ing) back\b/i },
     {
         label: "quería saber si hay novedades",
-        pattern: /\b(?:quer[ií]a|quisiera|quiero) (?:saber|consultar|preguntar)(?:les?|te)? si (?:hay|hubo|ten[eé]s|tienen|ten[ií]an) (?:alguna )?novedad(?:es)?\b/i,
+        pattern: /\b(?:quer[ií]a|quisiera|quiero) (?:saber|consultar|preguntar)(?:les?|te)? si (?:ya )?(?:hay|hubo|hab[ií]a|ten[eé]s|tienen|ten[ií]an) (?:algunas? )?novedad(?:es)?\b/i,
     },
 ];
 
@@ -127,7 +131,8 @@ function fixRules(fix: FollowUpReview, { language, interviewed }: FollowUpInput)
         fix.unsupported.length > 0 && `Nombraba tecnologías que no están en el CV (${fix.unsupported.join(", ")}). Sacalas.`,
         fix.contacts.length > 0 && "Incluía links o datos de contacto que no están en el CV. Sacalos.",
         fix.placeholders.length > 0 && "Dejaba marcadores sin completar. Escribí esas frases sin el dato que falta.",
-        fix.dates.length > 0 && (interviewed ? "Decía cuándo fue la entrevista. Sacalo." : "Decía una fecha que no es la del envío. Corregila."),
+        fix.dates.length > 0 && (interviewed ? "Mencionaba una fecha o un día. Sacalo." : "Mencionaba una fecha que no es la de envío: usá solo esa."),
+        fix.repeatsNote && "Repetía la NOTA, que es privada. No uses sus palabras.",
         phrases.length > 0 && `Usaba: ${phrases.join(", ")}. Reescribilo sin esas frases ni equivalentes.`,
     ].filter(Boolean);
     return rules.length > 0 ? `\nLA VERSIÓN ANTERIOR TUVO ESTOS PROBLEMAS, corregilos:\n${rules.map((rule) => `- ${rule}`).join("\n")}\n` : "";
@@ -160,7 +165,7 @@ REGLAS:
 - Escribilo en ${LANGUAGE_NAMES[input.language]}${input.language === "es" ? "" : ", aunque estas instrucciones estén en castellano"}.
 - La primera línea es "Asunto: " y un asunto corto con el nombre del puesto. Después una línea en blanco y el mensaje.
 - Empezá el mensaje con un saludo simple: ${greeting}.
-- Nombrá el puesto como figura en PUESTO, sin los agregados (códigos, modalidad, lugar).
+- Nombrá el puesto como figura en PUESTO, sin los agregados (códigos, modalidad, lugar) y diciendo que es un puesto: "el puesto de …" (en inglés: "the … role").
 - Usá SOLO experiencia que aparezca en el CV. NO inventes empresas, proyectos, años, números ni logros.${missing}
 - No inventes nada sobre la empresa ni sobre lo que pasó: solo lo que dicen estas reglas y la oferta. No ofrezcas días ni horarios.
 - No agregues links, mails ni teléfonos que no estén en el CV.
@@ -225,7 +230,7 @@ interface Skill {
     name: string;
 }
 
-export interface ReviewInput extends Pick<FollowUpInput, "interviewed" | "jobTitle" | "appliedAt" | "timeZone" | "language" | "cvText"> {
+export interface ReviewInput extends Pick<FollowUpInput, "interviewed" | "jobTitle" | "company" | "appliedAt" | "timeZone" | "language" | "cvText" | "previous"> {
     subject: string;
     /** Tecnologías que nombra el texto y las que respalda el CV; null si el diccionario no respondió. */
     skills: { mentioned: Skill[]; allowed: ReadonlySet<string> } | null;
@@ -240,8 +245,10 @@ export interface FollowUpReview {
     wrongLanguage: boolean;
     unsupported: string[];
     contacts: string[];
-    /** Fechas que el mensaje no puede decir. */
+    /** Fechas para revisar: no son la del envío ni están en el CV. */
     dates: string[];
+    /** Copia un pedazo de la nota privada del usuario. */
+    repeatsNote: boolean;
     /** Muletillas de IA: sirven para volver a pedirlo, pero no se le avisan al usuario (igual que en las cartas). */
     tells: string[];
 }
@@ -249,44 +256,116 @@ export interface FollowUpReview {
 const PLACEHOLDER = /\[[^[\]\n]{1,60}\]|<[a-záéíóúñ][^<>\n]{0,60}>|\{[^{}\n]{1,60}\}/gi;
 const MAX_LISTED = 5;
 
+/** El texto como se lo compara: acentos en una sola letra, comillas rectas y cualquier espacio o salto como uno solo. */
+const plain = (text: string) => text.normalize("NFC").replace(/[‘’ʼ]/g, "'").replace(/\s+/g, " ");
+
 const unique = (items: string[]) => Array.from(new Set(items)).slice(0, MAX_LISTED);
 
 /** Lo que se puede revisar sin el servidor: la pantalla lo recalcula mientras se edita. */
 function inspectEditable({ subject, body }: FollowUpDraft, jobTitle: string): Pick<FollowUpReview, "words" | "placeholders" | "banned"> {
     const text = `${subject}\n${body}`;
-    const plain = text.replace(/[‘’ʼ]/g, "'");
+    const [plainSubject, plainBody] = [plain(subject), plain(body)];
     return {
         words: body.split(/\s+/).filter((word) => /[\p{L}\p{N}]/u.test(word)).length,
         // "[Remoto] Desarrollador" es un puesto, no un dato que falta
         placeholders: unique((text.match(PLACEHOLDER) ?? []).filter((found) => !jobTitle.includes(found))),
-        banned: BANNED_PHRASES.filter(({ pattern }) => pattern.test(plain)).map(({ label }) => label),
+        banned: BANNED_PHRASES.filter(({ pattern }) => pattern.test(plainSubject) || pattern.test(plainBody)).map(({ label }) => label),
     };
 }
 
-const MONTHS: Record<LetterLanguage, string> = {
-    es: "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre",
-    // Con mayúscula: "may" y "march" también son palabras comunes
-    en: "January|February|March|April|May|June|July|August|September|October|November|December",
-};
-const SPANISH_DATE = new RegExp(`\\b(\\d{1,2})º? de (${MONTHS.es})\\b`, "gi");
-const ENGLISH_DATE = new RegExp(`\\b(${MONTHS.en}) (\\d{1,2})(?:st|nd|rd|th)?\\b`, "g");
-const RELATIVE_DAY =
-    /\b(?:ayer|anteayer|anoche|yesterday|la semana pasada|last (?:week|monday|tuesday|wednesday|thursday|friday)|(?:lunes|martes|mi[eé]rcoles|jueves|viernes) pasado)\b/gi;
+interface FoundDate {
+    /** Como está escrita. */
+    raw: string;
+    day: number;
+    month: number;
+    year: number | null;
+    /** Escrita con barras: en inglés puede ser mes y día. */
+    numeric: boolean;
+}
 
-/** Fechas que el mensaje no puede decir: con entrevista ninguna; si no, cualquiera que no sea la del envío. */
-function wrongDates(text: string, input: ReviewInput): string[] {
-    const explicit = [...(text.match(SPANISH_DATE) ?? []), ...(text.match(ENGLISH_DATE) ?? [])];
-    if (input.interviewed) return unique([...explicit, ...(text.match(RELATIVE_DAY) ?? [])]);
-    const sent = [sentDay({ ...input, language: "es" }), sentDay({ ...input, language: "en" })].map((day) => day.toLowerCase());
-    return unique(
-        explicit.filter((date) => {
-            const plain = date
-                .toLowerCase()
-                .replace(/(\d)(?:º|st|nd|rd|th)/, "$1")
-                .replace("setiembre", "septiembre");
-            return !sent.includes(plain);
-        })
-    );
+const SPANISH_MONTHS = "enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre";
+// Con mayúscula: "may" y "march" también son palabras comunes
+const ENGLISH_MONTHS =
+    "Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|June?|July?|Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?";
+/** Alcanza con las tres primeras letras del mes, en los dos idiomas. */
+const MONTH_NUMBERS: Record<string, number> = {
+    ene: 1, jan: 1, feb: 2, mar: 3, abr: 4, apr: 4, may: 5, jun: 6, jul: 7,
+    ago: 8, aug: 8, sep: 9, set: 9, oct: 10, nov: 11, dic: 12, dec: 12,
+};
+const monthNumber = (name: string) => MONTH_NUMBERS[name.slice(0, 3).toLowerCase()];
+
+const SPANISH_DATE = new RegExp(`\\b(\\d{1,2})º? de (${SPANISH_MONTHS})\\b(?: del? (\\d{4})\\b)?`, "gi");
+const DAY_FIRST_DATE = new RegExp(`\\b(\\d{1,2})(?:st|nd|rd|th)? (?:of )?(${ENGLISH_MONTHS})\\b(?:,? (\\d{4})\\b)?`, "g");
+const MONTH_FIRST_DATE = new RegExp(`\\b(${ENGLISH_MONTHS})\\.? (\\d{1,2})(?:st|nd|rd|th)?\\b(?:,? (\\d{4})\\b)?`, "g");
+// Con "el" u "on" adelante: "24/7" no es una fecha
+const NUMERIC_DATE = /\b(?:el|on) (\d{1,2})\/(\d{1,2})(?:\/(\d{4}|\d{2}))?\b/gi;
+
+/** Las fechas con día y mes de un texto ya normalizado, y lo que queda sin ellas. */
+function extractDates(text: string): { dates: FoundDate[]; rest: string } {
+    const dates: FoundDate[] = [];
+    const take = (raw: string, day: string, month: number, year: string | undefined, numeric = false) => {
+        dates.push({ raw, day: Number(day), month, year: year ? Number(year.padStart(4, "20")) : null, numeric });
+        return " ";
+    };
+    const rest = text
+        .replace(SPANISH_DATE, (raw: string, day: string, month: string, year?: string) => take(raw, day, monthNumber(month), year))
+        .replace(DAY_FIRST_DATE, (raw: string, day: string, month: string, year?: string) => take(raw, day, monthNumber(month), year))
+        .replace(MONTH_FIRST_DATE, (raw: string, month: string, day: string, year?: string) => take(raw, day, monthNumber(month), year))
+        .replace(NUMERIC_DATE, (raw: string, day: string, month: string, year?: string) => take(raw.replace(/^\S+ /, ""), day, Number(month), year, true));
+    return { dates, rest };
+}
+
+const isDay = (date: FoundDate, day: number, month: number) =>
+    (date.day === day && date.month === month) || (date.numeric && date.day === month && date.month === day);
+
+/** Días que no llevan mes: "el 12", "el martes", "hace dos días", "two days ago". */
+const LOOSE_DAY = new RegExp(
+    [
+        "\\bel (?:d[ií]a )?\\d{1,2}\\b(?![.,/]\\d|\\s?%| por ciento)",
+        "\\bon the \\d{1,2}(?:st|nd|rd|th)\\b",
+        "\\b(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\\b",
+        "\\bhace (?:[a-záéíóúñ]{1,12}|\\d{1,3}) (?:poc[ao]s )?(?:horas?|d[ií]as?|semanas?|mes(?:es)?)\\b",
+        "\\b(?:[a-z]{1,10}|\\d{1,3}) (?:hours?|days?|weeks?|months?) ago\\b",
+        "\\b(?:ayer|anoche|anteayer|el otro d[ií]a|(?:esta|la otra) (?:ma[ñn]ana|tarde|semana)|la semana pasada|el mes pasado)\\b",
+        "\\b(?:yesterday|earlier today|the other day|last (?:night|week|month)|this (?:morning|afternoon|week))\\b",
+    ].join("|"),
+    "gi"
+);
+
+/**
+ * Fechas que el usuario tiene que mirar. Sin entrevista, las que no son la del envío; con entrevista, cualquier día,
+ * porque no se sabe cuándo fue. Una con año que figura en el CV es un dato propio y no se marca.
+ */
+function datesToCheck(text: string, input: ReviewInput): string[] {
+    const { dates, rest } = extractDates(plain(text));
+    const own = extractDates(plain(input.cvText)).dates.filter(({ year }) => year !== null);
+    const parts = new Intl.DateTimeFormat("en-US", { day: "numeric", month: "numeric", year: "numeric", timeZone: input.timeZone }).formatToParts(input.appliedAt);
+    const [day, month, year] = ["day", "month", "year"].map((type) => Number(parts.find((part) => part.type === type)?.value));
+
+    const wrong = dates.filter((date) => {
+        if (date.year !== null && own.some((mine) => mine.year === date.year && isDay(date, mine.day, mine.month))) return false;
+        return input.interviewed || !isDay(date, day, month) || (date.year !== null && date.year !== year);
+    });
+    return unique([...wrong.map(({ raw }) => raw), ...(input.interviewed ? (rest.match(LOOSE_DAY) ?? []) : [])]);
+}
+
+/** Con tantas palabras seguidas iguales, el mensaje copió la nota. */
+const NOTE_RUN_WORDS = 5;
+
+const wordsOf = (text: string) => text.normalize("NFD").replace(/\p{M}+/gu, "").toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+
+/** Cada tramo de NOTE_RUN_WORDS palabras seguidas. */
+const runsOf = (text: string) => {
+    const words = wordsOf(text);
+    return words.slice(NOTE_RUN_WORDS - 1).map((_, start) => words.slice(start, start + NOTE_RUN_WORDS).join(" "));
+};
+
+/** Si el mensaje copia un pedazo de la nota. El nombre del puesto y el de la empresa pueden estar en los dos. */
+function repeatsNote(text: string, { previous, jobTitle, company }: ReviewInput): boolean {
+    if (!previous) return false;
+    const names = new Set([...runsOf(jobTitle), ...runsOf(company ?? "")]);
+    const note = new Set(runsOf(previous).filter((run) => !names.has(run)));
+    return note.size > 0 && runsOf(text).some((run) => note.has(run));
 }
 
 export function inspectFollowUp(text: string, input: ReviewInput): FollowUpReview {
@@ -297,18 +376,25 @@ export function inspectFollowUp(text: string, input: ReviewInput): FollowUpRevie
         wrongLanguage: detectLanguage(text) !== input.language,
         unsupported: skills ? skills.mentioned.filter(({ id }) => !skills.allowed.has(id)).map(({ name }) => name) : [],
         contacts: findForeignContacts(whole, input.cvText),
-        dates: wrongDates(whole, input),
-        tells: findAiTells(whole),
+        dates: datesToCheck(whole, input),
+        repeatsNote: repeatsNote(whole, input),
+        tells: findAiTells(plain(whole)),
     };
 }
 
+export interface EditableWarning {
+    /** De qué se trata, sin números ni citas: cambia solo cuando el aviso aparece o se va. */
+    about: string;
+    text: string;
+}
+
 /** Avisos que se recalculan al editar: el largo, lo que quedó sin completar y las frases gastadas. */
-export function editableWarnings(draft: FollowUpDraft, jobTitle: string): string[] {
+export function editableWarnings(draft: FollowUpDraft, jobTitle: string): EditableWarning[] {
     const { words, placeholders, banned } = inspectEditable(draft, jobTitle);
-    const warnings: string[] = [];
-    if (words > MAX_WORDS) warnings.push(`Tiene ${words} palabras: conviene que no pase de ${MAX_WORDS}.`);
-    if (placeholders.length > 0) warnings.push(`Quedó sin completar: ${placeholders.join(", ")}.`);
-    if (banned.length > 0) warnings.push(`Usa frases gastadas: ${banned.map((label) => `"${label}"`).join(", ")}.`);
+    const warnings: EditableWarning[] = [];
+    if (words > MAX_WORDS) warnings.push({ about: "es largo", text: `Tiene ${words} palabras: conviene que no pase de ${MAX_WORDS}.` });
+    if (placeholders.length > 0) warnings.push({ about: "tiene algo sin completar", text: `Quedó sin completar: ${placeholders.join(", ")}.` });
+    if (banned.length > 0) warnings.push({ about: "usa frases gastadas", text: `Usa frases gastadas: ${banned.map((label) => `"${label}"`).join(", ")}.` });
     return warnings;
 }
 
@@ -318,26 +404,21 @@ export function generatedWarnings(review: FollowUpReview, input: ReviewInput): s
     if (review.wrongLanguage) warnings.push(`No quedó en ${LANGUAGE_NAMES[input.language]}, el idioma de la oferta.`);
     if (review.unsupported.length > 0) warnings.push(`Nombra tecnologías que no están en tu CV: ${review.unsupported.join(", ")}.`);
     if (review.contacts.length > 0) warnings.push(`Incluye links o datos de contacto que no están en tu CV: ${review.contacts.join(", ")}.`);
-    if (review.dates.length > 0) {
-        const dates = review.dates.join(", ");
-        warnings.push(
-            input.interviewed
-                ? `Dice cuándo fue la entrevista y KeyWords no lo sabe. Revisalo: ${dates}.`
-                : `Dice una fecha que no es la del envío (${sentDay({ ...input, language: "es" })}): ${dates}.`
-        );
-    }
+    if (review.dates.length > 0) warnings.push(`Menciona una fecha: revisá que sea correcta (${review.dates.join(", ")}).`);
+    if (review.repeatsNote) warnings.push("Repite tu nota privada.");
     return warnings;
 }
 
 /** Lo que el usuario tiene que mirar antes de mandar `text`, el cuerpo del mensaje. */
 export function reviewFollowUp(text: string, input: ReviewInput): string[] {
-    return [...editableWarnings({ subject: input.subject, body: text }, input.jobTitle), ...generatedWarnings(inspectFollowUp(text, input), input)];
+    const editable = editableWarnings({ subject: input.subject, body: text }, input.jobTitle).map((warning) => warning.text);
+    return [...editable, ...generatedWarnings(inspectFollowUp(text, input), input)];
 }
 
 /** De lo más grave a lo menos: el idioma, lo que no se puede mandar así, y el estilo. */
 const severity = (review: FollowUpReview) => [
     review.wrongLanguage ? 1 : 0,
-    review.unsupported.length + review.contacts.length + review.placeholders.length + review.dates.length,
+    review.unsupported.length + review.contacts.length + review.placeholders.length + review.dates.length + (review.repeatsNote ? 1 : 0),
     review.banned.length + (review.words > MAX_WORDS ? 1 : 0),
     review.tells.length,
 ];
@@ -355,16 +436,34 @@ const SENIORITY = "(?:semi[ -]?senior|senior|junior|ssr|sr|jr)\\.?";
 const LEADING_SENIORITY = new RegExp(`^${SENIORITY} `, "i");
 const TRAILING_SENIORITY = new RegExp(` ${SENIORITY}$`, "i");
 
+/** Lo que va justo antes del nombre del puesto cuando se lo nombra como puesto. */
+const BEFORE_TITLE = [
+    "(?:puesto|posici[oó]n|rol|vacante)(?: de)?",
+    "b[uú]squeda(?: de| para)?",
+    "postul(?:[eé]|ado|aci[oó]n)(?: el \\d{1,2} de [a-z]+)? (?:al?|para|como)",
+    "(?:applied|application)(?: on [a-z]+ \\d{1,2}(?:st|nd|rd|th)?)? (?:for|to)",
+    "(?:role|position) (?:of|as)",
+].join("|");
+
 /**
- * El texto sin el nombre del puesto. "Me postulé a React Developer" nombra React sin decir que uno lo usó: si no, el
- * mensaje quedaría marcado por nombrar el puesto. Se saca el nombre entero y también sin los agregados y el nivel;
- * nunca una palabra sola, que puede ser una tecnología.
+ * El mensaje sin el nombre del puesto donde se lo nombra como puesto: en el asunto y, en el cuerpo, la primera vez que
+ * viene después de "puesto de", "me postulé a", "applied for" o en "the … role". Así "me postulé a React Developer"
+ * no queda marcado por nombrar React, y "trabajé con React" sí, aunque React sea el título entero.
  */
-export function withoutJobTitle(text: string, jobTitle: string): string {
-    const title = asLine(jobTitle);
+export function withoutJobTitle({ subject, body }: FollowUpDraft, jobTitle: string): string {
+    const title = plain(asLine(jobTitle));
+    // También sin los agregados ni el nivel: "Senior React Developer (Remoto)" se nombra "React Developer"
     const core = title.split(/[()[\]|,;:/]| [-–—] /).map((part) => part.trim()).find(Boolean) ?? "";
-    const names = [title, core, core.replace(LEADING_SENIORITY, "").replace(TRAILING_SENIORITY, "")].filter((name) => name.includes(" "));
-    return names.reduce((rest, name) => rest.replace(new RegExp(name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"), " "), text);
+    const names = [title, core, core.replace(LEADING_SENIORITY, "").replace(TRAILING_SENIORITY, "")]
+        .filter(Boolean)
+        .sort((a, b) => b.length - a.length)
+        .map((name) => name.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&"));
+    const text = plain(body);
+    if (names.length === 0) return `${plain(subject)}\n${text}`;
+
+    const name = `["'“«]?(?:${names.join("|")})(?![\\p{L}\\p{N}])`;
+    const asPosition = new RegExp(`\\b(?:${BEFORE_TITLE}) (?:(?:el|la|un|una|the|an?|your) )?${name}|\\b(?:the|your) ${name}(?=["'”»]? (?:role|position|job|opening)\\b)`, "iu");
+    return `${plain(subject).replace(new RegExp(name, "giu"), " ")}\n${text.replace(asPosition, " ")}`;
 }
 
 /** Link que abre el mail del usuario con el mensaje puesto; mandarlo lo manda él. */

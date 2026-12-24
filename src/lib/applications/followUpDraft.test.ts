@@ -136,8 +136,9 @@ describe("buildFollowUpPrompt", () => {
         expect(prompt).toContain("I look forward to hearing from you");
         expect(prompt).not.toContain("malo.example");
         const dated = (interviewed: boolean) => buildFollowUpPrompt(input({ interviewed, fix: { ...review, dates: ["12 de diciembre"] } }));
-        expect(dated(false)).toContain("no es la del envío. Corregila.");
-        expect(dated(true)).toContain("Decía cuándo fue la entrevista. Sacalo.");
+        expect(dated(false)).toContain("Mencionaba una fecha que no es la de envío");
+        expect(dated(true)).toContain("Mencionaba una fecha o un día. Sacalo.");
+        expect(buildFollowUpPrompt(input({ fix: { ...review, repeatsNote: true } }))).toContain("Repetía la NOTA");
         expect(buildFollowUpPrompt(input())).not.toContain("LA VERSIÓN ANTERIOR");
     });
 });
@@ -154,8 +155,18 @@ describe("reviewFollowUp", () => {
         ["Circling back on my application.", "circling back"],
         ["Quería saber si hay novedades.", "quería saber si hay novedades"],
         ["Queria consultarles si tienen alguna novedad.", "quería saber si hay novedades"],
+        ["Quería saber si había novedades.", "quería saber si hay novedades"],
+        ["Quisiera saber si ya hay algunas novedades.", "quería saber si hay novedades"],
+        ["Quería\nsaber  si\u00a0hay novedades.".normalize("NFD"), "quería saber si hay novedades"],
+        ["Checking in on my application.", "just checking in"],
+        ["I wanted to check in about the role.", "just checking in"],
+        ["I’m checking\nin.", "just checking in"],
     ])("marca la frase prohibida: %s", (sentence, label) => {
         expect(reviewFollowUp(`${BODY}\n${sentence}`, reviewInput())).toEqual([`Usa frases gastadas: "${label}".`]);
+    });
+
+    it.each(["I did the type checking in React.", "Armé el type checking in-house."])("no marca lo que solo se le parece: %s", (sentence) => {
+        expect(reviewFollowUp(`${BODY}\n${sentence}`, reviewInput())).toEqual([]);
     });
 
     it("marca más de 150 palabras del cuerpo; el asunto no suma", () => {
@@ -189,21 +200,57 @@ describe("reviewFollowUp", () => {
         expect(reviewFollowUp(`${BODY}\nsergio@mail.com`, reviewInput())).toEqual([]);
     });
 
-    it("marca una fecha que no es la del envío", () => {
-        expect(reviewFollowUp(BODY.replace("15 de", "12 de"), reviewInput())).toEqual(["Dice una fecha que no es la del envío (15 de diciembre): 12 de diciembre."]);
-        const english = "Hi team, I applied for the role on December 15th and I would like to know if it is still open.";
-        expect(reviewFollowUp(english, reviewInput({ language: "en" }))).toEqual([]);
-        expect(reviewFollowUp(english.replace("15th", "3"), reviewInput({ language: "en" }))).toHaveLength(1);
+    const dated = (sentence: string, extra: Partial<ReviewInput> = {}) => reviewFollowUp(`${BODY.replace(" el 15 de diciembre", "")}\n${sentence}`, reviewInput(extra));
+    const ENGLISH = "Hi team, I would like to know if the role is still open.";
+    const datedEnglish = (sentence: string, extra: Partial<ReviewInput> = {}) => reviewFollowUp(`${ENGLISH} ${sentence}`, reviewInput({ language: "en", ...extra }));
+
+    it("marca una fecha que no es la del envío, sin decir de qué es", () => {
+        expect(reviewFollowUp(BODY.replace("15 de", "12 de"), reviewInput())).toEqual(["Menciona una fecha: revisá que sea correcta (12 de diciembre)."]);
+        for (const sentence of ["Fue el 20/12.", "Fue el 15 de diciembre de 2024."]) expect(dated(sentence), sentence).toHaveLength(1);
+        for (const sentence of ["I applied on December 3.", "I applied on 20 December.", "I applied on the 20th of December.", "I applied on Dec 20th."]) {
+            expect(datedEnglish(sentence), sentence).toHaveLength(1);
+        }
     });
 
-    it("con entrevista marca cualquier fecha: no se sabe cuándo fue", () => {
-        const interview = reviewInput({ interviewed: true });
-        const message = (when: string) => `Hola equipo de Acme, gracias por la charla ${when}por el puesto. Me gustó lo que contaron de los pagos.`;
-        expect(reviewFollowUp(message(""), interview)).toEqual([]);
-        for (const when of ["ayer", "el 15 de diciembre", "el martes pasado", "de la semana pasada"]) {
-            expect(reviewFollowUp(message(`${when} `), interview), when).toHaveLength(1);
+    it("la del envío no se marca, escrita como sea", () => {
+        for (const sentence of ["Fue el 15/12.", "Fue el 15 de diciembre de 2026.", "Fue el 15/12/2026."]) expect(dated(sentence), sentence).toEqual([]);
+        for (const sentence of ["December 15th.", "15 December.", "the 15th of December.", "on Dec 15, 2026.", "on 12/15."]) {
+            expect(datedEnglish(sentence), sentence).toEqual([]);
         }
-        expect(reviewFollowUp(message("ayer "), interview)).toEqual(["Dice cuándo fue la entrevista y KeyWords no lo sabe. Revisalo: ayer."]);
+        expect(dated("Hacemos guardias 24/7 desde marzo de 2023.")).toEqual([]);
+    });
+
+    it("una fecha con año que está en el CV no se marca, tampoco después de una entrevista", () => {
+        const cvText = "Sergio. Lancé KeyWords el 3 de marzo de 2024.";
+        for (const interviewed of [false, true]) {
+            expect(dated("Lancé KeyWords el 3 de marzo de 2024.", { cvText, interviewed })).toEqual([]);
+            expect(dated("Lancé KeyWords el 3 de marzo de 2023.", { cvText, interviewed })).toHaveLength(1);
+            expect(dated("Lancé KeyWords el 3 de marzo.", { cvText, interviewed })).toHaveLength(1);
+        }
+    });
+
+    it("con entrevista marca cualquier día: no se sabe cuándo fue", () => {
+        for (const when of ["ayer", "el 15 de diciembre", "el 12", "el martes", "el martes pasado", "hace dos días", "hace unos pocos días", "la semana pasada", "esta mañana"]) {
+            expect(dated(`Gracias por la charla, hablamos ${when}.`, { interviewed: true }), when).toEqual([expect.stringContaining("Menciona una fecha")]);
+        }
+        for (const when of ["yesterday", "this morning", "on Tuesday", "last week", "two days ago", "on the 12th"]) {
+            expect(datedEnglish(`We talked ${when}.`, { interviewed: true }), when).toEqual([expect.stringContaining("Menciona una fecha")]);
+        }
+        expect(dated("Gracias por la charla. Trabajé con el 100% del equipo y hace tres años que uso Node.", { interviewed: true })).toEqual([]);
+    });
+
+    it("marca si repite cinco palabras seguidas de la nota privada", () => {
+        const previous = "Le conté a Ana lo del panel, contestó cortante";
+        const warning = ["Repite tu nota privada."];
+        expect(dated("Como le CONTÉ a Ana, lo del panel salió bien.", { previous })).toEqual(warning);
+        expect(dated("Ana ya sabe lo del panel.", { previous })).toEqual([]);
+        expect(dated("Ya hablé con Ana.", { previous: "Ya hablé con Ana" })).toEqual([]);
+        expect(hasProblems(inspectFollowUp("Le conte a Ana lo del panel", reviewInput({ previous })))).toBe(true);
+    });
+
+    it("nombrar el puesto o la empresa no es repetir la nota", () => {
+        const jobTitle = "Ingeniería de plataforma para sistemas distribuidos";
+        expect(dated(`Es el puesto de ${jobTitle}.`, { jobTitle, previous: `Escribí por ${jobTitle}` })).toEqual([]);
     });
 
     it("lo que se recalcula al editar es el largo, lo sin completar y las frases; el resto necesita al servidor", () => {
@@ -213,7 +260,7 @@ describe("reviewFollowUp", () => {
         const fixed = generatedWarnings(inspectFollowUp(text, reviewInput()), reviewInput());
         expect(live).toHaveLength(2);
         expect(fixed).toHaveLength(2);
-        expect(all).toEqual([...live, ...fixed]);
+        expect(all).toEqual([...live.map(({ text }) => text), ...fixed]);
     });
 
     it("las muletillas no se avisan pero sí cuentan para volver a pedirlo, como en las cartas", () => {
@@ -224,10 +271,20 @@ describe("reviewFollowUp", () => {
         expect(hasProblems(inspectFollowUp(BODY, reviewInput()))).toBe(false);
     });
 
+    it("el aviso para el lector de pantalla cambia cuando aparece o se va uno, no con cada palabra", () => {
+        const about = (body: string) => editableWarnings({ subject: "", body }, "Dev").map((warning) => warning.about);
+        const words = (count: number) => Array(count).fill("de").join(" ");
+        expect(about(words(151))).toEqual(about(words(152)));
+        expect(about(words(150))).toEqual([]);
+        expect(about(`${words(151)} [Nombre]`)).toHaveLength(2);
+    });
+
     it("aguanta textos largos y armados para trabar las expresiones", () => {
         const started = performance.now();
-        for (const chunk of ["[", "<a", "{{", "1 de ", "quería saber si ", "just ", "last "]) {
-            reviewFollowUp(chunk.repeat(20_000), reviewInput());
+        for (const chunk of ["[", "<a", "{{", "1 de ", "quería saber si ", "just ", "last ", "hace ", "el 1", "puesto de ", "a "]) {
+            const text = chunk.repeat(20_000);
+            reviewFollowUp(text, reviewInput({ interviewed: true, previous: text }));
+            withoutJobTitle({ subject: "", body: text }, "de de de de");
         }
         expect(performance.now() - started).toBeLessThan(2_000);
     });
@@ -250,14 +307,39 @@ describe("isBetterDraft", () => {
 });
 
 describe("withoutJobTitle", () => {
-    it("saca el nombre del puesto, para no tomarlo por experiencia propia", () => {
-        expect(withoutJobTitle("Me postulé a React Developer con Node", "React Developer")).not.toContain("React");
-        expect(withoutJobTitle("Me postulé a react developer.", "Senior React Developer (Remoto) - Go")).not.toMatch(/react/i);
+    const rest = (body: string, jobTitle: string, subject = "") => withoutJobTitle({ subject, body }, jobTitle);
+
+    it.each([
+        ["React Native (Remoto)", "Trabajé con React Native en KeyWords.", /React Native/],
+        ["Power BI - Analista", "Armé tableros con Power BI.", /Power BI/],
+        ["Spring Boot", "Uso Spring Boot desde 2020.", /Spring Boot/],
+        ["React Developer", "Trabajé tres años como React Developer.", /React/],
+    ])("lo que se afirma sobre uno mismo queda, aunque sea el título: %s", (jobTitle, sentence, skill) => {
+        expect(rest(sentence, jobTitle)).toMatch(skill);
+        expect(rest(`Me postulé al puesto de ${jobTitle}. ${sentence}`, jobTitle)).toMatch(skill);
+        expect(rest(`${sentence} Me postulé al puesto de ${jobTitle}.`, jobTitle)).toMatch(skill);
     });
 
-    it("lo que se afirma por fuera del puesto queda", () => {
-        expect(withoutJobTitle("Me postulé a React Developer. Trabajé con React.", "React Developer")).toContain("Trabajé con React.");
-        expect(withoutJobTitle("Trabajé con React y Go", "React")).toContain("React y Go");
+    it.each([
+        "Me postulé a React Native Developer.",
+        "Me postulé el 15 de diciembre a React Native Developer.",
+        "Me postulé para el puesto de react native developer",
+        "Vi la búsqueda de React\nNative Developer.",
+        "Es por la posición de React Native Developer.",
+        "I applied for the React Native Developer role.",
+        "I applied on December 15 to React Native Developer.",
+        "Thanks for the interview for the React Native Developer position.",
+    ])("nombrado como puesto no cuenta: %s", (sentence) => {
+        for (const title of ["React Native Developer", "Senior React Native Developer (Remoto) - Go"]) expect(rest(sentence, title)).not.toMatch(/react/i);
+    });
+
+    it("en el asunto no cuenta, y en el cuerpo solo se descuenta una vez", () => {
+        expect(rest("Hola", "React Developer", "React Developer: ¿sigue abierto?")).not.toContain("React");
+        expect(rest("Me postulé al puesto de React Developer. Estuve en el puesto de React Developer.", "React Developer").match(/React/g)).toHaveLength(1);
+    });
+
+    it("no corta una palabra más larga", () => {
+        expect(rest("Me postulé a Reactive Streams", "React")).toContain("Reactive");
     });
 });
 

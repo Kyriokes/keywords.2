@@ -2,6 +2,7 @@ import "server-only";
 
 import prisma from "@/lib/prisma";
 import { postToMcp } from "@/lib/ia/client";
+import { ProviderTruncatedError } from "@/lib/ia/helpers/classifyProviderError";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { skillContext } from "./coverLetter";
@@ -109,6 +110,8 @@ interface Attempt {
     reviewInput: ReviewInput;
 }
 
+const invalidDraft = { ok: false, code: "AI_INVALID", message: "La IA devolvió un mensaje inutilizable. Probá de nuevo." } as const;
+
 /** Le pide el mensaje a la IA y, si tiene problemas, una vez más. Se queda con el que salió mejor. */
 async function askForDraft(input: FollowUpInput, allowedSkills: ReadonlySet<string> | null): Promise<ActionResult<WrittenFollowUp>> {
     let best: Attempt | null;
@@ -116,9 +119,11 @@ async function askForDraft(input: FollowUpInput, allowedSkills: ReadonlySet<stri
         best = await attempt(input, allowedSkills);
     } catch (error) {
         console.error("Follow-up draft failed:", error);
+        // Respondió, pero a medias: no sirve y ocupa el lugar, como cualquier respuesta inutilizable
+        if (error instanceof ProviderTruncatedError) return invalidDraft;
         return { ok: false, code: "AI_SERVICE_UNAVAILABLE", message: "La IA no respondió. Probá de nuevo en un rato." };
     }
-    if (!best) return { ok: false, code: "AI_INVALID", message: "La IA devolvió un mensaje inutilizable. Probá de nuevo." };
+    if (!best) return invalidDraft;
 
     if (hasProblems(best.review)) {
         try {
@@ -133,7 +138,7 @@ async function askForDraft(input: FollowUpInput, allowedSkills: ReadonlySet<stri
 }
 
 async function attempt(input: FollowUpInput, allowedSkills: ReadonlySet<string> | null): Promise<Attempt | null> {
-    const { text } = await postToMcp(buildFollowUpPrompt(input));
+    const { text } = await postToMcp(buildFollowUpPrompt(input), { rejectTruncated: true });
     const draft = parseFollowUp(text, input);
     if (!draft) return null;
     const reviewInput: ReviewInput = { ...input, subject: draft.subject, skills: await mentionedSkills(draft, input.jobTitle, allowedSkills) };
@@ -144,7 +149,7 @@ async function attempt(input: FollowUpInput, allowedSkills: ReadonlySet<string> 
 async function mentionedSkills(draft: FollowUpDraft, jobTitle: string, allowed: ReadonlySet<string> | null): Promise<ReviewInput["skills"]> {
     if (!allowed) return null;
     try {
-        return { mentioned: await detectKeywords(withoutJobTitle(`${draft.subject}\n${draft.body}`, jobTitle)), allowed };
+        return { mentioned: await detectKeywords(withoutJobTitle(draft, jobTitle)), allowed };
     } catch (error) {
         console.error("Follow-up skills not checked:", error);
         return null;
