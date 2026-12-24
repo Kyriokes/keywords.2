@@ -28,6 +28,19 @@ function elapsed(task: () => void): number {
     return performance.now() - started;
 }
 
+describe("decodeEntities", () => {
+    it("lee las letras con acento y los signos del castellano", () => {
+        expect(decodeEntities("&iquest;Qu&eacute; programaci&oacute;n? &Ntilde;and&uacute; &laquo;ping&uuml;ino&raquo; &ndash; 1&ordm;")).toBe(
+            "¿Qué programación? Ñandú «pingüino» – 1º"
+        );
+    });
+
+    it("lo que no conoce queda como está", () => {
+        for (const text of ["&noexiste;", "&qacute;", "&constructor;", "&acute;"]) expect(decodeEntities(text)).toBe(text);
+        expect(decodeEntities("&AMP;&Nbsp;")).toBe("& ");
+    });
+});
+
 describe("htmlToText: mismo texto que antes", () => {
     it.each(["computrabajo-detail.html", "computrabajo-list.html"])("da lo mismo que la versión anterior con %s", (name) => {
         const html = fixture(name);

@@ -1,6 +1,22 @@
 // HTML a texto plano, para las descripciones que los portales mandan con formato.
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const ENTITIES: Record<string, string> = {
+    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+    iquest: "¿", iexcl: "¡", laquo: "«", raquo: "»", ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’",
+    ndash: "–", mdash: "—", hellip: "…", bull: "•", middot: "·", ordm: "º", ordf: "ª", deg: "°", euro: "€",
+};
+/** Las letras con acento van con su letra adelante ("eacute", "Ntilde"): se arman con el acento suelto. */
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", tilde: "\u0303", uml: "\u0308", cedil: "\u0327" };
+const ACCENTED = /^([a-z])(acute|grave|circ|tilde|uml|cedil)$/i;
+
+function namedEntity(name: string): string | undefined {
+    const known = name.toLowerCase();
+    if (Object.hasOwn(ENTITIES, known)) return ENTITIES[known];
+    const [, letter, accent] = name.match(ACCENTED) ?? [];
+    const composed = letter && (letter + ACCENTS[accent.toLowerCase()]).normalize("NFC");
+    // Una combinación que no existe ("qacute") no se junta en una sola letra
+    return composed?.length === 1 ? composed : undefined;
+}
 
 /** Un código que se puede escribir como carácter: no el nulo (la base no lo guarda) ni mitades de par sustituto. */
 const isPrintableCodePoint = (value: number) =>
@@ -14,7 +30,7 @@ export function decodeEntities(text: string): string {
             // Fuera de rango, String.fromCodePoint tira un error que cortaba la lectura de todo el portal
             return isPrintableCodePoint(value) ? String.fromCodePoint(value) : match;
         }
-        return ENTITIES[code.toLowerCase()] ?? match;
+        return namedEntity(code) ?? match;
     });
 }
 
