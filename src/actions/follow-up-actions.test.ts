@@ -596,6 +596,15 @@ describe("recordReply", () => {
             expect(replies()).toBe(2);
         });
 
+        it("repetida cuando ya la pasaron a guardada: no ofrece \"Deshacer\", que no se podría", async () => {
+            addApp("a", "APPLIED", 9);
+            await recordReply("a", "OFFER", "Hola");
+            apps[0].status = "SAVED";
+            const again = await later("OFFER");
+            expect(again).toMatchObject({ ok: true, data: { canUndo: false } });
+            expect(await undoReply("a", again.ok ? again.data.replyId : "")).toMatchObject({ ok: false });
+        });
+
         it("oferta, entrevista y otra vez oferta: avisa, sin ofrecer deshacer la primera", async () => {
             addApp("a", "APPLIED", 9);
             const first = await recordReply("a", "OFFER", "Hola");

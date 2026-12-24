@@ -47,8 +47,10 @@ function stepOf(events: SavedEvent[], reply: SavedEvent): { event: SavedEvent; i
 }
 
 /** Lo que hay que borrar para deshacer una respuesta, o null si después pasó algo más. */
-function undoneBy(events: SavedEvent[], reply: SavedEvent): string[] | null {
+function undoneBy({ status, events }: { status: string; events: SavedEvent[] }, reply: SavedEvent): string[] | null {
     const step = stepOf(events, reply)?.event;
+    // Pasarla a guardada no deja paso en el historial: también hay que mirar el estado
+    if (step ? status !== step.status : !isAwaitingReply(status)) return null;
     const ids = step ? [reply.id, step.id] : [reply.id];
     return events.slice(-ids.length).every((event) => ids.includes(event.id)) ? ids : null;
 }
@@ -88,7 +90,7 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
                 .reduce<{ event: SavedEvent; types: RecordedReply[] } | null>((best, other) => (best && best.types.length < other.types.length ? best : other), null);
             if (repeated) {
                 const { event, types } = repeated;
-                return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo: undoneBy(events, event) !== null } };
+                return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo: undoneBy(application, event) !== null } };
             }
         }
         if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
@@ -153,9 +155,8 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
         }
 
         const step = stepOf(events, saved)?.event;
-        const undone = undoneBy(events, saved);
-        // Pasarla a guardada no deja paso en el historial: también hay que mirar el estado
-        if (!undone || (step ? status !== step.status : !isAwaitingReply(status))) return changed;
+        const undone = undoneBy(application, saved);
+        if (!undone) return changed;
 
         // `saveReply` deja anotado el estado anterior antes de cambiarlo
         const previous = step ? events.slice(0, -undone.length).findLast((event) => event.type === "STATUS")?.status : status;
