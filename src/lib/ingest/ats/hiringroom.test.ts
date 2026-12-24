@@ -112,6 +112,11 @@ describe("hiringRoomAgeDays", () => {
     it.each([
         ["Hoy", 0],
         ["Hace 5 horas", 0],
+        ["Hace unos segundos", 0],
+        ["Hace unos minutos", 0],
+        ["Hace unas horas", 0],
+        ["Hace un momento", 0],
+        ["Hace un minuto", 0],
         ["Ayer", 1],
         ["Hace 1 día", 1],
         ["Hace 3 días", 3],
@@ -121,6 +126,8 @@ describe("hiringRoomAgeDays", () => {
         ["Hace 7 meses", 210],
         ["Hace 2 años", 730],
         ["30+ días", null],
+        ["Hace unos días", null],
+        ["Hace unos meses", null],
         ["", null],
     ])("%j → %j", (text, days) => {
         expect(hiringRoomAgeDays(text)).toBe(days);
@@ -462,7 +469,7 @@ describe("fetchHiringRoom", () => {
     });
 
     it("un nombre que no es un subdominio no llega a pedirse", async () => {
-        for (const name of ["acme.evil.com", "acme_x", "-acme", "a/b", "acme@x", "www", "app", "", "x".repeat(64)]) {
+        for (const name of ["acme.evil.com", "acme_x", "-acme", "a/b", "acme@x", "www", "app", "candidates", "cuenta", "", "x".repeat(64)]) {
             const { request, sent } = portal([page([])]);
             await expect(fetchHiringRoom(name, request), name).rejects.toThrow();
             expect(sent).toEqual([]);

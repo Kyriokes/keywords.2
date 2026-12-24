@@ -139,6 +139,15 @@ describe("modalidad que solo se lee cuando el portal manda una pista (Bumeran)",
             "No contamos con la posibilidad de home office.",
             "Puesto no remoto.",
             "Sin home office ni trabajo remoto.",
+            "No se realiza home office.",
+            "No está disponible el home office.",
+            "No está disponible la modalidad de trabajo remoto.",
+            "El puesto no contempla home office.",
+            "La empresa no admite home office.",
+            "Home office: no",
+            "Home office: No. Zona Palermo",
+            "- Home office: no\n- Horario: 9 a 18",
+            "El home office no está disponible.",
         ];
         for (const text of texts) expect(mode(text), text).toBe("ONSITE");
         expect(detectWorkMode(hinted({ title: "Desarrollador (sin home office)" }))).toBe("ONSITE");
@@ -152,6 +161,9 @@ describe("modalidad que solo se lee cuando el portal manda una pista (Bumeran)",
             "No es presencial sino remoto.",
             "¿Viajes? No\nHome office",
             "Sin home office el primer mes. Después, trabajo remoto.",
+            "Home office: no hace falta venir a la oficina.",
+            "Se realiza home office.",
+            "El puesto contempla home office.",
         ];
         for (const text of texts) expect(mode(text), text).toBe("REMOTE");
         expect(mode("No es 100% remoto: es híbrido.")).toBe("HYBRID");

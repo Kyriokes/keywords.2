@@ -28,6 +28,7 @@ const MAX_SECTIONS = 10;
 /** Subdominios de HiringRoom que no son una empresa. */
 const NOT_A_COMPANY = new Set([
     "www", "app", "api", "blog", "admin", "login", "help", "ayuda", "support", "soporte", "status", "mail", "static", "assets", "cdn", "info",
+    "candidates", "cuenta",
 ]);
 
 /** La empresa arma el host del pedido: solo un subdominio, sin puntos ni guiones bajos. */
@@ -52,7 +53,7 @@ const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u
 const line = (html: string) => htmlToText(html).replace(/\s+/g, " ").trim().slice(0, MAX_FIELD);
 
 const UNIT_DAYS: [RegExp, number][] = [
-    [/^(segundo|minuto|hora)/, 0],
+    [/^(momento|segundo|minuto|hora)/, 0],
     [/^dia/, 1],
     [/^semana/, 7],
     [/^mes/, 30],
@@ -64,9 +65,11 @@ export function hiringRoomAgeDays(text: string): number | null {
     const value = plain(text).trim();
     if (value === "hoy") return 0;
     if (value === "ayer") return 1;
-    const [, amount, unit] = value.match(/^hace (\d{1,3}|una?) ([a-z]+)$/) ?? [];
+    const [, amount, unit] = value.match(/^hace (\d{1,3}|un[ao]?s?) ([a-z]+)$/) ?? [];
     const days = unit && UNIT_DAYS.find(([pattern]) => pattern.test(unit))?.[1];
-    return typeof days === "number" ? days * (/^\d/.test(amount) ? Number(amount) : 1) : null;
+    // "Unos días" no dice cuántos; "unos minutos" es hoy igual
+    if (typeof days !== "number" || (days > 0 && amount.endsWith("s"))) return null;
+    return days * (/^\d/.test(amount) ? Number(amount) : 1);
 }
 
 /** El texto entre el tag que contiene `marker` y el cierre que sigue; null si no está. La primera vez que aparece. */

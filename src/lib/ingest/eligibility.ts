@@ -110,11 +110,16 @@ const HINTED_REMOTE = /\b(home-?office|(trabajo|trabajar|modalidad|puestos?|tare
 const REMOTE_TERM = "(?:home-? ?office|remot[oae]|teletrabajo|a distancia)";
 /** Lo que puede ir entre el "no" y lo negado: "no se ofrece la posibilidad de home office". Cualquier otra palabra corta. */
 const NEGATION_FILLER =
-    "(?:se|es|hay|existe|ofrece|ofrecemos|brinda|brindamos|cuenta|contamos|tiene|tenemos|permite|aplica|un|una|el|la|los|las|de|con|en|del|al|" +
+    "(?:se|es|hay|existe|ofrece|ofrecemos|brinda|brindamos|cuenta|contamos|tiene|tenemos|permite|aplica|" +
+    "realiza|realizamos|contempla|contemplamos|admite|esta|disponible|un|una|el|la|los|las|de|con|en|del|al|" +
     "posibilidad(?:es)?|opcion(?:es)?|modalidad|esquema|beneficio|dias?|trabajo|trabaja|puesto|posicion|100 ?%|totalmente)";
-/** "Sin home office", "no es un puesto remoto", "sin home office ni trabajo remoto". No cruza una coma, un punto ni un salto de línea. */
+/**
+ * "Sin home office", "no es un puesto remoto", "sin home office ni trabajo remoto". No cruza una coma, un punto ni un
+ * salto de línea. También "home office: no" (si no sigue nada más) y "home office no disponible".
+ */
 const NEGATED_REMOTE = new RegExp(
-    `\\b(?:sin|no) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b(?: (?:ni|o) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b){0,3}`,
+    `\\b(?:sin|no) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b(?: (?:ni|o) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b){0,3}` +
+        `|\\b${REMOTE_TERM}(?: ?: ?no(?= ?(?:[.,;)\\n]|$))| no (?:esta )?disponible\\b)`,
     "g"
 );
 /** Lo que se cursa a distancia no dice cómo se trabaja: "capacitación 100% a distancia", "carrera (modalidad a distancia)". */

@@ -35,6 +35,17 @@ describe("decodeEntities", () => {
         );
     });
 
+    it("lee los símbolos comunes y las letras de otros idiomas", () => {
+        expect(decodeEntities("10 &times; 2 &divide; 5 &plusmn; 1 &copy; Acme&reg; Cloud&trade; &sect;3 &frac12; &pound;5 a &rarr; b &le; c")).toBe(
+            "10 × 2 ÷ 5 ± 1 © Acme® Cloud™ §3 ½ £5 a → b ≤ c"
+        );
+        expect(decodeEntities("&Aring;ngstr&ouml;m, Stra&szlig;e")).toBe("Ångström, Straße");
+    });
+
+    it("el guion opcional no deja nada en el medio de la palabra", () => {
+        expect(decodeEntities("Java&shy;Script")).toBe("JavaScript");
+    });
+
     it("lo que no conoce queda como está", () => {
         for (const text of ["&noexiste;", "&qacute;", "&constructor;", "&acute;"]) expect(decodeEntities(text)).toBe(text);
         expect(decodeEntities("&AMP;&Nbsp;")).toBe("& ");
