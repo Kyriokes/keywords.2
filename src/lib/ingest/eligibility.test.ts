@@ -128,6 +128,64 @@ describe("modalidad que solo se lee cuando el portal manda una pista (Bumeran)",
         }
     });
 
+    it("lo negado no es remoto", () => {
+        const texts = [
+            "Sin home-office.",
+            "Sin home office.",
+            "No se ofrece home office.",
+            "No hay home office",
+            "No es trabajo a distancia.",
+            "No es un puesto remoto.",
+            "No contamos con la posibilidad de home office.",
+            "Puesto no remoto.",
+            "Sin home office ni trabajo remoto.",
+        ];
+        for (const text of texts) expect(mode(text), text).toBe("ONSITE");
+        expect(detectWorkMode(hinted({ title: "Desarrollador (sin home office)" }))).toBe("ONSITE");
+    });
+
+    it("la negación de otra cosa no tapa que es remoto", () => {
+        const texts = [
+            "No es necesario ir a la oficina: home office.",
+            "Sin horario fijo, home office.",
+            "Sin límite de días de home office.",
+            "No es presencial sino remoto.",
+            "¿Viajes? No\nHome office",
+            "Sin home office el primer mes. Después, trabajo remoto.",
+        ];
+        for (const text of texts) expect(mode(text), text).toBe("REMOTE");
+        expect(mode("No es 100% remoto: es híbrido.")).toBe("HYBRID");
+    });
+
+    it("estudiar a distancia no es trabajar a distancia", () => {
+        const texts = [
+            "Capacitación 100% a distancia.",
+            "Estudiantes de carrera (modalidad a distancia).",
+            "Tecnicatura en Programación (modalidad a distancia).",
+            "Cursada en modalidad a distancia.",
+            "Educación en modalidad a distancia.",
+            "Estudios en modalidad a distancia.",
+        ];
+        for (const text of texts) expect(mode(text), text).toBe("ONSITE");
+        for (const text of ["Capacitación y trabajo a distancia.", "Estudios secundarios. Modalidad a distancia."]) {
+            expect(mode(text), text).toBe("REMOTE");
+        }
+    });
+
+    it('"Modalidad: mixta" es híbrida y un equipo mixto no', () => {
+        for (const text of ["Modalidad: mixta", "Modalidad de trabajo mixta.", "Modalidad de trabajo: mixta", "Esquema de trabajo mixto."]) {
+            expect(mode(text), text).toBe("HYBRID");
+        }
+        expect(mode("Vas a sumarte a un equipo de trabajo mixto.")).toBe("ONSITE");
+    });
+
+    it("un texto armado para trabar la lectura no la traba", () => {
+        const started = Date.now();
+        for (const piece of ["no se es de la ", "sin ", "carrera en modalidad ", "carrera (", "modalidad de trabajo "]) mode(piece.repeat(40_000));
+        mode(`no${" ".repeat(200_000)}`);
+        expect(Date.now() - started).toBeLessThan(2_000);
+    });
+
     it("mantiene la precedencia: título y ubicación antes que el texto; híbrido, remoto y presencial en el texto", () => {
         expect(detectWorkMode(hinted({ title: "Desarrollador Presencial", description: "100% home-office" }))).toBe("ONSITE");
         expect(detectWorkMode(hinted({ title: "Desarrollador (Homeoffice)", description: "Modalidad mixta" }))).toBe("REMOTE");
@@ -142,9 +200,12 @@ describe("modalidad que solo se lee cuando el portal manda una pista (Bumeran)",
     });
 
     it("sin pista del portal todo sigue como antes", () => {
-        for (const description of ["100% home-office", "Homeoffice full time", "Trabajo a distancia", "Modalidad mixta"]) {
+        for (const description of ["100% home-office", "Homeoffice full time", "Trabajo a distancia", "Modalidad mixta", "Modalidad: mixta"]) {
             expect(detectWorkMode(offer({ description })), description).toBeNull();
             expect(checkEligibility(offer({ description }), rules).warnings, description).toEqual(["modalidad sin indicar"]);
+        }
+        for (const description of ["Sin home office.", "No es un puesto remoto."]) {
+            expect(detectWorkMode(offer({ description })), description).toBe("REMOTE");
         }
     });
 });

@@ -104,8 +104,22 @@ const HYBRID = /\b(hybrid|hibrid[oa])\b/;
 const ONSITE = /\b(on-?site|presencial|in-office)\b/;
 const REMOTE = /\b(remote|remot[oa]|teletrabajo|work from home|home office)\b/;
 // Solo con pista del portal (Bumeran marca "Presencial" por defecto): así las demás fuentes no cambian
-const HINTED_HYBRID = /\b(modalidad mixta|(esquema|trabajo|formato) mixto)\b/;
+const HINTED_HYBRID = /\b(modalidad(?: de trabajo)?:? mixta|(?<!\b(?:equipos?|grupos?) de )(esquema|trabajo|formato) mixto)\b/;
 const HINTED_REMOTE = /\b(home-?office|(trabajo|trabajar|modalidad|puestos?|tareas?) a distancia|100\s?% a distancia)\b/;
+/** Cómo se nombra el trabajo remoto detrás de una negación. */
+const REMOTE_TERM = "(?:home-? ?office|remot[oae]|teletrabajo|a distancia)";
+/** Lo que puede ir entre el "no" y lo negado: "no se ofrece la posibilidad de home office". Cualquier otra palabra corta. */
+const NEGATION_FILLER =
+    "(?:se|es|hay|existe|ofrece|ofrecemos|brinda|brindamos|cuenta|contamos|tiene|tenemos|permite|aplica|un|una|el|la|los|las|de|con|en|del|al|" +
+    "posibilidad(?:es)?|opcion(?:es)?|modalidad|esquema|beneficio|dias?|trabajo|trabaja|puesto|posicion|100 ?%|totalmente)";
+/** "Sin home office", "no es un puesto remoto", "sin home office ni trabajo remoto". No cruza una coma, un punto ni un salto de línea. */
+const NEGATED_REMOTE = new RegExp(
+    `\\b(?:sin|no) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b(?: (?:ni|o) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b){0,3}`,
+    "g"
+);
+/** Lo que se cursa a distancia no dice cómo se trabaja: "capacitación 100% a distancia", "carrera (modalidad a distancia)". */
+const REMOTE_STUDIES =
+    /\b(?:capacitacion(?:es)?|carreras?|cursadas?|cursos?|educacion|estudios?|formacion|tecnicaturas?|licenciaturas?|diplomaturas?|posgrados?)(?: (?:(?:en|de|con) )?(?:modalidad )?(?:100 ?% )?|(?: [a-z]+){0,4} \((?:modalidad )?(?:100 ?% )?)a distancia\b/g;
 const MODE_WORDS = /\b(remote|remot[oa]|fully|hybrid|hibrid[oa]|on-?site|presencial|in-office|office|work from home|wfh)\b/g;
 const US_HOURS =
     /\b(est|edt|pst|pdt|cst|cdt)\b[^.\n]{0,20}\b(hours?|time|timezone|business)\b|\b(eastern|pacific|central|mountain) (standard )?time\b|\bu\.?s\.? (business |working )?(hours|time ?zones?)\b/;
@@ -314,9 +328,11 @@ export function requiredLanguage(text: string): string | null {
 /** Cómo se trabaja según el título, la ubicación y la descripción; null si no lo dicen. */
 function statedWorkMode(offer: OfferForEligibility): WorkMode | null {
     // El título y la ubicación mandan: la descripción a veces menciona "remote" como beneficio
-    const head = normalize(`${offer.title} ${offer.location ?? ""}`);
-    // Con una pista del portal se mira el texto entero antes de creerle
-    const body = normalize(offer.workModeHint ? offer.description : offer.description.slice(0, 4_000));
+    // Con una pista del portal se mira el texto entero antes de creerle, sin lo que parece remoto y no lo es
+    const read = (text: string) =>
+        offer.workModeHint ? normalize(text).replace(NEGATED_REMOTE, " ").replace(REMOTE_STUDIES, " ") : normalize(text);
+    const head = read(`${offer.title} ${offer.location ?? ""}`);
+    const body = read(offer.workModeHint ? offer.description : offer.description.slice(0, 4_000));
 
     const isHybrid = (text: string) => HYBRID.test(text) || (!!offer.workModeHint && HINTED_HYBRID.test(text));
     const isRemote = (text: string) => REMOTE.test(text) || (!!offer.workModeHint && HINTED_REMOTE.test(text));
