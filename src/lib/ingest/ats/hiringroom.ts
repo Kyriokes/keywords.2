@@ -20,6 +20,8 @@ const COMPANY_BUDGET_MS = 25_000;
 const MAX_AGE_DAYS = 90;
 /** Tope de lo que se mira de un campo corto de la tarjeta. */
 const MAX_FIELD = 500;
+/** Un nombre de empresa más largo no es un nombre. */
+const MAX_COMPANY = 100;
 /** Un aviso trae hasta tres secciones: descripción, requisitos y beneficios. */
 const MAX_SECTIONS = 10;
 
@@ -139,6 +141,19 @@ export function parseHiringRoomVacancy(html: string): string | null {
 
 /** De quién puede ser un aviso según su título: de los puestos de este perfil, de los que puede elegir otro, o de nadie. */
 export type TitleInterest = "MINE" | "OTHERS" | "NONE";
+
+/**
+ * El nombre de la empresa, que solo está en el título de la página de un aviso: "Nuevas oportunidades de empleo:
+ * <título> en <empresa>". null si no tiene exactamente esa forma, con el título de la tarjeta.
+ */
+export function parseHiringRoomCompany(html: string, title: string): string | null {
+    const text = textAfter(html, /<title\b/, "</title>") ?? "";
+    const start = text.indexOf(": ") + 2;
+    const lead = `${title} en `;
+    if (start < 2 || !text.startsWith(lead, start)) return null;
+    const company = text.slice(start + lead.length);
+    return company && company.length <= MAX_COMPANY ? company : null;
+}
 
 export interface HiringRoomRequest {
     get(url: string, abort: AbortSignal): Promise<string>;
@@ -269,12 +284,15 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
     const recentOf = (interest: TitleInterest) => recent.filter((_, index) => interests[index] === interest);
     const wanted = [...recentOf("MINE"), ...recentOf("OTHERS")].slice(0, MAX_DETAILS);
 
+    let companyName: string | null = null;
     const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
         if (blocked) return null;
         const url = `${baseUrl}/get_vacancy/${card.id}`;
         try {
-            const description = parseHiringRoomVacancy(await ask(() => request.get(url, abort)));
+            const html = await ask(() => request.get(url, abort));
+            const description = parseHiringRoomVacancy(html);
             if (description === null) throw unexpected();
+            companyName ??= parseHiringRoomCompany(html, card.title);
             if (!description) return null;
             const seniorityHint = SENIORITY.get(plain(card.seniority ?? ""));
             return {
@@ -296,7 +314,8 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
         }
     });
     request.signal?.throwIfAborted();
-    const jobs = read.filter((job): job is IngestedJob => job !== null);
+    // El mismo nombre para todos: el tope por empresa y las empresas a evitar comparan por nombre
+    const jobs = read.flatMap((job) => (job ? [{ ...job, company: companyName ?? company }] : []));
 
     // Sin nada leído, que se vea como un error y no como una empresa sin ofertas
     if (!jobs.length) {

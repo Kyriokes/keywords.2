@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_WORK_MODES, checkEligibility, type WorkMode } from "../eligibility";
 import { requirementsSection } from "../stack";
-import { fetchHiringRoom, hiringRoomAgeDays, parseHiringRoomPage, parseHiringRoomVacancy, type HiringRoomRequest } from "./hiringroom";
+import { fetchHiringRoom, hiringRoomAgeDays, parseHiringRoomCompany, parseHiringRoomPage, parseHiringRoomVacancy, type HiringRoomRequest } from "./hiringroom";
 
 const fixture = (name: string) => readFileSync(path.join(__dirname, "..", "fixtures", name), "utf8");
 const page1 = JSON.parse(fixture("hiringroom-list-1.json"));
@@ -151,13 +151,37 @@ describe("parseHiringRoomVacancy", () => {
     });
 });
 
+describe("parseHiringRoomCompany", () => {
+    const page = (title: string) => `<html><head><title>${title}</title></head><body></body></html>`;
+
+    it("lee el nombre del título de la página del aviso", () => {
+        expect(parseHiringRoomCompany(vacancy, "Account Executive (Hunter) - España")).toBe("emBlue");
+        // Un "en" o dos puntos en el puesto o en la empresa no confunden
+        const title = "Analista en Datos: SQL & BI";
+        expect(parseHiringRoomCompany(page("Nuevas oportunidades de empleo: Analista en Datos: SQL &amp; BI en Banco en L&iacute;nea"), title)).toBe("Banco en Línea");
+    });
+
+    it.each([
+        ["el de otro aviso", "Empleos: Contador en Acme"],
+        ["sin empresa", "Empleos: Dev en "],
+        ["sin lo de adelante", "Dev en Acme"],
+        ["solo el puesto", "Empleos: Dev"],
+        ["una empresa larguísima", `Empleos: Dev en ${"x".repeat(101)}`],
+        ["vacío", ""],
+    ])("si no tiene esa forma no adivina: %s", (_, title) => {
+        expect(parseHiringRoomCompany(page(title), "Dev")).toBeNull();
+        expect(parseHiringRoomCompany("<p>sin título</p>", "Dev")).toBeNull();
+    });
+});
+
 describe("textos armados para trabar la lectura", () => {
-    it.each(["<div", '<div class="', "job-description-content", '<div class="job-description-content">', "<h6", "<h6>", "</div>", "<a href="])(
+    it.each(["<div", '<div class="', "job-description-content", '<div class="job-description-content">', "<h6", "<h6>", "</div>", "<a href=", "<title>", "<title"])(
         "%j repetido se lee en tiempo lineal",
         (piece) => {
             const html = piece.repeat(Math.ceil(3_000_000 / piece.length));
             const started = performance.now();
             parseHiringRoomVacancy(html);
+            parseHiringRoomCompany(html, "Dev");
             parseHiringRoomPage(page([html], 0));
             expect(performance.now() - started).toBeLessThan(3_000);
         }
@@ -226,6 +250,18 @@ describe("fetchHiringRoom", () => {
         expect(await reasons("CABA, Buenos Aires, Argentina", ["ONSITE"])).toEqual([]);
         expect(await reasons("Rosario, Santa Fe, Argentina", ["ONSITE"])).toEqual(["Presencial fuera de Buenos Aires"]);
         expect(await reasons("Miraflores, Lima, Peru", ["ONSITE"])).toEqual(["Solo para Miraflores, Lima, Peru"]);
+    });
+
+    it("la empresa es la del título de la página, la misma para todos sus avisos", async () => {
+        const named = vacancy.replace(/<title>.*<\/title>/, "<title>Nuevas oportunidades de empleo: Full Stack Developer en El Cronista</title>");
+        const cards = [page([card(1), card(2), card(3)])];
+
+        const { jobs } = await fetchHiringRoom("cronista", portal(cards, (vacancyId) => (vacancyId === id(2) ? named : vacancy)).request);
+        const unnamed = await fetchHiringRoom("cronista", portal(cards).request);
+
+        expect(jobs.map((job) => job.company)).toEqual(["El Cronista", "El Cronista", "El Cronista"]);
+        expect(jobs[0].externalId).toBe(`cronista:${id(1)}`);
+        expect(unnamed.jobs.map((job) => job.company)).toEqual(["cronista", "cronista", "cronista"]);
     });
 
     it("toma el nivel solo si es un nivel; las jefaturas no", async () => {
