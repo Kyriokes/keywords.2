@@ -16,7 +16,8 @@ const ACTOR: EventActor = "USER";
 
 /**
  * Anota que el usuario le escribió a la empresa. No cambia el estado ni envía nada. Si ya hay uno anotado hace menos
- * de 10 minutos no suma otro: se mira dentro del candado, así dos clics a la vez no pasan los dos.
+ * de 10 minutos no suma otro: se mira dentro del candado, así dos clics a la vez no pasan los dos. La nota de ese
+ * segundo clic va al que ya estaba si no tenía ninguna; si tenía otra no se pisa, y vuelve NOTE_NOT_SAVED.
  */
 export async function saveFollowUp(profileId: string, id: string, note: string | null): Promise<ActionResult> {
     return withProfileLock<ActionResult>(profileId, async (tx) => {
@@ -33,14 +34,19 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
         const type: EventType = "FOLLOW_UP";
         const recent = await tx.applicationEvent.findFirst({
             where: { applicationId: id, type, createdAt: { gt: new Date(Date.now() - REPEATED_CLICK_MS) } },
-            select: { id: true },
+            orderBy: { createdAt: "desc" },
+            select: { id: true, note: true },
         });
-        if (recent) return { ok: true, data: undefined };
+        if (recent && (!note || note === recent.note)) return { ok: true, data: undefined };
+        if (recent?.note) {
+            return { ok: false, code: "NOTE_NOT_SAVED", message: "Ya lo habías anotado hace un momento; la nota nueva no se guardó." };
+        }
 
         if (note && !(await hasStorageFor(tx, profileId, textBytes(note)))) {
             return { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
         }
-        await tx.applicationEvent.create({ data: { applicationId: id, type, note, actor: ACTOR } });
+        if (recent) await tx.applicationEvent.update({ where: { id: recent.id }, data: { note } });
+        else await tx.applicationEvent.create({ data: { applicationId: id, type, note, actor: ACTOR } });
         return { ok: true, data: undefined };
     });
 }

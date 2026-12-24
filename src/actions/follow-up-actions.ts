@@ -35,7 +35,8 @@ export async function recordFollowUp(id: string, note?: string): Promise<ActionR
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
 
   const result = await saveFollowUp(profileId, id, parsed.data)
-  if (result.ok) revalidatePath("/user/queue")
+  // Con la nota sin guardar el seguimiento igual existe: la lista que tenía el usuario estaba vieja
+  if (result.ok || result.code === "NOTE_NOT_SAVED") revalidatePath("/user/queue")
   return result
 }
 

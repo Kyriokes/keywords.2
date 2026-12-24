@@ -72,9 +72,10 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
         startTransition(async () => {
             try {
                 const result = await action()
-                if (!result.ok) return void toast.error(result.message)
-                toast.success(done, { description })
-                onDone()
+                if (result.ok) toast.success(done, { description })
+                else toast.error(result.message)
+                // Si ya estaba anotado, la tarjeta también se va de la lista
+                if (result.ok || result.code === 'NOTE_NOT_SAVED') onDone()
             } catch {
                 toast.error('No se pudo guardar el cambio')
             }

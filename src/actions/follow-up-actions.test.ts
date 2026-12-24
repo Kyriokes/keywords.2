@@ -4,7 +4,7 @@ vi.mock("server-only", () => ({}));
 
 type Row = Record<string, unknown>;
 interface AppRow extends Row { id: string; profileId: string; status: string; appliedAt: Date | null; notes: string | null }
-interface EventRow extends Row { applicationId: string; type: string; status: string | null; note: string | null; actor: string; occurredAt: Date; createdAt: Date }
+interface EventRow extends Row { id: string; applicationId: string; type: string; status: string | null; note: string | null; actor: string; occurredAt: Date; createdAt: Date }
 
 const mocks = vi.hoisted(() => ({
     auth: vi.fn(),
@@ -60,13 +60,16 @@ const tx = {
         create: async ({ data }: { data: Partial<EventRow> }) => {
             addEvent({ ...data, occurredAt: data.occurredAt ?? new Date() });
         },
+        update: async ({ where, data }: { where: { id: string }; data: Partial<EventRow> }) => {
+            Object.assign(events.find((event) => event.id === where.id)!, data);
+        },
     },
 };
 
 const addApp = (id: string, status: string, days: number, profileId = "profile-1") =>
     apps.push({ id, profileId, status, appliedAt: ago(days), notes: null });
 const addEvent = (event: Partial<EventRow>) =>
-    events.push({ applicationId: "a", type: "STATUS", status: null, note: null, actor: "USER", occurredAt: new Date(), createdAt: new Date(), ...event });
+    events.push({ id: `event-${events.length}`, applicationId: "a", type: "STATUS", status: null, note: null, actor: "USER", occurredAt: new Date(), createdAt: new Date(), ...event });
 const statusOf = (id: string) => apps.find((app) => app.id === id)?.status;
 
 beforeEach(() => {
@@ -129,6 +132,50 @@ describe("recordFollowUp", () => {
 
         expect(results.every(({ ok }) => ok)).toBe(true);
         expect(events).toHaveLength(1);
+    });
+
+    it("el segundo clic con nota la deja en el que ya estaba, si no tenía ninguna", async () => {
+        addApp("a", "APPLIED", 9);
+        await recordFollowUp("a");
+        vi.setSystemTime(NOW.getTime() + 60_000);
+
+        expect(await recordFollowUp("a", "Le escribí a Ana")).toEqual({ ok: true, data: undefined });
+
+        expect(events).toHaveLength(1);
+        expect(events[0]).toMatchObject({ note: "Le escribí a Ana", occurredAt: NOW });
+        expect(mocks.hasStorageFor).toHaveBeenCalledWith(tx, "profile-1", 17);
+    });
+
+    it("la nota que llega tarde también respeta el espacio de la cuenta", async () => {
+        addApp("a", "APPLIED", 9);
+        await recordFollowUp("a");
+        mocks.hasStorageFor.mockResolvedValue(false);
+
+        expect(await recordFollowUp("a", "Le escribí a Ana")).toMatchObject({ ok: false, code: "STORAGE_FULL" });
+        expect(events.map(({ note }) => note)).toEqual([null]);
+    });
+
+    it("si ya tenía otra nota no la pisa, y avisa que la nueva no se guardó", async () => {
+        addApp("a", "APPLIED", 9);
+        await recordFollowUp("a", "Le escribí a Ana");
+        mocks.revalidatePath.mockClear();
+
+        expect(await recordFollowUp("a", "Le escribí a Luis")).toEqual({
+            ok: false,
+            code: "NOTE_NOT_SAVED",
+            message: "Ya lo habías anotado hace un momento; la nota nueva no se guardó.",
+        });
+        expect(events.map(({ note }) => note)).toEqual(["Le escribí a Ana"]);
+        // El seguimiento existe: la página se actualiza igual
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+    });
+
+    it("repetir la misma nota, o no mandar ninguna, no es una nota perdida", async () => {
+        addApp("a", "APPLIED", 9);
+        for (const note of ["Le escribí a Ana", " Le escribí a Ana ", undefined, "  "]) {
+            expect(await recordFollowUp("a", note)).toEqual({ ok: true, data: undefined });
+        }
+        expect(events.map(({ note }) => note)).toEqual(["Le escribí a Ana"]);
     });
 
     it("a los 10 minutos vuelve a guardar, y el de otra postulación no frena", async () => {
