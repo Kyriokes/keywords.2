@@ -12,6 +12,7 @@ import {
     ABOUT_STARTING,
     ACTION,
     ALREADY_HAPPENED,
+    BOILERPLATE,
     CLAUSE_END,
     COMPANY_DOES,
     CONCESSION,
@@ -31,15 +32,20 @@ import {
     LATER,
     LIST_ITEM,
     NEGATION,
+    NEXT_STAGE,
     NOT_YET,
+    NOT_YET_AFTER,
     NO_PROGRESS,
     OFFER,
+    ONGOING,
     PAST_DATE,
     RECEIPT_FILLER,
     RECEIPT_TITLE,
     RECEIVED,
     REGRET,
     REJECTION,
+    SALES,
+    SEAT,
     SETBACK,
     SMALL_TALK,
     STAGES,
@@ -48,6 +54,7 @@ import {
     THANKS_FOR_APPLYING,
     TODAY,
     UNFULFILLED,
+    WELL_WISH,
     WILL_REVIEW,
     WISH,
     YOUR_DECISION,
@@ -111,9 +118,9 @@ function partsOf(sentences: string[]): Part[] {
     let inStages = false;
     sentences.forEach((source, sentence) => {
         // Al sacar los acentos, "sí" quedaría como una condición
-        const folded = fold(source.normalize("NFC").replace(YES, "$1ok"));
+        const folded = fold(source.normalize("NFC").replace(YES, "$1ok")).replace(BOILERPLATE, " ");
         inStages = STAGES.test(folded) || (inStages && LIST_ITEM.test(folded));
-        if (inStages || /^\W*\d ?[.)] /.test(folded)) return;
+        if (inStages || WELL_WISH.test(folded) || /^\W*\d ?[.)] /.test(folded)) return;
 
         for (let start = 0; start < folded.length; start += CHUNK_CHARS) {
             const chunk = folded.slice(start, start + CHUNK_CHARS);
@@ -157,7 +164,7 @@ const isRejection = (part: Part) =>
         const isNegative = /\b(?:no|not|unable|cannot|\w+n't)\b/.test(found.match);
         if (HELD_UP.test(found.after)) return false;
         // "Todavía no avanzamos con la búsqueda" es una demora
-        if (isNegative && NOT_YET.test(found.clause)) return false;
+        if (isNegative && (NOT_YET.test(found.clause) || NOT_YET_AFTER.test(found.after))) return false;
         // "No podemos avanzar hoy con la entrevista" es un cambio de día
         if (isNegative && NO_PROGRESS.test(found.match) && TODAY.test(found.after)) return false;
         return isNegative || !isNegated(found);
@@ -170,7 +177,8 @@ const promises = (part: Part, pattern: RegExp, isValid: (found: Match) => boolea
     !UNFULFILLED.test(part.text) &&
     matchesOf(pattern, part.text).some((found) => !isNegated(found) && isValid(found));
 
-const isOffer = (part: Part) => promises(part, OFFER, ({ clause }) => !FIRST.test(clause));
+const isOffer = (part: Part) =>
+    promises(part, OFFER, ({ match, clause, after }) => !FIRST.test(clause) && !SEAT.test(after) && !(/seleccionad/.test(match) && NEXT_STAGE.test(after)));
 const isInterview = (part: Part) =>
     !FEEDBACK.test(part.text) &&
     !JUST_IN_CASE.test(part.text) &&
@@ -178,7 +186,7 @@ const isInterview = (part: Part) =>
     !PAST_DATE.test(part.text) &&
     !IN_THE_FUTURE.test(part.text) &&
     (!LATER.test(part.text) || WISH.test(part.text)) &&
-    promises(part, INTERVIEW, ({ clause, match }) => !FIRST.test(clause) && (!ALREADY_HAPPENED.test(clause) || WISH.test(clause + match)));
+    promises(part, INTERVIEW, ({ clause, match, after }) => !FIRST.test(clause) && !SALES.test(after) && (!ALREADY_HAPPENED.test(clause) || WISH.test(clause + match)));
 const isAction = (part: Part) => !FEEDBACK.test(part.text) && promises(part, ACTION, ({ before, clause }) => !COMPANY_DOES.test(before) && !THANKS.test(clause));
 /** Una negada también es una duda: "no hace falta la entrevista". */
 const isDeniedPromise = (part: Part) =>
@@ -282,9 +290,11 @@ export function classifyReply(text: string): { kind: ReplyKind; evidence: string
     const promised = [...offers, ...interviews, ...actions];
 
     if (rejections.length > 0) {
-        const open = parts.filter(({ text, source }) =>
-            source.includes("?") ? !SMALL_TALK.test(fold(source)) && !FEEDBACK.test(text) : STILL_OPEN.test(text) && !COURTESY_CLOSING.test(text)
-        );
+        const open = parts.filter(({ text, source }) => {
+            if (ONGOING.test(text)) return true;
+            if (source.includes("?")) return !SMALL_TALK.test(fold(source)) && !FEEDBACK.test(text);
+            return STILL_OPEN.test(text) && !COURTESY_CLOSING.test(text);
+        });
         return promised.length > 0 || open.length > 0 ? result("UNKNOWN", rejections, promised, open) : result("REJECTION", rejections);
     }
 

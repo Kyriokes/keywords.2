@@ -17,9 +17,11 @@ const ATS_NAMES = [
 /** Otras marcas que nombra cualquier mail: el pie con las redes, el link de la videollamada, los portales de acá. */
 const PLATFORM_NAMES = [
     "linkedin", "facebook", "instagram", "youtube", "twitter", "google", "microsoft", "github", "slack", "zoom", "calendly", "hiringroom",
-    "bumeran", "computrabajo", "zonajobs", "pandape",
+    "bumeran", "computrabajo", "zonajobs", "pandape", "indeed", "notion",
 ];
 const PLATFORMS = new Set([...ATS_NAMES, ...PLATFORM_NAMES]);
+/** Las que publican avisos de otros: "Backend Developer en LinkedIn" no dice que el puesto sea ahí. */
+const JOB_BOARDS = new Set([...ATS_NAMES, "linkedin", "facebook", "hiringroom", "bumeran", "computrabajo", "zonajobs", "pandape", "indeed"]);
 /** "Por Zoom", "tu GitHub", "Microsoft Teams": se nombra la herramienta. */
 const TOOL_BEFORE = /(?:^| )(?:por|via|en|on|over|through|using|by|tu|your|su|de|del|canal|link)$/;
 const TOOL_AFTER = new Set(["teams", "meet", "calendar", "drive", "docs", "forms", "form", "hangouts", "link"]);
@@ -29,11 +31,15 @@ const SOMEONE_ELSE = new RegExp(
     `(?:^| )(?:${[
         "(?:experiencia|trayectoria|(?:tu|su) (?:paso|etapa|tiempo|trabajo|puesto|rol)) (?:\\w+ )?(?:en|por|con)",
         "(?:trabajaste|trabajabas|trabajas|trabajado|estuviste|estabas|estas) (?:\\w+ )?(?:en|para|con)",
+        "(?:pasaste|pasado) por|fuiste (?:\\w+ ){1,3}en",
+        "(?:cv|curriculum|resume|perfil|profile|documento|document|archivo|file) (?:en|on|in)",
         "(?:experience|background|worked|been|your (?:time|work|role)) (?:\\w+ )?(?:at|with|for|in)",
     ].join("|")})(?: (?:la|el|the))?$` +
         // Una lista: "clientes como Acme, Globex y Hooli"
         "|(?:^| )(?:clientes?|empresas?|companias|marcas|clients?|customers?|companies|brands) (?:como|de la talla de|tales como|like|such as|including)(?: |$)"
 );
+/** "Jefa de Personal", "el área de Personal": es el sector, no la empresa. */
+const DEPARTMENT = /(?:^| )(?:jef[ae]|gerent[ae]|gerencia|responsable|encargad[oa]|area|departamento|direccion|oficina|sector|administracion) de$/;
 /** Cuántas palabras hacia atrás se miran. */
 const CONTEXT_WORDS = 10;
 
@@ -154,9 +160,11 @@ function findMentions(text: string, companies: ReadonlySet<string>, titles: Read
         const before = tokens.slice(Math.max(0, start - CONTEXT_WORDS), start).filter((token) => token.sentence === sentence).map(({ word }) => word).join(" ");
         // "Mercado Azul" al empezar una oración: la segunda mayúscula alcanza
         const isName = tokens[start].isName || tokens.slice(start + 1, end).some((token) => token.isCapitalized);
-        if (!isName || SOMEONE_ELSE.test(before)) mentions.doubtful.add(key);
+        // "Backend Developer en Google" nombra la empresa; "nos vemos en Google Meet", la herramienta
+        const isJobThere = before.endsWith(" en") && !JOB_BOARDS.has(key) && [...titles].some((title) => before.endsWith(`${title} en`));
+        if (!isName || SOMEONE_ELSE.test(before) || (key === "personal" && DEPARTMENT.test(before))) mentions.doubtful.add(key);
         else if (!PLATFORMS.has(key)) mentions.clear.add(key);
-        else (TOOL_BEFORE.test(before) || TOOL_AFTER.has(tokens[end]?.word) ? mentions.doubtful : mentions.platforms).add(key);
+        else ((TOOL_BEFORE.test(before) && !isJobThere) || TOOL_AFTER.has(tokens[end]?.word) ? mentions.doubtful : mentions.platforms).add(key);
     }
     for (const domain of new Set(domains)) {
         for (const label of fold(domain).split(".").slice(0, -1)) {

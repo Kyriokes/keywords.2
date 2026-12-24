@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@/lib/validation";
+import { MEASURED_REPLIES } from "./fixtures/measuredReplies";
 import { REPLIES, SENT, SHORT_REPLIES, TRICKY_REPLIES } from "./fixtures/replies";
 import { classifyReply, matchReply, summarizeReply, type ReplyKind } from "./reply";
 import { stripQuoted } from "./replyText";
@@ -27,6 +28,15 @@ describe("los mails de ejemplo", () => {
 
     it.each(TRICKY_REPLIES.flatMap(({ allowed, texts }) => texts.map((text) => ({ text, allowed: [...allowed, "UNKNOWN"] }))))("$text → $allowed", ({ text, allowed }) => {
         expect(allowed).toContain(classifyReply(text).kind);
+    });
+
+    it.each(MEASURED_REPLIES)("medición independiente, $id: $kind o no saber", ({ kind, text }) => {
+        expect([kind, "UNKNOWN"]).toContain(classifyReply(text).kind);
+    });
+
+    it("de la medición independiente reconoce al menos 66 de 70", () => {
+        const missed = MEASURED_REPLIES.filter(({ kind, text }) => classifyReply(text).kind !== kind).map(({ id }) => id);
+        expect(missed.length, missed.join(", ")).toBeLessThanOrEqual(4);
     });
 
     it("la evidencia son frases textuales del mail, y sin tipo reconocido puede no haber", () => {
@@ -107,6 +117,70 @@ describe("classifyReply", () => {
             ["Nos gustaría coordinar una entrevista. Sin embargo, la gerencia todavía no lo aprobó.", "UNKNOWN"],
             ["We'd like to offer you the position, although HR has concerns.", "UNKNOWN"],
             ["Nos gustaría coordinar una entrevista el martes, pero si no podés buscamos otro día.", "INTERVIEW"],
+        ]);
+    });
+
+    it("un proceso que sigue no es un rechazo, aunque lo cierren para otros o se demore", () => {
+        kinds([
+            ["The application window for this position has now closed and our team is reviewing all applications.", "UNKNOWN"],
+            ["La convocatoria ya está cerrada y estamos evaluando los perfiles.", "UNKNOWN"],
+            ["No pudimos avanzar con el proceso en las últimas semanas. Retomamos en enero.", "UNKNOWN"],
+            ["Para el puesto de Senior no quedaste seleccionada, pero te queremos para el de Semi Senior.", "UNKNOWN"],
+            ["Please disregard the earlier email stating that you were not selected.", "UNKNOWN"],
+            ["No hemos avanzado con el proceso por las fiestas. Apenas tenga novedades te aviso.", "UNKNOWN"],
+            ["No hemos avanzado con el proceso.", "UNKNOWN"],
+            ["The requisition has been closed to new applicants and we are reviewing yours.", "UNKNOWN"],
+            // Sobre el usuario, sí
+            ["Tu perfil no es el que buscamos para este puesto.", "REJECTION"],
+            ["Decidimos avanzar con otra persona.", "REJECTION"],
+            ["You were not selected for this role.", "REJECTION"],
+            ["No vamos a avanzar con tu postulación.", "REJECTION"],
+            ["Lamentamos informarte que no continuarás en el proceso.", "REJECTION"],
+        ]);
+    });
+
+    it("quedar seleccionado para una etapa no es una oferta", () => {
+        kinds([
+            ["Fuiste seleccionada para el puesto de Analista de Marketing para participar de la entrevista grupal del jueves 12.", "UNKNOWN"],
+            ["Quedaste seleccionado para el puesto de Analista, en la etapa de evaluaciones.", "UNKNOWN"],
+            ["Fuiste seleccionada para el puesto de Analista.", "OFFER"],
+        ]);
+    });
+
+    it("frases de la segunda revisión", () => {
+        kinds([
+            ["The position you applied for, Customer Success Manager, has been filled.", "REJECTION"],
+            ["The requisition for Business Analyst has been closed.", "REJECTION"],
+            ["We are no longer considering applicants for this role.", "REJECTION"],
+            ["We find that we do not have an appropriate position for you at this time.", "REJECTION"],
+            ["En este momento no contamos con una vacante que se ajuste a tu perfil.", "REJECTION"],
+            ["We'd like to extend an offer for the Product Designer role.", "OFFER"],
+            ["Your offer letter from Stackbird is ready to sign.", "OFFER"],
+            ["Great news - they want to hire you!", "OFFER"],
+            ["La empresa te quiere en el equipo.", "OFFER"],
+            ["Invitation: Interview - Martina López / Stackbird", "INTERVIEW"],
+            ["La entrevista se realizará el martes 17 a las 10.", "INTERVIEW"],
+            ["La entrevista con el cliente se pasó para el jueves a las 9:30.", "INTERVIEW"],
+            ["Please log in and upload your resume and a cover letter.", "ACTION"],
+            ["As discussed, attached is the take-home exercise.", "ACTION"],
+            ["Recibimos tu postulación. Nuestro equipo la va a revisar.", "RECEIPT"],
+            ["We received your application. You can check its status at any time.", "RECEIPT"],
+        ]);
+    });
+
+    it("lo que cierra cualquier mail no pone nada en duda", () => {
+        kinds([
+            ["Te pedimos que completes la prueba técnica. ¡Éxitos!", "ACTION"],
+            ["Please complete the online assessment. Good luck!", "ACTION"],
+            ["Please complete the form. This mailbox is not monitored.", "ACTION"],
+            ["We received your application. This mailbox is not monitored.", "RECEIPT"],
+            ["Attached is the take-home exercise. It shouldn't take you more than 3 hours.", "ACTION"],
+            ["We'd like to offer you the Designer role. Do not share this email.", "OFFER"],
+            ["Decidimos avanzar con otro candidato. Me quedo con tu perfil para otras búsquedas.", "REJECTION"],
+            ["Recibimos tu postulación.\n\nDarse de baja", "RECEIPT"],
+            // Pero no tapan lo demás
+            ["Me quedo con tu perfil para otra vacante: ¿te interesa? Decidimos avanzar con otro candidato.", "UNKNOWN"],
+            ["La búsqueda fue dada de baja. ¿Coordinamos una entrevista?", "UNKNOWN"],
         ]);
     });
 
@@ -225,6 +299,8 @@ describe("matchReply", () => {
             ["en minúscula", "Remote", "This is a remote role with a remote team."],
             ["en minúscula", "Claro", "Espero que te haya quedado claro, te queda claro cómo sigue?"],
             ["en minúscula", "Personal", "Queremos coordinar una entrevista personal con vos."],
+            ["el área", "Personal", "Hola Sergio, lo vemos.\n\nMarta Ruiz\nJefa de Personal"],
+            ["el área", "Personal", "Hola, soy Marta, del área de Personal."],
             ["en minúscula", "Despegar", "Queremos despegar el proyecto en enero."],
             ["en minúscula", "Acme", "gracias por postularte a acme"],
             ["al empezar la oración", "Claro", "Hola Sergio. Claro que sí, lo vemos mañana."],
@@ -256,9 +332,16 @@ describe("matchReply", () => {
             ["Google", "Te mando el link de Google Meet."],
             ["Zoom", "La charla es por Zoom."],
             ["LinkedIn", "Vi tu perfil en LinkedIn."],
+            ["LinkedIn", "Vi que te postulaste a Backend Developer en LinkedIn."],
+            ["Indeed", "We found your resume on Indeed."],
+            ["Indeed", "Te postulaste a Backend Developer en Indeed."],
+            ["Notion", "Te comparto el documento en Notion."],
+            ["Notion", "Thanks for applying to Notion."],
             ["Slack", "Sumate a nuestro canal de Slack."],
         ]) expect(matches(text, one(company)), text).toEqual(["x?"]);
         expect(matches("Thank you for applying to the Backend Developer role at GitHub.", one("GitHub"))).toEqual(["x"]);
+        expect(matches("Gracias por tu postulación al puesto de Backend Developer en Google.", one("Google"))).toEqual(["x"]);
+        expect(matches("Gracias por postularte a Backend Developer en Notion.", one("Notion"))).toEqual(["x"]);
     });
 
     it("donde trabajó el usuario, o un cliente, no es quien escribe", () => {
@@ -270,6 +353,10 @@ describe("matchReply", () => {
             "Vi que trabajaste en Globant.",
             "Your experience at Globant looks great.",
             "We have clients like Globant.",
+            "Vi en tu CV que pasaste por Globant.",
+            "Vimos que fuiste desarrolladora en Globant y nos interesó.",
+            "We found your resume on Globant.",
+            "Te comparto el documento en Globant.",
         ]) expect(matches(text, sent), text).toEqual(["g?"]);
         expect(matches("Gracias por tu interés en trabajar en Globant.", sent)).toEqual(["g"]);
         // Si además escribe desde ahí, vale lo otro
