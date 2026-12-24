@@ -126,18 +126,18 @@ pnpm test
 - Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 
 ## 📦 Publicar esta versión
-El build (`prisma generate && next build`) no aplica migraciones, y esta versión necesita la tabla `ApplicationEvent`: con el código nuevo y sin ella fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas. Por eso **la migración va antes del deploy**. Con `DATABASE_URL` apuntando a producción:
+El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae dos: `20261223120000_application_event` (la tabla `ApplicationEvent`) y `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas. Por eso **las migraciones van antes del deploy**. Las dos solo agregan, así que el código anterior sigue andando con ellas aplicadas. Con `DATABASE_URL` apuntando a producción:
 
 1. Mirá en qué estado está la base:
    ```bash
    pnpm exec prisma migrate status
    ```
-2. Aplicá la migración:
+2. Aplicá las migraciones:
    ```bash
    pnpm exec prisma migrate deploy
    ```
 3. Publicá el código.
-4. Corré una vez más el SQL de la migración, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3.
+4. Corré una vez más el SQL de la primera, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3. La de entrevistas y contactos no hace falta repetirla.
    ```bash
    pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
    ```
@@ -146,8 +146,10 @@ Si la base de producción se creó con `prisma db push` (sin historial de migrac
 ```bash
 pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
 pnpm exec prisma migrate resolve --applied 20261223120000_application_event
+pnpm exec prisma db execute --file prisma/migrations/20261224120000_interview_and_contact/migration.sql --schema prisma/schema.prisma
+pnpm exec prisma migrate resolve --applied 20261224120000_interview_and_contact
 ```
-Eso anota como aplicada solo esa migración. No corras `migrate deploy` en esa base hasta haber marcado también las anteriores (con `migrate resolve --applied`, después de confirmar que el esquema ya las tiene): intentaría aplicarlas de cero y fallaría.
+Eso anota como aplicadas solo esas dos migraciones. No corras `migrate deploy` en esa base hasta haber marcado también las anteriores (con `migrate resolve --applied`, después de confirmar que el esquema ya las tiene): intentaría aplicarlas de cero y fallaría.
 
 ## 🗺️ Roadmap y Visión Futura
 - **Fase 1:** Seguimiento core de candidatos, análisis de CVs y análisis de brechas (Actual).

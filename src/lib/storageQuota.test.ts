@@ -22,6 +22,18 @@ describe("profileStorageBytes", () => {
         expect(strings.join("?")).toContain('FROM "ApplicationEvent"');
     });
 
+    it("suma los textos de las entrevistas y de los contactos", async () => {
+        const tx = txWith(0);
+        await profileStorageBytes(tx, "p1");
+
+        const [strings, ...values] = vi.mocked(tx.$queryRaw).mock.calls[0] as unknown as [TemplateStringsArray, ...string[]];
+        const sql = strings.join("?");
+        for (const text of ['FROM "Interview"', '"meetingUrl"', '"platform"', 'FROM "Contact"', '"email"']) expect(sql).toContain(text);
+        // Cada parte filtra por el perfil
+        expect(values.every((value) => value === "p1")).toBe(true);
+        expect(values).toHaveLength(7);
+    });
+
     it("lee el total que devuelve la base, venga como bigint o como texto", async () => {
         await expect(profileStorageBytes(txWith(BigInt(1234)), "p1")).resolves.toBe(1234);
         await expect(profileStorageBytes(txWith("99"), "p1")).resolves.toBe(99);
