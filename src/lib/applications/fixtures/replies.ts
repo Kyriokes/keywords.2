@@ -988,6 +988,7 @@ export const TRICKY_REPLIES: { allowed: ReplyKind[]; texts: string[] }[] = [
         texts: [
             "Are you available for a call about our premium CV service?",
             "Your application was not selected for automatic rejection.",
+            "Nos gustaría contarte algo. ¡Éxitos!",
             "Tu perfil no es el que buscábamos para Backend; es el que buscábamos para Data.",
         ],
     },
