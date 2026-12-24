@@ -39,9 +39,3 @@ it("la lista de los que no se reconocen está al día", () => {
     expect(UNRECOGNISED.filter((name) => !unknown.includes(name))).toEqual([]);
     expect(new Set(ALL.map(({ name }) => name)).size).toBe(ALL.length);
 });
-
-// Error conocido de la medición de la ronda 4: hoy sale REJECTION. Cuando se arregle, este test avisa y el texto pasa a
-// los fixtures.
-it.fails("no para un puesto, pero otra persona de la empresa lo quiere para otro", () => {
-    expect(classifyReply("Hola Ramiro! Te cuento que para la posición de Riesgos eligieron a alguien de adentro, pero tu CV le interesó al gerente de Auditoría y quiere que entres en esa búsqueda.").kind).toBe("UNKNOWN");
-});

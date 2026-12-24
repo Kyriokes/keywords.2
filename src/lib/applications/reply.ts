@@ -13,7 +13,6 @@ import {
     ACTION,
     ALREADY_HAPPENED,
     COMPANY_DOES,
-    CONTRAST,
     FALSE_NEGATION,
     FEEDBACK,
     FIRST,
@@ -45,7 +44,7 @@ import {
     YOUR_DECISION,
     isGeneral,
 } from "./replyPhrases";
-import { isNegated, matchesOf, partsOf, type Match, type Part } from "./replyParts";
+import { correctionsOf, isNegated, matchesOf, partsOf, type Match, type Part } from "./replyParts";
 import { findRejection } from "./replyRejection";
 import { fold, sentencesOf, stripQuoted } from "./replyText";
 
@@ -92,18 +91,6 @@ const isUnclearNo = ({ text }: Part) => NEGATION.test(text.replace(FALSE_NEGATIO
 
 const isSetback = ({ text }: Part) =>
     SETBACK.test(text) || YOUR_DECISION.test(text) || (REGRET.test(text) && !HARMLESS.test(text)) || (!isGeneral(text) && matchesOf(REJECTION, text).some(({ after }) => !HELD_UP.test(after)));
-
-const corrects = ({ text, isContrast }: Part) => isContrast && /\w{3}/.test(text.replace(CONTRAST, "")) && !/^\W*\w+\W+(?:si|if)\b/.test(text);
-
-/** Si después de `part` viene un "pero", en la misma oración o al empezar la siguiente. "Pero si no podés, avisame" no cuenta. */
-function isCorrected(parts: Part[], part: Part): boolean {
-    const next = parts.slice(parts.indexOf(part) + 1);
-    const following = next.find(({ sentence }) => sentence > part.sentence);
-    return (
-        next.some((other) => other.sentence === part.sentence && corrects(other)) ||
-        (following?.sentence === part.sentence + 1 && corrects(following))
-    );
-}
 
 // --- El acuse ---
 
@@ -188,7 +175,7 @@ export function classifyReply(text: string): { kind: ReplyKind; evidence: string
 
     const doubts = parts.filter((part) => isSetback(part) || isDeniedPromise(part));
     if (promised.length > 0) {
-        const corrected = [...offers, ...interviews].filter((part) => part.isConcession || isCorrected(parts, part));
+        const corrected = [...offers, ...interviews].filter((part) => part.isConcession || correctionsOf(parts, part).length > 0);
         if (doubts.length > 0 || parts.some(isUnclearNo) || corrected.length > 0) return result("UNKNOWN", doubts, promised);
         // Una llamada para contar la oferta o los datos para el contrato van con la oferta; una entrevista, no
         if (offers.length > 0 && !interviews.some(({ text }) => /entrevista|interview/.test(text))) return result("OFFER", offers);

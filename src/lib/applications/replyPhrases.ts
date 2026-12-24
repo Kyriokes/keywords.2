@@ -58,7 +58,8 @@ export const REJECTION = anyOf(
     `(?:(?:fue|ha sido|fuiste|quedaste|quedo) (?:rechazad|desestimad|descartad)[oa]|hemos (?:rechazado|desestimado|descartado) (?:tu|su))\\b`,
     "not (?:to |be |been )?(?:able to )?(?:(?:mov|proceed|progress|continu|advanc)\\w*\\b(?! to\\b(?! (?:the |our )?(?:\\w+ )?(?:stage|round|phase|step)\\b))|tak\\w* your (?:\\w+ )?(?:\\w+ )?further\\b)",
     "(?:won't|can't|cannot|couldn't|haven't|unable to) (?:be |been able to )?(?:mov|proceed|progress|continu|advanc)\\w*",
-    "(?:not|\\w+n't) (?:been |be )?(?:selected|shortlisted|chosen|successful(?! in))\\b",
+    "(?:not|weren't|wasn't|you haven't|your \\w+ hasn't) (?:been |be )?(?:selected|shortlisted|chosen|successful(?! in))\\b",
+    "haven't (?:selected|chosen) you\\b",
     "no (?:has pasado|pasaste|has avanzado|avanzaste|has superado|superaste) (?:a |de )?(?:la|el|esta|este)\\b",
     `(?:not|won't|unable|cannot|can't) ${gap(5)}(?:offer you ${gap(3)}(?:${JOB_EN}|interview)|invit(?:e|ing) you)\\b`,
     "not (?:be )?(?:scheduling|arranging) an? interview\\b",
@@ -243,7 +244,7 @@ export const UNFULFILLED = /\b(?:hubiera|hubiese|habria|hubieramos|hubiesemos|ha
 /** Lo decidió el usuario, no la empresa. */
 export const YOUR_DECISION = /\b(?:decidiste|(?:has|hayas|habias|haya) decidido|(?:tu|your) decision|you(?:'ve| have)? (?:decided|chosen|declined|withdr\w+))\b/;
 /** Hablan de un grupo que lo incluye: "avanzamos con un perfil como el tuyo", "you are one of them". */
-export const INCLUDES_YOU = /\bademas de vos\b|as well as you\b|in addition to you\b|\ben paralelo\b|\bin parallel\b|\balso (?:mov|proceed|progress|interview|consider)\w*|\btambien,? asi que\b|\bcubiert[oa] por vos\b|\bes para vos\b|\bcomo (?:el tuyo|vos)\b|\blike you(?:rs)?\b|you(?:'re| are) one|\bincluyendote|\bentre ell[oa]s\b|\bsos un[oa]\b|\b(?:candidat[oa]|persona), vos\b|with (?:[\w'-]+ ){0,2}(?:candidates?|applicants?|someone|people) (?:with|who have) your (?:background|skills|experience)/;
+export const INCLUDES_YOU = /\bademas de vos\b|as well as you\b|in addition to you\b|\ben paralelo\b|\bin parallel\b|\balso (?:mov|proceed|progress)\w*|\btambien,? asi que\b|\bcubiert[oa] por vos\b|\bes para vos\b|\bcomo (?:el tuyo|vos)\b|\blike you(?:rs)?\b|you(?:'re| are) one|\bincluyendote|\bentre ell[oa]s\b|\bsos un[oa]\b|\b(?:candidat[oa]|persona), vos\b|with (?:[\w'-]+ ){0,2}(?:candidates?|applicants?|someone|people) (?:with|who have) your (?:background|skills|experience)/;
 // --- Con un rechazo: lo que dice que el proceso del usuario sigue ---
 
 /**
@@ -273,7 +274,7 @@ export const REVIEWING_YOU = oneOf(
     "you(?:'re| are) being (?:considered|evaluated|reviewed)\\b",
     "te (?:estoy|estamos|estan) (?:\\w+ )?(?:consider|evalu|present|postul|sum)ando\\b|(?:estoy|estamos) (?:consider|evalu|present|postul|sum)andote\\b",
     "(?:are|is|'re|'s) (?:(?!not\\b)\\w+ )?(?:review|evaluat|consider|assess)ing (?:you|your)\\b",
-    "your (?:\\w+ )?(?:application|profile|resume|cv|candidacy) (?:is|remains) (?:now |still |currently )?(?:with (?:the|our)|under|in (?:the|our|review)|being (?:review|consider|evaluat|assess))",
+    "your (?:\\w+ )?(?:application|profile|resume|cv|candidacy) (?:is|remains) (?:now |still |currently )?(?:with (?:the|our)|under (?:review|consideration|evaluation)|in (?:review|(?:the|our) (?:process|queue|pipeline|running))|being (?:review|consider|evaluat|assess))",
     "(?:tu|su) (?:cv|perfil|postulacion|candidatura) (?:\\w+ )?(?:esta|sigue|quedo) en (?:manos|evaluacion|revision|analisis)\\b"
 );
 /** Lo dejan abierto: otro puesto, u otra postulación que sigue. */
@@ -285,9 +286,17 @@ export const STILL_OPEN = oneOf(
     "different (?:role|position|team)\\b|queda un[oa]\\b(?= (?:y|para|libre)\\b|\\W*$)"
 );
 /** "Te invitamos a mirar otras búsquedas en la web" cierra igual. */
-export const COURTESY_CLOSING = /me quedo con tu|apenas|\bweb\b|website|\bsitio\b|\bsite\b|careers|postul|\bappl|encourage|todo el tiempo/;
+export const COURTESY_CLOSING = /me quedo con tu|(?:conserv|guard)\w* (?:tus?|sus?) (?:cv|datos|perfil)|apenas|\bweb\b|website|\bsitio\b|\bsite\b|careers|postul|\bappl|encourage|todo el tiempo/;
 /** Se despiden o lo lamentan: así termina un rechazo. "Gracias por postularte" o "por la paciencia" lo dice cualquiera. */
-export const FAREWELL = /gracias por (?!(?:\w+ )?(?:paciencia|postul|interes|aplicar))|gracias a tod|(?:thanks|thank you)(?: \w+){0,3} for (?!(?:\w+ )?(?:patience|appl|interest))|suerte|exitos|\bluck\b|wish|desea|sorry|perdon|\bpena\b|ojala|\babrazo|(?:keep|stay) in touch|(?:seguimos|sigamos) en contacto/;
+export const FAREWELL = /gracias por (?!(?:\w+ )?(?:paciencia|postul|interes|aplicar))|gracias a tod|(?:thanks|thank you)(?: \w+){0,3} for (?!(?:\w+ )?(?:patience|appl|interest))|suerte|exitos|\bluck\b|wish|desea|sorry|perdon|\bpena\b|ojala|\babrazo|(?:keep|stay) in touch|(?:seguimos|sigamos|quedamos) en contacto|\bweb\b|careers|encourage/;
+/** Buscan otra cosa: explica un rechazo, no una demora. */
+export const NOT_A_FIT = /^\W*(?:pero|but) (?:con |with )?(?:mas|more)\b|\b(?:busca\w*|prefir\w+|necesita\w*|looking for|requires?|requier\w*|needs?|preferred) (?:[\w'-]+ ){0,3}(?:mas|more|alguien|someone|otr[oa]|another|avanzado|authorization|permit)\b(?! (?:como vos|like you))|\bpretension (?:salarial )?supera/;
+/** Lo que se le reconoce a quien no eligieron. */
+export const COMPLIMENT = /encant|excelent|desanim|discourag|proud|(?:gusto|placer) (?:mucho )?(?:conocerte|charlar|hablar)|\bmuy (?:buen|interesante|valios|renid|parej|dificil)|enjoy|impress|delighted to (?:meet|talk)|pleasure|close call|not an easy|appreciat|destac|paths cross|\bsolid|any questions|cualquier (?:consulta|duda)|(?:tough|difficult|hard) (?:call|decision|choice)|valor(?:amos|o)\b/;
+/** Empieza como un "pero", después de un rechazo: "Igual te sumé a otra búsqueda". */
+export const ANYWAY = /^\W*(?:igual|that said|(?:the good news|la buena noticia) (?:is|es))\b/;
+/** …salvo que lo digan para algo: "les encantó tu perfil para el equipo de Riesgos". */
+export const FOR_SOMETHING = /\b(?:para|for) (?:el|la|un|una|the|our|an?|another|otr[oa]|su|their)\b|\bquier|\bquer(?:emos|ria)\b(?! (?:que sepas|agradec))|gustaria|\bwants?\b|(?:would|'d) (?:like|love)|\brecom|\bpropon/;
 /** Todavía están eligiendo, o falta la respuesta. Contradice solo a un rechazo débil: el puesto cerró, o algo no avanzó. */
 export const UNDECIDED = oneOf(
     "(?:are|is|now|will) (?:now )?(?:\\w+ )?(?:review|evaluat|assess)\\w*",
@@ -296,7 +305,7 @@ export const UNDECIDED = oneOf(
     "(?:empieza|empiezan|arranca|arrancan|comienza|comienzan|starts?|begins?)\\b|(?:estan|estamos) (?:\\w+ )?(?:viendo|eligiendo|definiendo|entrevistando)\\b|finalist\\w*",
     "(?:proxima|esta) semana|semana (?:proxima|que viene)|en (?:unos|los proximos|estos) dias|next week|this week|shortly\\b|in the coming\\b",
     "(?<!\\bno )pasaste (?:a |el |la )|(?:cv|perfil|candidatura|postulacion) (?:ya )?paso (?:a |el |la )|(?<!not (?:been )?)shortlisted\\b|resultado\\b|decision (?:will|is expected|soon)",
-    "next steps?\\b|you (?:will|'ll) (?:hear|be notified)|(?<!(?:keep|stay) )in touch|get back to you|keep you posted|(?:news|date) soon",
+    "next steps?\\b|you (?:will|'ll) (?:hear|be notified)|(?<!(?:keep|stay) )in touch|get back to you|update you|keep you posted|(?:news|date) soon",
     // "Te escribo para contarte que…" es cómo empieza el mail
     "ahora viene|resultados|nos (?:comunic|contact)\\w*|te (?:escrib|avis|cont|llam|cuent)\\w*\\b(?! (?:que|para|por|porque)\\b)"
 );
@@ -305,7 +314,7 @@ export const PENDING_NEWS = /^(?:cuando|when|once|una vez que)\b.*\b(?:novedades
 /** "Estamos por cerrar la búsqueda": todavía no. */
 export const NOT_CLOSED_YET = /\b(?:(?:estamos|estan|esta) por|para|antes de)\s*$/;
 /** Una promesa para lo que surja, sin decir qué: así se despide cualquier rechazo. */
-export const GENERIC_PROMISE = /futur|mas adelante|down the (?:road|line)|en cuenta|in mind|on file|cualquier cosa|apenas (?:haya|surja|aparezca|abra)|(?:algo|something|anything) (?:else|nuevo|new|similar|parecido)|(?:about|for) (?:any )?(?:other|similar) (?:roles|positions|openings|opportunities|teams)|(?:para|por|sobre) (?:otr[oa]s )?(?:busquedas|vacantes|posiciones|puestos|roles|oportunidades)\b/;
+export const GENERIC_PROMISE = /futur|mas adelante|down the (?:road|line)|en cuenta|ten\w+ (?:muy )?presente|in mind|on file|cualquier cosa|apenas (?:haya|surja|aparezca|abra)|(?:about|for) (?:any )?(?:other|similar) (?:roles|positions|openings|opportunities|teams)|(?:para|por|sobre) (?:otr[oa]s )?(?:busquedas|vacantes|posiciones|puestos|roles|oportunidades)\b/;
 /** Preguntas de cortesía. */
 export const SMALL_TALK = /como (?:estas|va|andas|te va)|how are you|contacto|in touch|linkedin|\bdale\?/;
 
@@ -322,15 +331,20 @@ export const STALLED = /\b(?:couldn't|haven't|hasn't|(?:could|have|has) not|no (
 /** Lo que no avanzó tiene que ser el usuario o su postulación. */
 export const ABOUT_YOU = /\b(?:you|your|candidacy|submission|application(?! (?:review|process|window|period))|postulacion|candidatura|perfil|vos|contigo|usted|solicitud|aplicacion)\b/;
 export const YOUR_APPLICATION = /\byour (?:\w+ )?(?:application|candidacy|candidature|submission|profile)\b|\byou(?: have| could)?\s*$/;
-/** No avanzan con los demás: buena señal. */
-export const THE_OTHERS = /^\W*(?:forward |ahead |adelante )?(?:con|with) (?:(?:los|the) )?(?:otr[oa]s|other|demas)\b/;
+/** No avanzan con los demás, o no eligieron a nadie: el proceso sigue. */
+export const THE_OTHERS = /^\W*(?:(?:forward |ahead |adelante )?(?:con|with) (?:(?:los|the) )?(?:otr[oa]s|other|demas)|any(?:one|body)?|nadie|ningun\w*|(?:an?|the|our|la|el|l[oa]s) (?:\w+ )?(?:candidat\w*|finalist\w*|personas?|person))\b/;
+export const THE_OTHERS_BEFORE = /\b(?:candidates?|candidat[oa]s?|finalist\w*)(?: (?:ha(?:s|ve|n|d)?|was|were|fue|fueron|sido|been))* ?$/;
 const MONTH = "(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december)";
-const LIMITS_IT = `\\b(?:hoy|today|tomorrow|manana|(?:esta|la|proxima) semana(?! pasada)|this week|est[eo]s dias|(?:en|in|during|durante|until) ${MONTH}|durante (?:el|la|las|los) (?:receso|feriado|fiestas|vacaciones)|(?:l[oa]s )?proxim[oa]s (?:\\w+ )?(?:dias|semanas)|quincena|the next (?:\\w+ )?(?:days|weeks|months)|christmas|navidad|mientras|de (?:forma|manera)|(?<!\\b(?:following|after|since|tras|de|en) (?:your |our |the |tu |la )?)(?:entrevista|interview(?! (?:stage|phase|process)))|llamada|call)\\b`;
+const LIMITS_IT = `\\b(?:hoy|today|tomorrow|manana|(?:esta|la|proxima) semana(?! pasada)|this (?:week|month|year)|est[eo]s dias|este (?:mes|ano)|(?:antes de|before)(?= )|(?:en|in|during|durante|until) ${MONTH}|durante (?:el|la|las|los) (?:receso|feriado|fiestas|vacaciones)|(?:l[oa]s )?proxim[oa]s (?:\\w+ )?(?:dias|semanas)|quincena|the next (?:\\w+ )?(?:days|weeks|months)|christmas|navidad|mientras|de (?:forma|manera)|(?<!\\b(?:following|after|since|tras|de|en) (?:your |our |the |tu |la )?)(?:entrevista|interview(?! (?:stage|phase|process))|llamada|call))\\b`;
 /** Un plazo o un cambio de día: "no continuaremos durante enero", "no podemos avanzar hoy con la entrevista". */
 export const LIMIT = new RegExp(LIMITS_IT);
 export const LIMIT_BEFORE = new RegExp(`${LIMITS_IT}\\W*$`);
+/** "Por ahora no avanzamos" lo dice una demora y también un rechazo amable: decide lo que sigue. */
+export const FOR_NOW = /\b(?:por ahora|por el momento|at the moment|right now)\b/;
 /** Una causa que pasa. "¡Felices fiestas!" no es una causa. */
 export const PASSING_CAUSE = /\b(?:(?:por|durante|debido a) (?:el |la |las |los |un |unas )?(?:\w+ )?(?:fiestas|feriados?|vacaciones|receso|licencia)|(?:esta|estaba|estan|sigue) (?:de (?:viaje|vacaciones|licencia)|enferm[oa])|(?:because of|due to|over|during) (?:the )?(?:\w+ )?(?:holidays?|break|vacations?)|(?:is|was|are) (?:sick|traveling|travelling|on (?:vacation|holiday|leave)))\b/;
+/** Pide disculpas por haber tardado en escribir. */
+export const APOLOGY = /perdon|disculp|sorry|apolog|demora|delay/;
 /** Un porqué. Lo que no avanzó "porque se cayó el sistema" puede seguir, salvo que se despidan. */
 export const REASON = /\b(?:porque|ya que|debido a|because|since|due to|as (?:the|we|our|my))\b/;
 /** Con algo que no avanzó hasta ahora, esto también lo explica. "Perdón la demora: no vamos a avanzar" es un rechazo igual. */
@@ -368,13 +382,14 @@ export const STAGES = /what to expect|la entrevista sera (?:el|la) (?:paso|etapa
 export const LIST_ITEM = /^\W*(?:\d{1,2} ?[.):-]|[-•*–] )/;
 
 export const CONTRAST = /\b(?:pero|sin embargo|no obstante|aunque|but|however|although|though|solo que)\b/g;
+export const STARTS_WITH_CONTRAST = /^\W*(?:pero|sin embargo|no obstante|but|however)\b/;
 export const CONCESSION = /^\W*(?:aunque|si bien|although|though|while|even though)\b/;
 export const CLAUSE_END = /[,;:()—–]|\b(?:y|and|hasta que|until)\b/g;
 
 export const CONDITION = new RegExp(
     `\\b(?:${[
         "si(?! bien\\b)(?= )", "if", "unless", "whether", "en caso", "caso de", "in case", "in the event", "siempre que", "a menos que", "salvo que",
-        "de (?:no )?(?:recibir|avanzar|resultar|ser|quedar|haber)", `should (?:your|there|you ${gap(3)}(?:selected|shortlisted|successful|chosen))`,
+        "de (?:no )?(?:recibir|avanzar|resultar|ser|quedar|haber)", `should (?:your|there|another|you ${gap(3)}(?:selected|shortlisted|successful|chosen))`,
         "cuando", "when", "una vez que", "once (?:we|you|the|your)", "after (?:that|we)", "luego de que", "despues de que",
     ].join("|")})\\b`,
     "g"
@@ -412,7 +427,7 @@ export const WISH = /gustaria|queremos|quisiera|encantaria|like to|love to|want 
 /** La va a coordinar alguien más adelante, o depende de algo que falta. */
 export const LATER =
     /\b(?:despues|luego|posteriormente|once|after that|afterwards|later)\b.*(?:remos\b|\bvamos a\b|\bwill\b|'ll\b)|\b(?:contact|comunic)\w*|pon\w* en contacto|\b(?:reach out|(?:be|get) in touch|hear from)\b|in touch|en contacto/;
-export const IN_THE_FUTURE = /futur|mas adelante|down the (?:road|line)/;
+export const IN_THE_FUTURE = /futur|proximas (?:busquedas|oportunidades|vacantes|posiciones)|mas adelante|down the (?:road|line)/;
 /** "Happy to chat if you have any questions" no es una invitación. */
 export const JUST_IN_CASE = /\b(?:any|have) (?:[\w'-]+ )?questions\b|\bdudas?\b|\bconsultas?\b/;
 /** Preguntan por el trabajo, no por un horario: "¿qué disponibilidad tenés para empezar?". */

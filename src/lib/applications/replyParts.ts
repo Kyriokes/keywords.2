@@ -1,6 +1,6 @@
 // El mail en tramos: cada oración, cortada en los "pero" y sin lo que depende de una condición, y las frases que hay en
 // cada uno con su contexto. Lo usan todas las reglas de `classifyReply`.
-import { BOILERPLATE, CLAUSE_END, CONCESSION, CONDITION, CONTRAST, COURTESY, FALSE_NEGATION, LIST_ITEM, NEGATION, STAGES, WELL_WISH } from "./replyPhrases";
+import { BOILERPLATE, CLAUSE_END, CONCESSION, CONDITION, CONTRAST, COURTESY, FALSE_NEGATION, LIST_ITEM, NEGATION, STAGES, STARTS_WITH_CONTRAST, WELL_WISH } from "./replyPhrases";
 import { fold } from "./replyText";
 
 /** `matchAll` compila de nuevo la expresión en cada llamada: con miles de oraciones cortas, conviene buscar antes. */
@@ -80,7 +80,7 @@ export function partsOf(sentences: string[]): Part[] {
                 if (index === 0 && CONCESSION.test(text) && comma !== -1) {
                     add(text.slice(0, comma), false, true);
                     add(text.slice(comma + 1), false, false);
-                } else add(text, index > 0 || /^\W*(?:pero|sin embargo|no obstante|but|however)\b/.test(text), false);
+                } else add(text, index > 0 || STARTS_WITH_CONTRAST.test(text), false);
             });
         }
     });
@@ -103,3 +103,20 @@ export function matchesOf(pattern: RegExp, text: string): Match[] {
 }
 
 export const isNegated = ({ clause }: Match) => NEGATION.test(clause.replace(FALSE_NEGATION, " "));
+
+const corrects = ({ text, isContrast }: Part) => isContrast && /\w{3}/.test(text.replace(CONTRAST, "")) && !/^\W*\w+\W+(?:si|if)\b/.test(text);
+
+/** Lo que sigue a `part` en su oración y en la siguiente. */
+export function partsAfter(parts: Part[], part: Part): Part[] {
+    const start = parts.indexOf(part) + 1;
+    let end = start;
+    while (end < parts.length && parts[end].sentence <= part.sentence + 1) end++;
+    return parts.slice(start, end);
+}
+
+/** Los "pero" que siguen a `part`, en la misma oración o al empezar la siguiente. "Pero si no podés, avisame" no cuenta. */
+export function correctionsOf(parts: Part[], part: Part): Part[] {
+    const next = partsAfter(parts, part);
+    const following = next.find(({ sentence }) => sentence > part.sentence);
+    return next.filter((other) => corrects(other) && (other.sentence === part.sentence || other === following));
+}

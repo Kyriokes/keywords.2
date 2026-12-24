@@ -240,6 +240,54 @@ describe("classifyReply", () => {
         ]);
     });
 
+    it("no haber elegido a nadie todavía no es un rechazo", () => {
+        kinds([
+            ["We haven't selected anyone for the position. I should have news for you on Friday.", "UNKNOWN"],
+            ["We haven't chosen a candidate for the role. The hiring manager is away and we expect to decide next week.", "UNKNOWN"],
+            ["Finalists haven't been chosen. We expect to decide next week.", "UNKNOWN"],
+            ["Todavía no elegimos a nadie.", "UNKNOWN"],
+            ["No se eligió a los finalistas.", "UNKNOWN"],
+            ["You haven't been selected for the role.", "REJECTION"],
+            ["We haven't selected you for this role.", "REJECTION"],
+        ]);
+    });
+
+    it("un plazo es una demora; \"por el momento\", según lo que sigue", () => {
+        kinds([
+            ["No vamos a poder avanzar con tu proceso antes de las fiestas. Te escribo en enero.", "UNKNOWN"],
+            ["No vamos a poder continuar con tu proceso este mes. En febrero te escribo.", "UNKNOWN"],
+            ["Por ahora no vamos a poder avanzar con tu proceso. Apenas aprueben el presupuesto te aviso.", "UNKNOWN"],
+            ["We can't move forward with your application this month. I'll write to you in January.", "UNKNOWN"],
+            ["We can't proceed with your application at the moment because the team is at an offsite. I'll update you on Monday.", "UNKNOWN"],
+            ["Por el momento no avanzaremos con tu postulación. ¡Muchos éxitos!", "REJECTION"],
+            ["We will not be moving forward at this time. We wish you the best.", "REJECTION"],
+            ["Perdón la demora por las fiestas, no vamos a avanzar con tu postulación.", "REJECTION"],
+        ]);
+    });
+
+    it("después de un rechazo, un \"pero\" que no es una cortesía puede ser otro puesto", () => {
+        kinds([
+            ["La posición fue cubierta, pero tenemos algo similar en otro equipo y quiero presentarte.", "UNKNOWN"],
+            ["The role has been filled, but something similar just opened up on another team and I think you'd be great for it.", "UNKNOWN"],
+            ["Para Ventas eligieron a otra persona, pero Germán te quiere sumar a Postventa.", "UNKNOWN"],
+            ["Aunque no quedaste para Backend, el equipo de Data pidió tu CV.", "UNKNOWN"],
+            ["Eligieron a otra persona, pero les encantó tu perfil para el equipo de Riesgos.", "UNKNOWN"],
+            ["Eligieron a otra persona, pero nos encantó conocerte.", "REJECTION"],
+            ["We have decided to go with another candidate, but it was a very close call.", "REJECTION"],
+            ["La posición ya fue cubierta, pero guardamos tu CV para futuras búsquedas.", "REJECTION"],
+        ]);
+    });
+
+    it("\"no avanzamos\" con lo que buscan es un rechazo, y quedar en la base de datos no es seguir", () => {
+        kinds([
+            ["Finalmente no avanzamos con tu perfil porque buscan alguien con más seniority.", "REJECTION"],
+            ["Finalmente no avanzamos con tu candidatura. El cliente prefirió un perfil más técnico.", "REJECTION"],
+            ["We have not moved forward with your application. The team was looking for more hands-on experience.", "REJECTION"],
+            ["Unfortunately you were not selected. Your resume remains in our database for twelve months.", "REJECTION"],
+            ["We also interviewed internal candidates and have decided to move forward with someone else.", "REJECTION"],
+        ]);
+    });
+
     it("nombrar la entrevista o el CV no alcanza: tiene que haber un día o un pedido", () => {
         kinds([
             ["La entrevista será el paso siguiente a la revisión de los CV.", "UNKNOWN"],
@@ -565,6 +613,7 @@ describe("con textos armados para colgarlo", () => {
         "pleased to offer ", "te esperamos ", "te enviaremos ", "candidatos ", "after ", "completa ", "\u200b", "\r", "1. ", "ay. ", "but ", "si te parece ", "entrevista pero ",
         "sr. ", "apenas ", "te estamos ", "tu perfil ", "you are ", "no longer ", "position closed ", "no avanzamos con tu proceso ", "por las ", "terminada la etapa de ", "ano ", "your ",
         "gracias por la ", "la semana ", "have not moved forward ",
+        "no quedaste. pero a b c d ", "aunque no quedaste, a b c. ", "por ahora ", "looking for a b c ",
     ];
     // Muchas postulaciones, como las de alguien que lleva años
     const many = Array.from({ length: LIMITS.applicationsPerProfile }, (_, index) => ({ id: `${index}`, company: `Acme Backend ${index % 900}`, jobTitle: `Backend Developer ${index}` }));
