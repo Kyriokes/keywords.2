@@ -17,7 +17,7 @@ export interface FollowUpView {
     today: FollowUpList;
     /** Las que todavía no: solo cuántas son y cuándo toca la próxima, si a alguna le queda un mensaje por mandar. */
     waiting: { count: number; nextDueAt: string | null };
-    /** Las que ya no conviene insistir. */
+    /** Las que ya no conviene escribir. */
     cold: FollowUpList;
 }
 

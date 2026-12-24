@@ -3,13 +3,15 @@
 // Solo calcula: nada se envía solo.
 
 /**
- * Los plazos, en días. Los "overdue" y "cold" son la edad de una respuesta o una entrevista sin ningún mensaje
- * nuestro: desde ahí deja de ser urgente, y más adelante ya no vale la pena escribir.
+ * Los plazos, en días. Los "overdue" y "cold" de cada caso son la edad del envío, la respuesta o la entrevista sin
+ * ningún mensaje nuestro: desde ahí deja de ser urgente, y más adelante ya no vale la pena escribir. `followUpCold`
+ * es la edad del primer mensaje cuando no hubo un segundo.
  */
 export const CADENCE = {
     appliedFirst: 7,
     appliedNext: 7,
     appliedMax: 2,
+    appliedCold: 30,
     replyFirst: 1,
     replyNext: 3,
     replyOverdue: 14,
@@ -17,6 +19,7 @@ export const CADENCE = {
     interviewThanks: 1,
     interviewOverdue: 7,
     interviewCold: 30,
+    followUpCold: 30,
 } as const;
 
 /** En orden: de lo que más apura a lo que menos. */
@@ -64,8 +67,8 @@ interface Plan {
 }
 
 const PLANS = {
-    // Sin respuesta nunca es urgente, y el primer mensaje no caduca: se enfría recién con los dos enviados
-    silence: { first: CADENCE.appliedFirst, next: CADENCE.appliedNext, urgentBefore: 0, coldFrom: Infinity },
+    // Sin respuesta nunca es urgente
+    silence: { first: CADENCE.appliedFirst, next: CADENCE.appliedNext, urgentBefore: 0, coldFrom: CADENCE.appliedCold },
     reply: { first: CADENCE.replyFirst, next: CADENCE.replyNext, urgentBefore: CADENCE.replyOverdue, coldFrom: CADENCE.replyCold },
     // Después del agradecimiento se insiste con la misma frecuencia que sin respuesta
     interview: { first: CADENCE.interviewThanks, next: CADENCE.appliedNext, urgentBefore: CADENCE.interviewOverdue, coldFrom: CADENCE.interviewCold },
@@ -110,14 +113,15 @@ export function followUpState(
     const followUps = timesOf((event) => event.type === "FOLLOW_UP").filter((time) => time > fact);
     const count = followUps.length;
 
-    const due = count === 0 ? (fact === -Infinity ? sent : fact) + plan.first * DAY_MS : latest(followUps) + plan.next * DAY_MS;
+    // Se mide desde el último mensaje nuestro o, si no hubo ninguno, desde lo que hizo la empresa (o el envío)
+    const since = count > 0 ? latest(followUps) : lastFact === null ? sent : fact;
+    const age = (now.getTime() - since) / DAY_MS;
+    const due = since + (count === 0 ? plan.first : plan.next) * DAY_MS;
     const exhausted = count >= CADENCE.appliedMax;
-    // Los días que lleva sin contestar; solo pesan mientras no se haya mandado nada
-    const age = count === 0 && fact !== -Infinity ? (now.getTime() - fact) / DAY_MS : null;
     let urgency: Urgency = "WAITING";
     if (now.getTime() >= due) {
-        if (exhausted || (age !== null && age >= plan.coldFrom)) urgency = "COLD";
-        else urgency = age !== null && age < plan.urgentBefore ? "URGENT" : "OVERDUE";
+        if (exhausted || age >= (count === 0 ? plan.coldFrom : CADENCE.followUpCold)) urgency = "COLD";
+        else urgency = count === 0 && age < plan.urgentBefore ? "URGENT" : "OVERDUE";
     }
 
     return {

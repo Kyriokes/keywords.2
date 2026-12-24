@@ -6,6 +6,7 @@ vi.mock("@/lib/prisma", () => ({ default: db }));
 
 import { LIMITS } from "@/lib/validation";
 import { findFollowUps } from "./followUpQuery";
+import { groupFollowUps } from "./followUpView";
 
 const NOW = new Date("2026-12-24T12:00:00.000Z");
 const ago = (days: number) => new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000);
@@ -52,5 +53,16 @@ describe("findFollowUps", () => {
             state: { urgency: "OVERDUE", count: 0, dueAt: ago(2).toISOString(), daysSinceApplied: 9, lastFact: null, daysSinceFact: null },
         });
         expect(items[1]).toMatchObject({ id: "b", closable: true, state: { urgency: "COLD", count: 2, dueAt: null } });
+    });
+
+    it("quien nunca anotó un seguimiento no ve sus enviadas de hace meses para seguir hoy: van a las frías y se cierran juntas", async () => {
+        db.jobApplication.findMany.mockResolvedValue([61, 90, 150, 300].map((days) => row(`hace-${days}`, "APPLIED", days)));
+
+        const view = groupFollowUps(await findFollowUps("profile-1", NOW));
+
+        expect(view.today.total).toBe(0);
+        expect(view.waiting.count).toBe(0);
+        expect(view.cold.total).toBe(4);
+        expect(view.cold.items.every((item) => item.closable)).toBe(true);
     });
 });

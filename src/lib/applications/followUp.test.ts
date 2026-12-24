@@ -26,7 +26,19 @@ describe("sin respuesta de la empresa", () => {
         expect(at(applied(), 6)).toEqual(["WAITING", 0, 7]);
         expect(at(applied(), 7, -1)).toEqual(["WAITING", 0, 7]);
         expect(at(applied(), 7)).toEqual(["OVERDUE", 0, 7]);
-        expect(at(applied(), 30)).toEqual(["OVERDUE", 0, 7]);
+    });
+
+    it("sin ningún mensaje, a los 30 días del envío se enfría", () => {
+        expect(at(applied(), 30, -1)).toEqual(["OVERDUE", 0, 7]);
+        expect(at(applied(), 30)).toEqual(["COLD", 0, null]);
+        expect(at(applied(), 200)).toEqual(["COLD", 0, null]);
+    });
+
+    it("con uno solo, a los 30 días de ese mensaje se enfría, aunque se haya mandado tarde", () => {
+        expect(at(applied(followUp(9)), 39, -1)).toEqual(["OVERDUE", 1, 16]);
+        expect(at(applied(followUp(9)), 39)).toEqual(["COLD", 1, null]);
+        expect(at(applied(followUp(100)), 106)).toEqual(["WAITING", 1, 107]);
+        expect(at(applied(followUp(100)), 130)).toEqual(["COLD", 1, null]);
     });
 
     it("el segundo vence a los 7 días del primero", () => {
@@ -67,6 +79,12 @@ describe("con una respuesta de la empresa", () => {
     it("contestada, el siguiente vence a los 3 días", () => {
         expect(at(applied(reply(10), followUp(11)), 13)).toEqual(["WAITING", 1, 14]);
         expect(at(applied(reply(10), followUp(11)), 14)).toEqual(["OVERDUE", 1, 14]);
+    });
+
+    it("contestada una vez, a los 30 días de ese mensaje se enfría, salvo que vuelvan a responder", () => {
+        expect(at(applied(reply(10), followUp(11)), 41, -1)).toEqual(["OVERDUE", 1, 14]);
+        expect(at(applied(reply(10), followUp(11)), 41)).toEqual(["COLD", 1, null]);
+        expect(at(applied(reply(10), followUp(11), reply(40)), 41)).toEqual(["URGENT", 0, 41]);
     });
 
     it("con 2 enviados y 3 días más, se enfría", () => {
@@ -127,6 +145,11 @@ describe("en entrevista", () => {
         expect(at(interview(arrived, followUp(11)), 18)).toEqual(["OVERDUE", 1, 18]);
         expect(at(interview(arrived, followUp(11), followUp(18)), 24)).toEqual(["WAITING", 2, null]);
         expect(at(interview(arrived, followUp(11), followUp(18)), 25)).toEqual(["COLD", 2, null]);
+    });
+
+    it("con un solo mensaje, a los 30 días de ese mensaje se enfría", () => {
+        expect(at(interview(arrived, followUp(11)), 41, -1)).toEqual(["OVERDUE", 1, 18]);
+        expect(at(interview(arrived, followUp(11)), 41)).toEqual(["COLD", 1, null]);
     });
 
     it("manda la última vez que llegó a entrevista", () => {
@@ -225,8 +248,8 @@ describe("cerrar de a varias las que nadie contestó", () => {
 
 it("las constantes dicen la cadencia, y las urgencias van de la que más apura a la que menos", () => {
     expect(CADENCE).toEqual({
-        appliedFirst: 7, appliedNext: 7, appliedMax: 2, replyFirst: 1, replyNext: 3, interviewThanks: 1,
-        replyOverdue: 14, replyCold: 30, interviewOverdue: 7, interviewCold: 30,
+        appliedFirst: 7, appliedNext: 7, appliedMax: 2, appliedCold: 30, replyFirst: 1, replyNext: 3, interviewThanks: 1,
+        replyOverdue: 14, replyCold: 30, interviewOverdue: 7, interviewCold: 30, followUpCold: 30,
     });
     expect(URGENCIES).toEqual(["URGENT", "OVERDUE", "WAITING", "COLD"]);
 });

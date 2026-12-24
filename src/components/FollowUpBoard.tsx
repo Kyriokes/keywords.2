@@ -201,7 +201,7 @@ function CardList({ list, children }: { list: FollowUpList; children: (item: Fol
     )
 }
 
-/** Las que ya no conviene insistir, plegadas. Las que llevan mucho sin movimiento se pueden cerrar juntas. */
+/** Las que ya no conviene escribir, plegadas. Las que llevan mucho sin movimiento se pueden cerrar juntas. */
 function ColdList({ list, onDone }: { list: FollowUpList; onDone: () => void }) {
     const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
     const [busy, startTransition] = useTransition()
@@ -244,7 +244,7 @@ function ColdList({ list, onDone }: { list: FollowUpList; onDone: () => void }) 
 
     return (
         <details className="rounded-lg border p-4">
-            <summary className="cursor-pointer text-sm font-medium">Frías ({list.total}): ya no conviene insistir</summary>
+            <summary className="cursor-pointer text-sm font-medium">Frías ({list.total}): ya no conviene escribir</summary>
             <div className="mt-4 space-y-3">
                 {canBulkClose && (
                     <div className="flex flex-wrap items-center justify-between gap-2 text-sm">

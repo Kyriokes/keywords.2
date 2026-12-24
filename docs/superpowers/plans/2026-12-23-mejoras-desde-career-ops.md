@@ -587,7 +587,7 @@ export interface FollowUpState { urgency: Urgency; count: number; dueAt: Date | 
 export function followUpState(app: { status: string; appliedAt: Date | null; events: { type: string; occurredAt: Date }[] }, now: Date): FollowUpState | null;
 ```
 
-**Reglas:** 7 días después del envío, el primero; 7 días después, el segundo; con 2 enviados y 7 días más, `COLD`. Hubo respuesta sin contestar (evento `REPLY`): `URGENT` al día siguiente. Entrevista sin seguimiento: `URGENT` al día siguiente, como agradecimiento. Orden: `URGENT`, `OVERDUE`, `WAITING`, `COLD`.
+**Reglas:** 7 días después del envío, el primero; 7 días después, el segundo; con 2 enviados y 7 días más, `COLD`. También se enfría a los 30 días del envío sin ningún seguimiento, y a los 30 del primero si no hubo un segundo. Hubo respuesta sin contestar (evento `REPLY`): `URGENT` al día siguiente. Entrevista sin seguimiento: `URGENT` al día siguiente, como agradecimiento. Orden: `URGENT`, `OVERDUE`, `WAITING`, `COLD`.
 
 **Estado nuevo `NO_RESPONSE` ("Sin respuesta"):** desde `APPLIED`; vuelve a `APPLIED`, `INTERVIEW` o `REJECTED`. Es una enviada: entra en `SENT_STATUSES` de `transitions.ts` y en los conjuntos `APPLIED` y `APPROVED` de `searchStats.ts`. No cuenta para el tope por empresa, igual que `REJECTED`. Antes de darlo por terminado, revisar cada resultado de `grep -rn '"REJECTED"' src`.
 
