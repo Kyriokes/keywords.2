@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import type { FollowUpItem, FollowUpItemState } from "./followUpQuery";
+import { FOLLOW_UP_LIST_SIZE, followUpText, groupFollowUps } from "./followUpView";
+
+const state = (overrides: Partial<FollowUpItemState> = {}): FollowUpItemState => ({
+    urgency: "OVERDUE",
+    count: 0,
+    dueAt: "2026-12-20T12:00:00.000Z",
+    daysSinceApplied: 9,
+    lastFact: null,
+    daysSinceFact: null,
+    ...overrides,
+});
+
+const item = (id: string, overrides: Partial<FollowUpItemState> = {}): FollowUpItem => ({
+    id,
+    jobTitle: "Backend Developer",
+    company: "Acme",
+    link: null,
+    status: "APPLIED",
+    appliedAt: "2026-12-13T12:00:00.000Z",
+    contactEmail: null,
+    closable: false,
+    state: state(overrides),
+});
+
+describe("followUpText", () => {
+    it("sin respuesta, dice cuándo se envió y cuántas veces se escribió", () => {
+        expect(followUpText(state())).toBe("Enviada hace 9 días, sin respuesta.");
+        expect(followUpText(state({ count: 1, daysSinceApplied: 16 }))).toBe("Enviada hace 16 días, sin respuesta. Ya escribiste una vez.");
+        expect(followUpText(state({ count: 2, daysSinceApplied: 30, urgency: "COLD", dueAt: null }))).toBe(
+            "Enviada hace 30 días, sin respuesta. Ya escribiste 2 veces."
+        );
+    });
+
+    it("con una respuesta sin contestar, dice hace cuánto llegó", () => {
+        const reply = { lastFact: "REPLY", urgency: "URGENT" } as const;
+        expect(followUpText(state({ ...reply, daysSinceFact: 1 }))).toBe("Te respondieron hace 1 día y no anotaste que contestaste.");
+        expect(followUpText(state({ ...reply, daysSinceFact: 3 }))).toBe("Te respondieron hace 3 días y no anotaste que contestaste.");
+        expect(followUpText(state({ ...reply, daysSinceFact: 6, count: 1 }))).toBe("Te respondieron hace 6 días. Ya escribiste una vez.");
+    });
+
+    it("en entrevista propone agradecer, sin dar por hecho que ya fue ni cuándo", () => {
+        const interview = { lastFact: "INTERVIEW", daysSinceFact: 2 } as const;
+        expect(followUpText(state({ ...interview, urgency: "URGENT" }))).toBe("¿Ya tuviste la entrevista? Buen momento para agradecer.");
+        expect(followUpText(state({ ...interview, count: 1 }))).toBe("En entrevista, sin novedades anotadas. Ya escribiste una vez.");
+        expect(followUpText(state({ ...interview, urgency: "COLD", dueAt: null }))).toBe("En entrevista, sin novedades anotadas.");
+    });
+});
+
+describe("groupFollowUps", () => {
+    it("para seguir son las urgentes y las vencidas; las que esperan y las frías van aparte", () => {
+        const view = groupFollowUps([
+            item("espera-2", { urgency: "WAITING", dueAt: "2026-12-29T12:00:00.000Z" }),
+            item("fria", { urgency: "COLD", dueAt: null }),
+            item("vencida"),
+            item("espera-1", { urgency: "WAITING", dueAt: "2026-12-26T12:00:00.000Z" }),
+            item("espera-sin-fecha", { urgency: "WAITING", count: 2, dueAt: null }),
+            item("urgente", { urgency: "URGENT" }),
+        ]);
+
+        expect(view.today.items.map(({ id }) => id)).toEqual(["urgente", "vencida"]);
+        expect(view.today.total).toBe(2);
+        expect(view.waiting).toEqual({ count: 3, nextDueAt: "2026-12-26T12:00:00.000Z" });
+        expect(view.cold.items.map(({ id }) => id)).toEqual(["fria"]);
+    });
+
+    it("sin fecha próxima cuando ninguna de las que esperan la tiene", () => {
+        expect(groupFollowUps([]).waiting).toEqual({ count: 0, nextDueAt: null });
+        expect(groupFollowUps([item("a", { urgency: "WAITING", count: 2, dueAt: null })]).waiting).toEqual({ count: 1, nextDueAt: null });
+    });
+
+    it("entre las vencidas, primero aquellas en las que la empresa hizo algo y después las más recientes", () => {
+        const view = groupFollowUps([
+            item("vieja", { dueAt: "2026-06-01T12:00:00.000Z" }),
+            item("reciente", { dueAt: "2026-12-22T12:00:00.000Z" }),
+            item("respondida", { dueAt: "2026-12-01T12:00:00.000Z", lastFact: "REPLY", daysSinceFact: 20 }),
+        ]);
+
+        expect(view.today.items.map(({ id }) => id)).toEqual(["respondida", "reciente", "vieja"]);
+    });
+
+    it("con cientos manda una parte de cada lista y el total de verdad", () => {
+        const many = Array.from({ length: 300 }, (_, index) => [item(`v${index}`), item(`f${index}`, { urgency: "COLD", dueAt: null })]).flat();
+
+        const view = groupFollowUps(many);
+
+        expect(view.today).toMatchObject({ total: 300 });
+        expect(view.today.items).toHaveLength(FOLLOW_UP_LIST_SIZE);
+        expect(view.cold).toMatchObject({ total: 300 });
+        expect(view.cold.items).toHaveLength(FOLLOW_UP_LIST_SIZE);
+    });
+});

@@ -607,10 +607,10 @@ export async function recordFollowUp(id: string, note?: string): Promise<ActionR
 export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ closed: number }>>;
 ```
 
-- [ ] Tests: solo postulaciones propias; `recordFollowUp` guarda un `FOLLOW_UP` y no cambia el estado; dos clics seguidos guardan uno solo (nada nuevo si hay uno de hace menos de 10 minutos).
-- [ ] `closeWithoutReply` cierra solo `APPLIED` con más de 60 días desde el último movimiento, y solo las que el usuario vio y tildó. Test: una con respuesta, entrevista o seguimiento de los últimos 60 días no se cierra.
-- [ ] UI: "Para seguir (3)" arriba de las enviadas. Cada una con "Enviada hace 9 días", "Preparar mensaje", "Ya escribí", "Me respondieron" y "Dar por cerrada". Vacío: "Nada para seguir hoy." Las frías van plegadas.
-- [ ] Commit: `feat(postular): sección "Para seguir"`
+- [x] Tests: solo postulaciones propias; `recordFollowUp` guarda un `FOLLOW_UP` y no cambia el estado; dos clics seguidos guardan uno solo (nada nuevo si hay uno de hace menos de 10 minutos).
+- [x] `closeWithoutReply` cierra solo `APPLIED` con más de 60 días desde el último movimiento, y solo las que el usuario vio y tildó. Test: una con respuesta, entrevista o seguimiento de los últimos 60 días no se cierra.
+- [x] UI: "Para seguir (3)" arriba de las enviadas. Cada una con "Enviada hace 9 días", "Preparar mensaje", "Ya escribí", "Me respondieron" y "Dar por cerrada". Vacío: "Nada para seguir hoy." Las frías van plegadas. ("Preparar mensaje" llega con la 4.4.)
+- [x] Commit: `feat(postular): sección "Para seguir"`
 
 ### Task 4.4: Borrador del mensaje
 

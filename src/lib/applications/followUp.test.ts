@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CADENCE, URGENCIES, followUpState } from "./followUp";
+import { CADENCE, CLOSE_AFTER_DAYS, URGENCIES, canCloseWithoutReply, followUpState } from "./followUp";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SENT = new Date("2026-11-02T10:00:00.000Z");
@@ -177,6 +177,49 @@ describe("fechas", () => {
         // Un envío cargado a mano queda a las 12:00 UTC, aunque la respuesta se anote a la mañana
         const answered: Event = { type: "REPLY", status: null, occurredAt: new Date("2026-11-02T08:00:00.000Z"), approximate: false };
         expect(followUpState(applied(answered), day(1))).toMatchObject({ urgency: "URGENT" });
+    });
+});
+
+describe("qué fue lo último que hizo la empresa", () => {
+    const fact = (app: Parameters<typeof followUpState>[0], days: number) => {
+        const state = followUpState(app, day(days));
+        return state && [state.lastFact, state.daysSinceFact];
+    };
+
+    it("nada, una respuesta o la entrevista, con los días que pasaron", () => {
+        expect(fact(applied(followUp(7)), 9)).toEqual([null, null]);
+        expect(fact(applied(reply(10), followUp(11)), 15)).toEqual(["REPLY", 5]);
+        expect(fact(interview(statusEvent("INTERVIEW", 10)), 13)).toEqual(["INTERVIEW", 3]);
+        expect(fact(interview(statusEvent("INTERVIEW", 10), reply(12)), 13)).toEqual(["REPLY", 1]);
+    });
+
+    it("sin fecha observada de la entrevista no dice hace cuánto fue", () => {
+        expect(fact(interview(), 13)).toEqual(["INTERVIEW", null]);
+        expect(fact(interview(statusEvent("INTERVIEW", 10, true)), 13)).toEqual(["INTERVIEW", null]);
+    });
+});
+
+describe("cerrar de a varias las que nadie contestó", () => {
+    it("solo una enviada, con más de 60 días desde el último movimiento", () => {
+        expect(CLOSE_AFTER_DAYS).toBe(60);
+        expect(canCloseWithoutReply(applied(), day(60))).toBe(false);
+        expect(canCloseWithoutReply(applied(), day(60, 1))).toBe(true);
+    });
+
+    it.each([
+        ["un seguimiento", followUp(30)],
+        ["una respuesta", reply(30)],
+        ["una entrevista corregida", statusEvent("INTERVIEW", 30)],
+    ])("%s cuenta como movimiento", (_, event) => {
+        expect(canCloseWithoutReply(applied(event), day(90))).toBe(false);
+        expect(canCloseWithoutReply(applied(event), day(90, 1))).toBe(true);
+    });
+
+    it("ninguna en otro estado ni sin fecha de envío", () => {
+        for (const status of ["INTERVIEW", "REJECTED", "NO_RESPONSE", "SAVED", "READY"]) {
+            expect(canCloseWithoutReply({ status, appliedAt: SENT, events: [] }, day(200)), status).toBe(false);
+        }
+        expect(canCloseWithoutReply({ status: "APPLIED", appliedAt: null, events: [] }, day(200))).toBe(false);
     });
 });
 

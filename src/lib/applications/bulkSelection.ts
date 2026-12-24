@@ -47,8 +47,8 @@ export function bulkApprovalDescription(minScore: number, selection: BulkSelecti
 }
 
 /**
- * Los ids que manda el navegador al aprobar por match: una lista no vacía, de textos cortos y no más larga que
- * lo que la cola muestra. Devuelve los ids sin repetir, o null si el pedido no tiene esa forma.
+ * Los ids que manda el navegador al aprobar por match o al cerrar de a varias: una lista no vacía, de textos cortos
+ * y no más larga que lo que la cola muestra. Devuelve los ids sin repetir, o null si el pedido no tiene esa forma.
  */
 export function parseBulkApprovalIds(value: unknown): string[] | null {
     if (!Array.isArray(value) || value.length === 0 || value.length > QUEUE_PAGE_SIZE) return null;

@@ -1,9 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { getFollowUps } from "@/actions/follow-up-actions";
 import { getJobSearchSettings } from "@/actions/job-search-actions";
 import { getQueue } from "@/actions/queue-actions";
+import { FollowUpBoard } from "@/components/FollowUpBoard";
 import { JobSearchPanel } from "@/components/JobSearchPanel";
 import { QueueBoard } from "@/components/QueueBoard";
+import { groupFollowUps } from "@/lib/applications/followUpView";
+import { isSentStatus } from "@/lib/applications/transitions";
 
 export const metadata: Metadata = { title: "Cola de postulaciones" };
 
@@ -11,7 +15,9 @@ export const metadata: Metadata = { title: "Cola de postulaciones" };
 export const maxDuration = 120;
 
 export default async function QueuePage() {
-    const [queue, searchSettings] = await Promise.all([getQueue(), getJobSearchSettings()]);
+    const [queue, searchSettings, followUps] = await Promise.all([getQueue(), getJobSearchSettings(), getFollowUps()]);
+    // Sin ninguna enviada la sección no tiene sentido; con todas ya respondidas dice que no hay nada para seguir
+    const hasSent = followUps.length > 0 || queue.submitted.some((item) => isSentStatus(item.status));
 
     return (
         <div className="container mx-auto max-w-4xl space-y-8 px-4 py-8">
@@ -36,6 +42,7 @@ export default async function QueuePage() {
                 </p>
             </div>
             <JobSearchPanel initial={searchSettings} />
+            {hasSent && <FollowUpBoard view={groupFollowUps(followUps)} />}
             <QueueBoard initial={queue} />
         </div>
     );

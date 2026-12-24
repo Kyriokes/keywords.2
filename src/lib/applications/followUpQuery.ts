@@ -1,0 +1,56 @@
+import "server-only";
+
+import prisma from "@/lib/prisma";
+import { LIMITS } from "@/lib/validation";
+import { FOLLOW_UP_STATUSES, canCloseWithoutReply, followUpState, type FollowUpState } from "./followUp";
+
+/** El estado del seguimiento como viaja al navegador: con la fecha en texto ISO. */
+export type FollowUpItemState = Omit<FollowUpState, "dueAt"> & { dueAt: string | null };
+
+export interface FollowUpItem {
+    id: string;
+    jobTitle: string;
+    company: string | null;
+    link: string | null;
+    status: string;
+    appliedAt: string;
+    /** Todavía no se guardan contactos: siempre null. */
+    contactEmail: string | null;
+    /** Si se puede cerrar junto con otras (canCloseWithoutReply). El servidor lo vuelve a comprobar al cerrar. */
+    closable: boolean;
+    state: FollowUpItemState;
+}
+
+/**
+ * Las postulaciones del perfil que llevan seguimiento, cada una con su estado. Es una sola lectura con el tope de
+ * postulaciones por perfil y sin los textos largos (descripción, carta, notas): el estado sale del historial, así
+ * que no se puede filtrar en la base. Lo que llega al navegador lo recorta `groupFollowUps`.
+ */
+export async function findFollowUps(profileId: string, now: Date): Promise<FollowUpItem[]> {
+    const applications = await prisma.jobApplication.findMany({
+        where: { profileId, status: { in: [...FOLLOW_UP_STATUSES] }, appliedAt: { not: null } },
+        orderBy: [{ appliedAt: "desc" }, { id: "asc" }],
+        take: LIMITS.applicationsPerProfile,
+        select: {
+            id: true,
+            jobTitle: true,
+            company: true,
+            link: true,
+            status: true,
+            appliedAt: true,
+            events: { select: { type: true, status: true, occurredAt: true, approximate: true } },
+        },
+    });
+
+    return applications.flatMap(({ events, appliedAt, ...app }) => {
+        const state = followUpState({ status: app.status, appliedAt, events }, now);
+        if (!state || !appliedAt) return [];
+        return {
+            ...app,
+            appliedAt: appliedAt.toISOString(),
+            contactEmail: null,
+            closable: canCloseWithoutReply({ status: app.status, appliedAt, events }, now),
+            state: { ...state, dueAt: state.dueAt?.toISOString() ?? null },
+        };
+    });
+}

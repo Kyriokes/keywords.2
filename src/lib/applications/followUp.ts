@@ -23,6 +23,9 @@ export const CADENCE = {
 export const URGENCIES = ["URGENT", "OVERDUE", "WAITING", "COLD"] as const;
 export type Urgency = (typeof URGENCIES)[number];
 
+/** Lo que hizo la empresa: contestó o llamó a entrevista. */
+export type CompanyFact = "REPLY" | "INTERVIEW";
+
 export interface FollowUpState {
     /** URGENT: hubo respuesta o entrevista hace poco. OVERDUE: ya toca. WAITING: todavía no. COLD: no insistas. */
     urgency: Urgency;
@@ -31,9 +34,23 @@ export interface FollowUpState {
     /** Cuándo toca escribir el próximo mensaje. null si no queda ninguno por mandar o si ya está fría. */
     dueAt: Date | null;
     daysSinceApplied: number;
+    /** Lo último que hizo la empresa, desde donde se mide todo; null si todavía no hubo nada. */
+    lastFact: CompanyFact | null;
+    /** Días desde que se anotó `lastFact`; null si no hubo nada o si la fecha de la entrevista no se observó. */
+    daysSinceFact: number | null;
 }
 
+/** Para cerrar de a varias: las que llevan más de estos días sin ningún movimiento. */
+export const CLOSE_AFTER_DAYS = 60;
+
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Los estados que llevan seguimiento: enviadas que siguen abiertas. */
+export const FOLLOW_UP_STATUSES = ["APPLIED", "INTERVIEW"] as const;
+
+export function isFollowUpStatus(status: string): status is (typeof FOLLOW_UP_STATUSES)[number] {
+    return (FOLLOW_UP_STATUSES as readonly string[]).includes(status);
+}
 
 interface Plan {
     /** Días desde el hecho de la empresa (o desde el envío) hasta el primer mensaje. */
@@ -69,7 +86,7 @@ export function followUpState(
     now: Date
 ): FollowUpState | null {
     const { status, appliedAt } = app;
-    if ((status !== "APPLIED" && status !== "INTERVIEW") || !appliedAt) return null;
+    if (!isFollowUpStatus(status) || !appliedAt) return null;
     const sent = appliedAt.getTime();
     // Lo anterior al envío no cuenta. Se compara por día: un envío cargado con fecha queda a las 12:00 UTC, y lo
     // que se anota ese mismo día a la mañana es posterior aunque la hora diga lo contrario
@@ -86,8 +103,10 @@ export function followUpState(
 
     // Manda lo último que hizo la empresa
     const fact = Math.max(replyAt, interviewAt);
+    const lastFact: CompanyFact | null = fact === -Infinity ? null : fact === interviewAt ? "INTERVIEW" : "REPLY";
+    const undated = lastFact === "INTERVIEW" && !observed;
     const plan: Plan =
-        fact === -Infinity ? PLANS.silence : fact !== interviewAt ? PLANS.reply : observed ? PLANS.interview : PLANS.undatedInterview;
+        lastFact === null ? PLANS.silence : lastFact === "REPLY" ? PLANS.reply : undated ? PLANS.undatedInterview : PLANS.interview;
     const followUps = timesOf((event) => event.type === "FOLLOW_UP").filter((time) => time > fact);
     const count = followUps.length;
 
@@ -105,6 +124,26 @@ export function followUpState(
         urgency,
         count,
         dueAt: exhausted || urgency === "COLD" ? null : new Date(due),
-        daysSinceApplied: Math.max(0, Math.floor((now.getTime() - sent) / DAY_MS)),
+        daysSinceApplied: daysBetween(sent, now),
+        lastFact,
+        daysSinceFact: lastFact === null || undated ? null : daysBetween(fact, now),
     };
+}
+
+/** Períodos completos de 24 horas desde `from`, nunca negativos. */
+function daysBetween(from: number, now: Date): number {
+    return Math.max(0, Math.floor((now.getTime() - from) / DAY_MS));
+}
+
+/**
+ * Si se puede cerrar junto con otras como "Sin respuesta": enviada, y con más de CLOSE_AFTER_DAYS días desde el
+ * último movimiento (el envío o cualquier cosa del historial). De a una el usuario cierra la que quiera.
+ */
+export function canCloseWithoutReply(
+    app: { status: string; appliedAt: Date | null; events: { occurredAt: Date }[] },
+    now: Date
+): boolean {
+    if (app.status !== "APPLIED" || !app.appliedAt) return false;
+    const lastMovement = app.events.reduce((max, event) => Math.max(max, event.occurredAt.getTime()), app.appliedAt.getTime());
+    return now.getTime() - lastMovement > CLOSE_AFTER_DAYS * DAY_MS;
 }

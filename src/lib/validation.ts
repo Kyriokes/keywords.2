@@ -43,6 +43,8 @@ export const LIMITS = {
     preferenceValue: 80,
     skipDetail: 200,
     maxPerCompanyPerMonth: 10,
+    /** Lo que el usuario anota al decir que le escribió a la empresa. */
+    followUpNote: 500,
 } as const;
 
 /** Resultado de las server actions cuyos errores esperados se muestran al usuario. */
@@ -336,6 +338,15 @@ export const skipReasonSchema = z.object({
     reason: z.enum(SKIP_REASONS).optional(),
     detail: z.string().trim().max(LIMITS.skipDetail).optional(),
 });
+
+/** Nota opcional de un seguimiento: sin espacios de más, y null si quedó vacía. */
+export const followUpNoteSchema = z
+    .string()
+    .overwrite(withoutNul)
+    .trim()
+    .max(LIMITS.followUpNote, `La nota supera el máximo de ${LIMITS.followUpNote} caracteres.`)
+    .optional()
+    .transform((value) => value || null);
 
 /** Idiomas en los que el usuario puede tener su CV; `/postular` elige el del idioma de la oferta. */
 export const CV_LANGUAGES = ["en", "es"] as const;

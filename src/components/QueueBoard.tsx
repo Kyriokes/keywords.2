@@ -425,6 +425,14 @@ function QueueList({
 export function QueueBoard({ initial }: { initial: QueueData }) {
     const [pending, setPending] = useState(initial.pending)
     const [submitted, setSubmitted] = useState(initial.submitted)
+    // La página vuelve a mandar la cola después de cada cambio, también de los que se hacen en "Para seguir":
+    // se toma esa lista en vez de seguir mostrando la de cuando se abrió
+    const [shown, setShown] = useState(initial)
+    if (shown !== initial) {
+        setShown(initial)
+        setPending(initial.pending)
+        setSubmitted(initial.submitted)
+    }
 
     const skipItem: OnSkip = async (item, reason, detail) => {
         try {
