@@ -33,10 +33,12 @@ interface Recognized {
     summary: string
 }
 
-/** Una respuesta recién anotada, que todavía se puede deshacer. */
+/** Una respuesta recién anotada. */
 export interface JustSaved {
     applicationId: string
     replyId: string
+    /** false si ya estaba y después pasó otra cosa: no se puede deshacer. */
+    canUndo: boolean
     text: string
 }
 
@@ -133,8 +135,8 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
                 if (result.ok) {
                     // Lo dice el aviso con "Deshacer", que se queda más que un toast
                     reset()
-                    const { replyId, alreadySaved } = result.data
-                    onDone({ applicationId: application.id, replyId, text: savedReplyText(choice, application, alreadySaved) })
+                    const { replyId, alreadySaved, canUndo } = result.data
+                    onDone({ applicationId: application.id, replyId, canUndo, text: savedReplyText(choice, application, alreadySaved) })
                 } else {
                     toast.error(result.message)
                     // La lista con la que se reconoció quedó vieja: hay que volver a mirarla

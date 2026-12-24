@@ -445,10 +445,12 @@ function SavedReplyNotice({ saved, guards, onUndone, onClose }: { saved: JustSav
         <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground">
             <p className="min-w-0 flex-1 basis-48 break-words">{saved.text}</p>
             <div className="flex gap-2">
-                <Button size="sm" variant="outline" onClick={undo} disabled={busy}>
-                    {busy ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
-                    Deshacer
-                </Button>
+                {saved.canUndo && (
+                    <Button size="sm" variant="outline" onClick={undo} disabled={busy}>
+                        {busy ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
+                        Deshacer
+                    </Button>
+                )}
                 <Button size="sm" variant="ghost" aria-label="Cerrar el aviso" onClick={onClose} disabled={busy}>
                     <X className="size-4" />
                 </Button>

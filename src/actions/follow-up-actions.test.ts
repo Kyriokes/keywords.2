@@ -455,7 +455,7 @@ describe("recordReply", () => {
     ] as const)("una %s con %s pasa a %s, con la respuesta y el paso en el historial", async (from, reply, to) => {
         addApp("a", from, 20);
 
-        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, replyId: expect.any(String), alreadySaved: false } });
+        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, replyId: expect.any(String), alreadySaved: false, canUndo: true } });
 
         expect(statusOf("a")).toBe(to);
         expect(apps[0].appliedAt).toEqual(ago(20));
@@ -473,7 +473,7 @@ describe("recordReply", () => {
     ] as const)("una %s con %s sigue igual: solo queda la respuesta", async (status, reply) => {
         addApp("a", status, 20);
 
-        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, replyId: expect.any(String), alreadySaved: false } });
+        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, replyId: expect.any(String), alreadySaved: false, canUndo: true } });
 
         expect(statusOf("a")).toBe(status);
         expect(recorded()).toEqual([{ type: "REPLY", status: null, note: null }]);
@@ -486,7 +486,7 @@ describe("recordReply", () => {
             past("STATUS", 90, "APPLIED");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", replyId: expect.any(String), alreadySaved: false } });
+            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", replyId: expect.any(String), alreadySaved: false, canUndo: true } });
 
             expect(recorded()).toEqual([{ type: "STATUS", status: "APPLIED", note: null }, { type: "REPLY", status: null, note: "Hola" }]);
             expect(state()).toMatchObject({ lastFact: "REPLY", count: 0 });
@@ -498,7 +498,7 @@ describe("recordReply", () => {
             past("STATUS", 60, "INTERVIEW");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", replyId: expect.any(String), alreadySaved: false } });
+            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", replyId: expect.any(String), alreadySaved: false, canUndo: true } });
 
             expect(reachedInterview({ status: apps[0].status, events: historyOf("a") })).toBe(true);
             // Toca contestar, no agradecer una entrevista que fue hace dos meses
@@ -573,6 +573,36 @@ describe("recordReply", () => {
             const first = await recordReply("a", "OFFER", "Hola");
             expect(await recordReply("a", "ACTION", "Hola")).toMatchObject({ ok: true, data: { replyId: first.ok && first.data.replyId, alreadySaved: true } });
             expect(replies()).toBe(1);
+        });
+
+        /** La misma, un segundo después: con el reloj quieto todo parecería parte de la primera. */
+        const later = (reply: "INTERVIEW" | "OFFER") => {
+            vi.setSystemTime(Date.now() + 1000);
+            return recordReply("a", reply, "Hola");
+        };
+
+        it("entre varias iguales vale la que seguro es de ese tipo, y sin \"Deshacer\" si ya no es lo último", async () => {
+            addApp("a", "APPLIED", 9);
+            const interview = await recordReply("a", "INTERVIEW", "Hola");
+            const offer = await later("OFFER");
+            expect(await later("INTERVIEW")).toMatchObject({
+                ok: true,
+                data: { replyId: interview.ok && interview.data.replyId, alreadySaved: false, canUndo: false },
+            });
+            expect(await later("OFFER")).toMatchObject({
+                ok: true,
+                data: { replyId: offer.ok && offer.data.replyId, alreadySaved: true, canUndo: true },
+            });
+            expect(replies()).toBe(2);
+        });
+
+        it("oferta, entrevista y otra vez oferta: avisa, sin ofrecer deshacer la primera", async () => {
+            addApp("a", "APPLIED", 9);
+            const first = await recordReply("a", "OFFER", "Hola");
+            await later("INTERVIEW");
+            const again = await later("OFFER");
+            expect(again).toMatchObject({ ok: true, data: { replyId: first.ok && first.data.replyId, alreadySaved: true, canUndo: false } });
+            expect(replies()).toBe(2);
         });
 
         it("rechazada a mano después de otra respuesta: no la da por anotada", async () => {

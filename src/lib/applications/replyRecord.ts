@@ -25,6 +25,8 @@ export interface SavedReply {
     replyId: string;
     /** No se guardó otra: hace un momento ya había una igual, que pudo ser de otro tipo. */
     alreadySaved: boolean;
+    /** Si es lo último que pasó: si no, `undoSavedReply` la va a rechazar. */
+    canUndo: boolean;
 }
 
 const EVENT_FIELDS = { id: true, type: true, status: true, note: true, occurredAt: true, createdAt: true } as const;
@@ -42,6 +44,13 @@ function stepOf(events: SavedEvent[], reply: SavedEvent): { event: SavedEvent; i
     const gapTo = (event: SavedEvent) => reply.occurredAt.getTime() - event.occurredAt.getTime();
     const event = events.find((other) => other.type === "STATUS" && gapTo(other) >= 0 && gapTo(other) <= REOPENING_GAP_MS);
     return event ? { event, isReopening: gapTo(event) > 0 } : null;
+}
+
+/** Lo que hay que borrar para deshacer una respuesta, o null si después pasó algo más. */
+function undoneBy(events: SavedEvent[], reply: SavedEvent): string[] | null {
+    const step = stepOf(events, reply)?.event;
+    const ids = step ? [reply.id, step.id] : [reply.id];
+    return events.slice(-ids.length).every((event) => ids.includes(event.id)) ? ids : null;
 }
 
 /** De qué tipo pudo ser una respuesta anotada. El tipo no se guarda: lo dice, a veces, el paso que trajo. */
@@ -73,9 +82,14 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
             const isRecent = ({ createdAt }: SavedEvent) => now.getTime() - createdAt.getTime() < REPEATED_CLICK_MS;
             const repeated = events
                 .filter((event) => event.type === TYPE && event.note === note && isRecent(event))
-                .map((event) => ({ replyId: event.id, types: possibleTypes(events, event) }))
-                .findLast(({ types }) => types.includes(reply));
-            if (repeated) return { ok: true, data: { status, replyId: repeated.replyId, alreadySaved: repeated.types.length > 1 } };
+                .map((event) => ({ event, types: possibleTypes(events, event) }))
+                .filter(({ types }) => types.includes(reply))
+                // La última, pero antes una que seguro sea de este tipo
+                .reduce<{ event: SavedEvent; types: RecordedReply[] } | null>((best, other) => (best && best.types.length < other.types.length ? best : other), null);
+            if (repeated) {
+                const { event, types } = repeated;
+                return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo: undoneBy(events, event) !== null } };
+            }
         }
         if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
             const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
@@ -109,7 +123,7 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
             data: { applicationId: id, type: TYPE, note, actor: ACTOR, occurredAt: now },
             select: { id: true },
         });
-        return { ok: true, data: { status: to ?? status, replyId, alreadySaved: false } };
+        return { ok: true, data: { status: to ?? status, replyId, alreadySaved: false, canUndo: true } };
     });
 }
 
@@ -139,14 +153,12 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
         }
 
         const step = stepOf(events, saved)?.event;
-        const undone = step ? [saved.id, step.id] : [saved.id];
-        const before = events.slice(0, -undone.length);
-        const isLast = before.every((event) => !undone.includes(event.id));
+        const undone = undoneBy(events, saved);
         // Pasarla a guardada no deja paso en el historial: también hay que mirar el estado
-        if (!isLast || (step ? status !== step.status : !isAwaitingReply(status))) return changed;
+        if (!undone || (step ? status !== step.status : !isAwaitingReply(status))) return changed;
 
         // `saveReply` deja anotado el estado anterior antes de cambiarlo
-        const previous = step ? before.findLast((event) => event.type === "STATUS")?.status : status;
+        const previous = step ? events.slice(0, -undone.length).findLast((event) => event.type === "STATUS")?.status : status;
         if (!previous) return changed;
         const { count } = await tx.jobApplication.updateMany({ where: { id, profileId, status }, data: { status: previous } });
         if (count !== 1) return changed;
