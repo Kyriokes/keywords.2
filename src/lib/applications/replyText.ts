@@ -137,10 +137,15 @@ export interface Sentence {
     isSubject: boolean;
 }
 
-/** Corta en cada punto, salvo el de "1. Entrevista 2. Oferta". */
+/** "Desarrollador Sr. ya fue cubierta": el punto de la abreviatura, si la oración sigue. */
+const SENIORITY = /\b(s?sr|jr)\. (?=[\p{Ll}(])/giu;
+
+/** Corta en cada punto, salvo el de "1. Entrevista 2. Oferta" y el de "Sr.". */
 const splitSentences = (text: string) =>
     text
+        .replace(SENIORITY, "$1.\u0000")
         .replace(/((?:^|[ :])\d)?([.!?;…]) /g, (match, number: string | undefined, mark: string) => (number && mark === "." ? match : `${match.slice(0, -1)}\n`))
+        .replaceAll("\u0000", " ")
         .split("\n");
 
 /** Las frases del mail, con las líneas cortadas ya unidas. De los encabezados queda solo el asunto. */
