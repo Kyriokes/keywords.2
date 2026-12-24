@@ -50,7 +50,7 @@ export function replyHeadline(kind: ReplyKind, application: Named | null): strin
 
 /** Lo que queda a la vista después de confirmar, al lado de "Deshacer". */
 export const savedReplyText = (reply: RecordedReply, { company, jobTitle }: Named) =>
-    `Anotaste ${SAVED[reply]} ${company ? `de ${company}` : `por ${jobTitle}`}.`;
+    `Anotaste ${SAVED[reply]} ${company ? `de ${company}` : `por ${jobTitle}`}`.replace(/\.?$/, ".");
 
 /** Qué va a pasar al confirmar, o qué falta elegir. */
 export function replyEffect(choice: ReplyChoice | null, application: ReplyCandidate | null): string {

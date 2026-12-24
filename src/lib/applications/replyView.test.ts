@@ -49,6 +49,10 @@ describe("savedReplyText", () => {
         expect(savedReplyText("OTHER", candidate("a"))).toBe("Anotaste una respuesta de Acme.");
     });
 
+    it("no duplica el punto de una empresa que ya termina en uno", () => {
+        expect(savedReplyText("OFFER", candidate("a", { company: "Globex S.A." }))).toBe("Anotaste una oferta de Globex S.A.");
+    });
+
     it("sin empresa cargada nombra el puesto", () => {
         expect(savedReplyText("REJECTION", candidate("a", { company: null }))).toBe("Anotaste un rechazo por Backend Developer.");
     });

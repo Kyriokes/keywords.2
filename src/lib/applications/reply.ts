@@ -60,9 +60,12 @@ export { matchReply } from "./replyMatch";
 /** ACTION: piden algo (una prueba, datos, un formulario). RECEIPT: acuse automático. UNKNOWN: decide el usuario. */
 export type ReplyKind = "INTERVIEW" | "REJECTION" | "OFFER" | "ACTION" | "RECEIPT" | "UNKNOWN";
 
+/** `matchAll` compila de nuevo la expresión en cada llamada: con miles de oraciones cortas, conviene buscar antes. */
+const allMatches = (text: string, pattern: RegExp) => (text.search(pattern) === -1 ? [] : [...text.matchAll(pattern)]);
+
 const clauseBefore = (text: string) => {
     let start = 0;
-    for (const match of text.matchAll(CLAUSE_END)) start = match.index + match[0].length;
+    for (const match of allMatches(text, CLAUSE_END)) start = match.index + match[0].length;
     return text.slice(start);
 };
 
@@ -85,7 +88,7 @@ interface Part {
 
 /** Saca lo que depende de una condición: desde ahí hasta el final y, si va después, la oración simple de la que depende. */
 function withoutConditions(text: string, isQuestion: boolean): Pick<Part, "text" | "isConditional" | "condition"> {
-    for (const { 0: opener, index } of text.matchAll(CONDITION)) {
+    for (const { 0: opener, index } of allMatches(text, CONDITION)) {
         // "¿Cuándo podés?" pregunta; "cuando se reactive, te llamo" condiciona
         if (isQuestion && /^(?:cuando|when)$/.test(opener)) continue;
         if (COURTESY.test(text.slice(index))) continue;
@@ -117,7 +120,7 @@ function partsOf(sentences: string[]): Part[] {
             const add = (text: string, isContrast: boolean, isConcession: boolean) => {
                 if (/[a-z]{2}/.test(text)) parts.push({ source, sentence, isContrast, isConcession, ...withoutConditions(text, source.includes("?")) });
             };
-            const cuts = [...chunk.matchAll(CONTRAST)].map((match) => match.index).filter((index) => /\w/.test(chunk.slice(0, index))).slice(0, MAX_CONTRASTS);
+            const cuts = allMatches(chunk, CONTRAST).map((match) => match.index).filter((index) => /\w/.test(chunk.slice(0, index))).slice(0, MAX_CONTRASTS);
             [0, ...cuts].forEach((from, index, all) => {
                 const text = chunk.slice(from, all[index + 1]);
                 const comma = text.indexOf(",");
@@ -140,7 +143,7 @@ interface Match {
 }
 
 function matchesOf(pattern: RegExp, text: string): Match[] {
-    return [...text.matchAll(pattern)].map(({ 0: match, index }) => {
+    return allMatches(text, pattern).map(({ 0: match, index }) => {
         const before = text.slice(0, index);
         return { match, before, clause: clauseBefore(before), after: text.slice(index + match.length) };
     });
