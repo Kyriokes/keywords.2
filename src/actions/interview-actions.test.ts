@@ -385,10 +385,10 @@ describe("getApplicationPeople", () => {
         mocks.findInterviews.mockResolvedValue([row]);
         mocks.findContacts.mockResolvedValue([{ ...contact, applicationId: "a" }, { ...contact, id: "c2", applicationId: "b" }, { ...contact, id: "c3", applicationId: null }]);
 
-        const { applicationId: _, ...item } = row;
+        const { applicationId, ...item } = row;
         expect(await getApplicationPeople(["a", "b"])).toEqual({
             byApplication: {
-                a: { interviews: [{ ...item, startsAt: STARTS }], contacts: [{ ...contact, applicationId: "a" }] },
+                [applicationId]: { interviews: [{ ...item, startsAt: STARTS }], contacts: [{ ...contact, applicationId: "a" }] },
                 b: { interviews: [], contacts: [{ ...contact, id: "c2", applicationId: "b" }] },
             },
             loose: [{ ...contact, id: "c3", applicationId: null }],

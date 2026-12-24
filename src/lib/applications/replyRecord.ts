@@ -174,7 +174,7 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
         if (hasLaterInterview(interviews, saved)) {
             return {
                 ok: false,
-                code: "CONFLICT",
+                code: "INTERVIEW_LOADED",
                 message: "Cargaste una entrevista después de esa respuesta. Si querés deshacerla, primero borrala en \"Enviadas\".",
             };
         }

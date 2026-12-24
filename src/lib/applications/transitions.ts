@@ -4,7 +4,7 @@ import type { ActionResult, ApplicationStatusValue } from "@/lib/validation";
 import type { ApprovalOrigin } from "./status";
 
 /** Rechazos que significan que la postulación ya no está como la veía el usuario. */
-const STALE_CODES: readonly string[] = ["NOT_FOUND", "INVALID_STATUS", "INVALID_TRANSITION", "CONFLICT", "NOTE_NOT_SAVED", "NOT_DUE"];
+const STALE_CODES: readonly string[] = ["NOT_FOUND", "INVALID_STATUS", "INVALID_TRANSITION", "CONFLICT", "NOTE_NOT_SAVED", "NOT_DUE", "INTERVIEW_LOADED"];
 
 /** Si hay que volver a pedir las listas después de una acción: porque cambió algo, o porque ya había cambiado antes. */
 export function needsRefresh(result: ActionResult<unknown>): boolean {

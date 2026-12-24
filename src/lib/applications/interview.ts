@@ -55,7 +55,8 @@ export function canAddInterview(status: string): boolean {
 }
 
 const startOf = ({ startsAt }: InterviewItem) => Date.parse(startsAt);
-const endOf = (item: InterviewItem) => startOf(item) + (item.durationMinutes ?? DEFAULT_DURATION_MINUTES) * 60_000;
+/** Cuándo termina, en milisegundos: sin duración cargada, la de siempre. */
+export const endOf = (item: InterviewItem) => startOf(item) + (item.durationMinutes ?? DEFAULT_DURATION_MINUTES) * 60_000;
 
 /** La que se muestra primero (la próxima o la que está en curso; si ya pasaron todas, la última) y las demás. */
 export function splitInterviews(items: InterviewItem[], now: number): { main: InterviewItem | null; others: InterviewItem[] } {

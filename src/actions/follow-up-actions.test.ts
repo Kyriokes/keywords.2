@@ -837,7 +837,11 @@ describe("undoReply", () => {
             const replyId = await record("INTERVIEW");
             later(60_000);
             load();
+            mocks.revalidatePath.mockClear();
             await refuses(replyId, /Cargaste una entrevista después.*borrala/);
+            // Con código propio: el aviso se queda, para deshacer después de borrarla. Y se ve la entrevista, si la cargó en otra pestaña
+            expect(await undoReply("a", replyId)).toMatchObject({ code: "INTERVIEW_LOADED" });
+            expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
             expect(statusOf("a")).toBe("INTERVIEW");
         });
 
