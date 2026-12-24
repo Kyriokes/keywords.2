@@ -36,22 +36,42 @@ function attributionLines(lines: string[], start: number): number {
 const startsHeaderBlock = (lines: string[], index: number) =>
     SENDER.test(lines[index].trim()) && lines.slice(index + 1, index + 6).some((line) => HEADER.test(line.trim()));
 
-/** Comienzos de un pie legal que solo lo son si enseguida dicen algo de `LEGAL_TERMS`. */
+/** Una línea así de larga seguida de otra es un párrafo cortado por el cliente de correo, no dos renglones. */
+export const WRAPPED_LINE = 50;
+
+/** Comienzos de un pie legal que solo lo son si la misma oración dice algo de `LEGAL_TERMS`. */
 const LEGAL_OPENER =
     /^[*_ ]*(?:(?:este|esta) (?:mensaje|correo|e-?mail|mail|comunicacion|informacion)|(?:el contenido|la informacion)\b|(?:aviso|nota)\b|si (?:usted |vos |ud\.? )?(?:no es|ha recibido|recibio|recibiste)|this (?:e-?mail|message|communication|transmission)|the (?:information|contents?)\b|confidential|privacy|disclaimer|legal|if you (?:are not the|have received|received))/;
 const LEGAL_TERMS = /confiden[ct]i|destinatari|privileg|intended (?:recipient|solely|only)|recipient/;
-/** Líneas que por sí solas ya son el pie. */
+/** Oraciones que por sí solas ya son el pie. */
 const FOOTER =
     /^[*_ ]*(?:para dejar de recibir|si no (?:deseas?|queres|quiere) recibir|if you no longer wish|(?:click here )?to unsubscribe|unsubscribe|antes de imprimir|please consider the environment|de acuerdo (?:con|a) la ley|conforme a la ley|en cumplimiento de la ley)|equal opportunity employer|igualdad de oportunidades/;
+/** Cómo sigue un aviso de confidencialidad: "si lo recibió por error, avise al remitente y elimínelo". */
+const LEGAL_REST = /destinatari|recipient|remitente|sender|\berror\b|elimin|delete|destroy|reenvi|copiar|copy|disclos|divulg|distribu|prohib/;
 
-/** Saca el pie legal de un párrafo: desde la línea en que empieza hasta el final. */
-function withoutLegalFooter(paragraph: string[]): string[] {
-    const folded = paragraph.map(fold);
-    const start = folded.findIndex(
-        (line, index) => FOOTER.test(line) || (LEGAL_OPENER.test(line) && LEGAL_TERMS.test(folded.slice(index, index + 3).join(" ")))
-    );
-    return start === -1 ? paragraph : paragraph.slice(0, start);
+/** Las oraciones de un párrafo, con sus saltos de línea. */
+function piecesOf(lines: string[]): string[] {
+    return lines
+        .map((line, index) => line.replace(/([.!?;…]) /g, "$1 \u0000") + (index === lines.length - 1 ? "" : line.length < WRAPPED_LINE || /[.!?;…]$/.test(line) ? "\n\u0000" : "\n"))
+        .join("")
+        .split("\u0000");
 }
+
+/** Saca del párrafo las oraciones del pie legal. Las demás quedan: alguna puede ser la que dice lo importante. */
+function withoutLegalFooter(paragraph: string[]): string[] {
+    let isLegal = false;
+    const kept = piecesOf(paragraph).filter((piece) => {
+        const folded = fold(piece.replace(/\n/g, " "));
+        if (FOOTER.test(folded)) return false;
+        if (LEGAL_OPENER.test(folded) && LEGAL_TERMS.test(folded)) isLegal = true;
+        else if (!isLegal || !LEGAL_REST.test(folded)) return true;
+        return false;
+    });
+    return kept.join("").trim().split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
+/** Medio emoji: quedó cortado por el tope, o ya venía roto. Con la "u", un par completo no coincide. */
+const LONE_SURROGATE = /[\uD800-\uDFFF]/gu;
 
 /** El texto con los saltos de línea parejos, sin caracteres invisibles y con el tope de largo. */
 const normalize = (text: string) =>
@@ -60,8 +80,8 @@ const normalize = (text: string) =>
         .replace(/\r\n?/g, "\n")
         .replace(/[\u0000\u00AD\u200B\u2060\uFEFF]/g, "")
         .replace(/[\t\u00A0\u202F]/g, " ")
-        // Un emoji cortado por el tope, o que ya venía roto, no llega a la base
-        .toWellFormed();
+        // Eso no se puede guardar. `toWellFormed` hace lo mismo, pero no está en todos los navegadores
+        .replace(LONE_SURROGATE, "\uFFFD");
 
 /**
  * Lo que escribió la empresa: sin líneas con ">", sin el hilo que sigue a "El … escribió:" o a un encabezado, y sin pie
@@ -117,8 +137,11 @@ export interface Sentence {
     isSubject: boolean;
 }
 
-/** Una línea así de larga seguida de otra es un párrafo cortado por el cliente de correo, no dos renglones. */
-const WRAPPED_LINE = 50;
+/** Corta en cada punto, salvo el de "1. Entrevista 2. Oferta". */
+const splitSentences = (text: string) =>
+    text
+        .replace(/((?:^|[ :])\d)?([.!?;…]) /g, (match, number: string | undefined, mark: string) => (number && mark === "." ? match : `${match.slice(0, -1)}\n`))
+        .split("\n");
 
 /** Las frases del mail, con las líneas cortadas ya unidas. De los encabezados queda solo el asunto. */
 export function sentencesOf(cleanText: string): Sentence[] {
@@ -127,7 +150,7 @@ export function sentencesOf(cleanText: string): Sentence[] {
     let lastLine = "";
     const flush = () => {
         const joined = current.join(" ").replace(/ +/g, " ").trim();
-        if (joined) sentences.push(...joined.split(/(?<=[.!?;…]) /).map((text) => ({ text, isSubject: false })));
+        if (joined) sentences.push(...splitSentences(joined).map((text) => ({ text, isSubject: false })));
         current = [];
     };
 

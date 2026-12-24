@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReplyCandidate } from "./followUpQuery";
-import { findCandidates, replyEffect, replyHeadline, replyOptions } from "./replyView";
+import { findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText } from "./replyView";
 
 const candidate = (id: string, extra: Partial<ReplyCandidate> = {}): ReplyCandidate => ({
     id, jobTitle: "Backend Developer", company: "Acme", status: "APPLIED", appliedAt: "2026-12-13T12:00:00.000Z", ...extra,
@@ -16,7 +16,7 @@ describe("replyHeadline", () => {
 
     it("sin tipo reconocido lo dice, con la postulación si la encontró", () => {
         expect(replyHeadline("UNKNOWN", null)).toBe("No me doy cuenta de qué tipo de respuesta es.");
-        expect(replyHeadline("UNKNOWN", candidate("a"))).toBe("Es de Acme (Backend Developer), pero no me doy cuenta de qué tipo de respuesta es.");
+        expect(replyHeadline("UNKNOWN", candidate("a"))).toBe("Parece de Acme (Backend Developer), pero no me doy cuenta de qué tipo de respuesta es.");
     });
 });
 
@@ -37,6 +37,20 @@ describe("replyEffect", () => {
         expect(replyEffect(null, null)).toBe("Elegí qué te contestaron y de qué postulación es.");
         expect(replyEffect(null, candidate("a"))).toBe("Elegí qué te contestaron.");
         expect(replyEffect("OFFER", null)).toBe("Elegí de qué postulación es.");
+    });
+});
+
+describe("savedReplyText", () => {
+    it("dice qué se anotó y de quién", () => {
+        expect(savedReplyText("REJECTION", candidate("a"))).toBe("Anotaste un rechazo de Acme.");
+        expect(savedReplyText("INTERVIEW", candidate("a"))).toBe("Anotaste una entrevista de Acme.");
+        expect(savedReplyText("OFFER", candidate("a"))).toBe("Anotaste una oferta de Acme.");
+        expect(savedReplyText("ACTION", candidate("a"))).toBe("Anotaste un pedido de Acme.");
+        expect(savedReplyText("OTHER", candidate("a"))).toBe("Anotaste una respuesta de Acme.");
+    });
+
+    it("sin empresa cargada nombra el puesto", () => {
+        expect(savedReplyText("REJECTION", candidate("a", { company: null }))).toBe("Anotaste un rechazo por Backend Developer.");
     });
 });
 

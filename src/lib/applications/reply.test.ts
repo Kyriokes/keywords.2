@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { LIMITS } from "@/lib/validation";
-import { REPLIES, SENT, SHORT_REPLIES } from "./fixtures/replies";
+import { REPLIES, SENT, SHORT_REPLIES, TRICKY_REPLIES } from "./fixtures/replies";
 import { classifyReply, matchReply, summarizeReply, type ReplyKind } from "./reply";
 import { stripQuoted } from "./replyText";
 
@@ -23,6 +23,10 @@ describe("los mails de ejemplo", () => {
 
     it.each(SHORT_REPLIES)("%s: %s", (kind, text) => {
         expect(classifyReply(text).kind).toBe(kind);
+    });
+
+    it.each(TRICKY_REPLIES.flatMap(({ allowed, texts }) => texts.map((text) => ({ text, allowed: [...allowed, "UNKNOWN"] }))))("$text → $allowed", ({ text, allowed }) => {
+        expect(allowed).toContain(classifyReply(text).kind);
     });
 
     it("la evidencia son frases textuales del mail, y sin tipo reconocido puede no haber", () => {
@@ -78,12 +82,41 @@ describe("classifyReply", () => {
         ]);
     });
 
-    it("con señales mezcladas gana el rechazo, después la oferta, la entrevista, el pedido y el acuse", () => {
+    it("con frases firmes de dos tipos no elige", () => {
         kinds([
-            ["Gracias por postularte. Nos gustaría coordinar una entrevista. Antes, completá el formulario adjunto.", "INTERVIEW"],
+            ["Gracias por postularte. Nos gustaría coordinar una entrevista. Antes, completá el formulario adjunto.", "UNKNOWN"],
+            ["Queremos ofrecerte el puesto. Antes de cerrar, coordinemos una entrevista con el director.", "UNKNOWN"],
+            ["Decidimos avanzar con otros candidatos. ¿Coordinamos una entrevista para el otro puesto?", "UNKNOWN"],
+        ]);
+    });
+
+    it("lo que acompaña a la respuesta no la contradice", () => {
+        kinds([
             ["Queremos ofrecerte el puesto. ¿Coordinamos una llamada para verlo?", "OFFER"],
-            ["Recibimos tu postulación. Completá el formulario adjunto.", "ACTION"],
+            ["Queremos ofrecerte el puesto. Completá el formulario con tus datos.", "OFFER"],
             ["Ya coordinamos una entrevista con vos el mes pasado, pero decidimos avanzar con otros candidatos.", "REJECTION"],
+            ["Decidimos avanzar con otros candidatos. ¿Querés que coordinemos una llamada para darte una devolución?", "REJECTION"],
+            ["Recibimos tu postulación. Completá el formulario adjunto.", "ACTION"],
+        ]);
+    });
+
+    it("lamentarse no alcanza para un rechazo, y un \"pero\" le saca firmeza a lo bueno", () => {
+        kinds([
+            ["Lamentablemente no tenemos buenas noticias.", "UNKNOWN"],
+            ["Unfortunately I don't have an update yet.", "UNKNOWN"],
+            ["Nos gustaría coordinar una entrevista. Sin embargo, la gerencia todavía no lo aprobó.", "UNKNOWN"],
+            ["We'd like to offer you the position, although HR has concerns.", "UNKNOWN"],
+            ["Nos gustaría coordinar una entrevista el martes, pero si no podés buscamos otro día.", "INTERVIEW"],
+        ]);
+    });
+
+    it("un acuse tiene que ser solo eso", () => {
+        kinds([
+            ["Gracias por postularte.", "UNKNOWN"],
+            ["Recibimos tu postulación. Te llamo mañana.", "UNKNOWN"],
+            ["Recibimos tu postulación. Ya tomamos una decisión.", "UNKNOWN"],
+            ["We received your application. The search is closed.", "UNKNOWN"],
+            ["Hola, Sergio:\n\nRecibimos tu postulación y la vamos a revisar.\n\nSaludos,\nEquipo de Talento\nAcme", "RECEIPT"],
         ]);
     });
 
@@ -125,6 +158,26 @@ describe("stripQuoted", () => {
         expect(stripQuoted(text)).toBe("De: Ana <ana@acme.example>\nAsunto: Novedades\n\nHola Sergio.");
     });
 
+    it("del pie legal saca sus oraciones, no el resto del párrafo", () => {
+        for (const [text, clean] of [
+            ["As an equal opportunity employer we review everyone carefully. Unfortunately, we will not be moving forward.", "Unfortunately, we will not be moving forward."],
+            ["Promovemos la igualdad de oportunidades. Lamentamos informarte que no fuiste seleccionado.", "Lamentamos informarte que no fuiste seleccionado."],
+            ["This email is confidential and intended for the recipient. We have an update for you.", "We have an update for you."],
+            ["Hola.\n\nEste mensaje es confidencial. Si no es el destinatario, elimínelo. Avise al remitente.", "Hola."],
+        ]) expect(stripQuoted(text)).toBe(clean);
+    });
+
+    it("un emoji cortado no rompe nada, tampoco en un navegador viejo", () => {
+        const native = String.prototype.toWellFormed;
+        // @ts-expect-error: así está en los navegadores que no lo tienen
+        delete String.prototype.toWellFormed;
+        try {
+            expect(stripQuoted("Hola \uD83C chau 🎉")).toBe("Hola \uFFFD chau 🎉");
+        } finally {
+            String.prototype.toWellFormed = native;
+        }
+    });
+
     it("no corta un párrafo del mensaje que dice \"este mail\" o \"confidencial\"", () => {
         const text = "Este mail es para contarte que quedaste afuera.\n\nEl proyecto es confidencial, por eso no te di detalles.";
         expect(stripQuoted(text)).toBe(text);
@@ -141,22 +194,22 @@ describe("matchReply", () => {
     it("dos de la misma empresa sin nombrar el puesto: las dos en LOW", () => {
         const sent = [acme, { id: "b", company: "ACME S.A.", jobTitle: "Frontend Developer" }];
         expect(matches("Lamentamos informarte que Acme cerró la búsqueda.", sent)).toEqual(["a?", "b?"]);
-        expect(matches("Acme: novedades de Frontend Developer.", sent)).toEqual(["b", "a?"]);
+        expect(matches("Novedades de Acme por Frontend Developer.", sent)).toEqual(["b", "a?"]);
         // Nombra los dos puestos: tampoco se sabe
-        expect(matches("Acme: Frontend Developer y Backend Developer.", sent)).toEqual(["a?", "b?"]);
+        expect(matches("Novedades de Acme por Frontend Developer y Backend Developer.", sent)).toEqual(["a?", "b?"]);
     });
 
     it("el título más largo no se confunde con uno que está adentro", () => {
         const sent = [acme, { id: "b", company: "Acme", jobTitle: "Senior Backend Developer" }];
-        expect(matches("Acme, puesto Senior Backend Developer.", sent)).toEqual(["b", "a?"]);
-        expect(matches("Acme, puesto Backend Developer.", sent)).toEqual(["a", "b?"]);
+        expect(matches("Te escribo de Acme, puesto Senior Backend Developer.", sent)).toEqual(["b", "a?"]);
+        expect(matches("Te escribo de Acme, puesto Backend Developer.", sent)).toEqual(["a", "b?"]);
     });
 
-    it("compara palabras completas, sin mayúsculas, acentos ni forma societaria", () => {
+    it("compara palabras completas, sin acentos ni forma societaria", () => {
         const one = (company: string) => [{ id: "x", company, jobTitle: "Backend Developer" }];
         expect(matches("We store your metadata.", one("Meta"))).toEqual([]);
         expect(matches("Gracias por postularte a Meta.", one("Meta"))).toEqual(["x"]);
-        expect(matches("gracias por postularte a uala", one("Ualá"))).toEqual(["x"]);
+        expect(matches("Gracias por postularte a Uala", one("Ualá"))).toEqual(["x"]);
         expect(matches("Hola desde Mercado Azul.", one("MercadoAzul S.R.L."))).toEqual(["x"]);
         expect(matches("Hola desde MercadoAzul.", one("Mercado Azul"))).toEqual(["x"]);
         for (const company of ["Acme Argentina", "Acme S.A.", "Acme Inc", "Acme, LLC", "Acme Argentina SRL", "Acme S.A. (Argentina)"]) {
@@ -164,13 +217,70 @@ describe("matchReply", () => {
         }
     });
 
-    it("un nombre muy corto o de uso común necesita aparecer como nombre", () => {
+    describe("una sola palabra puede no ser la empresa", () => {
         const one = (company: string) => [{ id: "x", company, jobTitle: "Backend Developer" }];
-        expect(matches("This is a remote role with a remote team.", one("Remote"))).toEqual(["x?"]);
-        expect(matches("Thanks for applying to Remote.", one("Remote"))).toEqual(["x"]);
-        // La mayúscula del comienzo de la frase no dice nada
-        expect(matches("Clear next steps are below.", one("Clear"))).toEqual(["x?"]);
-        expect(matches("you can see it as a sign", one("AS"))).toEqual(["x?"]);
+
+        it.each([
+            ["en minúscula", "Meta", "La meta de nuestro equipo es crecer."],
+            ["en minúscula", "Remote", "This is a remote role with a remote team."],
+            ["en minúscula", "Claro", "Espero que te haya quedado claro, te queda claro cómo sigue?"],
+            ["en minúscula", "Personal", "Queremos coordinar una entrevista personal con vos."],
+            ["en minúscula", "Despegar", "Queremos despegar el proyecto en enero."],
+            ["en minúscula", "Acme", "gracias por postularte a acme"],
+            ["al empezar la oración", "Claro", "Hola Sergio. Claro que sí, lo vemos mañana."],
+            ["al empezar la oración", "Clear", "Clear next steps are below."],
+            ["al empezar la oración", "Acme", "Hola Sergio.\nAcme te invita a una charla."],
+            ["en un asunto con todas las mayúsculas", "Personal", "Asunto: Coordinación De Entrevista Personal\n\nHola."],
+            ["en un texto en mayúsculas", "Meta", "Hola.\nLA META DE NUESTRO EQUIPO ES CRECER"],
+        ])("%s: %s", (_, company, text) => {
+            expect(matches(text, one(company))).toEqual(["x?"]);
+        });
+
+        it.each([
+            ["Meta", "Gracias por postularte a Meta."],
+            ["Remote", "Thanks for applying to Remote."],
+            ["Acme", "Hola Sergio, lo vemos.\n\nSaludos,\nPaula\nAcme"],
+            ["Acme", "Hola Sergio, lo vemos.\n\nPaula Ferrán\nRecursos Humanos | Acme"],
+            ["Personal", "Una entrevista personal con el equipo de Personal."],
+        ])("con mayúscula en el medio de una oración o en la firma, sí: %s", (company, text) => {
+            expect(matches(text, one(company))).toEqual(["x"]);
+        });
+    });
+
+    it("una plataforma necesita además el puesto", () => {
+        const one = (company: string) => [{ id: "x", company, jobTitle: "Backend Developer" }];
+        for (const [company, text] of [
+            ["Microsoft", "Hola, nos vemos por Microsoft Teams."],
+            ["Microsoft", "Backend Developer: nos vemos por Microsoft Teams."],
+            ["GitHub", "¿Me pasás tu GitHub?"],
+            ["Google", "Te mando el link de Google Meet."],
+            ["Zoom", "La charla es por Zoom."],
+            ["LinkedIn", "Vi tu perfil en LinkedIn."],
+            ["Slack", "Sumate a nuestro canal de Slack."],
+        ]) expect(matches(text, one(company)), text).toEqual(["x?"]);
+        expect(matches("Thank you for applying to the Backend Developer role at GitHub.", one("GitHub"))).toEqual(["x"]);
+    });
+
+    it("donde trabajó el usuario, o un cliente, no es quien escribe", () => {
+        const sent = [{ id: "g", company: "Globant", jobTitle: "Backend Developer" }];
+        for (const text of [
+            "Vimos tu experiencia en Globant y nos interesó.",
+            "Trabajamos con clientes como Globant.",
+            "Trabajamos con clientes como Umbral, Hooli y Globant.",
+            "Vi que trabajaste en Globant.",
+            "Your experience at Globant looks great.",
+            "We have clients like Globant.",
+        ]) expect(matches(text, sent), text).toEqual(["g?"]);
+        expect(matches("Gracias por tu interés en trabajar en Globant.", sent)).toEqual(["g"]);
+        // Si además escribe desde ahí, vale lo otro
+        expect(matches("Soy Paula, de Globant. Vi tu experiencia en Globant.", sent)).toEqual(["g"]);
+    });
+
+    it("la empresa de una y el puesto de otra: no se sabe cuál es", () => {
+        const sent = [acme, { id: "r", company: "Randstad", jobTitle: "Analista Contable" }];
+        expect(matches("Hola, soy Ana de Randstad. Te escribo por la búsqueda de Backend Developer.", sent)).toEqual(["r?", "a?"]);
+        // Si también nombra el suyo, sí
+        expect(matches("Hola, soy Ana de Randstad, por Analista Contable. No es la de Backend Developer.", sent)[0]).toBe("r");
     });
 
     it("la marca del ATS no es la empresa", () => {
@@ -201,7 +311,7 @@ describe("matchReply", () => {
     it("dos empresas distintas en el mail: no se sabe cuál, salvo que nombre un puesto", () => {
         const sent = [acme, { id: "b", company: "Globex", jobTitle: "Data Engineer" }];
         expect(matches("Hola, Acme y Globex trabajan juntas.", sent)).toEqual(["a?", "b?"]);
-        expect(matches("Globex te escribe por Data Engineer. Es parte del grupo Acme.", sent)).toEqual(["b", "a?"]);
+        expect(matches("Te escribo de Globex por Data Engineer. Es parte del grupo Acme.", sent)).toEqual(["b", "a?"]);
     });
 
     it("el nombre de una empresa que está adentro de otra no cuenta", () => {
@@ -247,7 +357,7 @@ describe("con textos armados para colgarlo", () => {
         "a", " ", "\n", ">", ".", ",", "- ", "El ", "On ", "no ", "si ", "if ", "we ", "not to ", "not be ", "de: ", "De: a\n", "a@", "https://", "http://a.", "s.a.",
         "no vamos a ", "no podemos ", "decidimos avanzar con ", "coordinar ", "coordinar una ", "schedule a ", "like to ", "gracias por ", "complete the ", "si tu perfil ",
         "if you are ", "unfortunately ", "Este mensaje ", "this email ", "El lun, 14 dic Sergio\n", "Acme ", "Backend ", "Backend Developer ", "é", "🎉", "position ", "puesto ",
-        "pleased to offer ", "te esperamos ", "te enviaremos ", "candidatos ", "after ", "completa ", "\u200b", "\r",
+        "pleased to offer ", "te esperamos ", "te enviaremos ", "candidatos ", "after ", "completa ", "\u200b", "\r", "1. ", "ay. ", "but ", "si te parece ", "entrevista pero ",
     ];
     // Muchas postulaciones, como las de alguien que lleva años
     const many = Array.from({ length: LIMITS.applicationsPerProfile }, (_, index) => ({ id: `${index}`, company: `Acme Backend ${index % 900}`, jobTitle: `Backend Developer ${index}` }));

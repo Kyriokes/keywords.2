@@ -1,16 +1,16 @@
 'use client'
 
 import { startTransition as inTransition, useEffect, useId, useRef, useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { ClipboardPaste, ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, X } from 'lucide-react'
+import { ClipboardPaste, ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { FollowUpDraftPanel, useFollowUpDraft } from '@/components/FollowUpDraftPanel'
-import { ReplyPanel, usePastedReply } from '@/components/ReplyPanel'
+import { ReplyPanel, usePastedReply, type JustSaved } from '@/components/ReplyPanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Input } from '@/components/ui/input'
 import { updateApplicationStatus } from '@/actions/application-actions'
-import { closeWithoutReply, recordFollowUp } from '@/actions/follow-up-actions'
+import { closeWithoutReply, recordFollowUp, undoReply } from '@/actions/follow-up-actions'
 import { CLOSE_AFTER_DAYS } from '@/lib/applications/followUp'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
 import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
@@ -77,10 +77,11 @@ interface FollowUpCardProps {
     item: FollowUpItem
     guards: LossGuards
     onDone: () => void
+    onReplySaved: (saved: JustSaved) => void
     select?: { checked: boolean; onChange: () => void }
 }
 
-function FollowUpCard({ item, guards, onDone, select }: FollowUpCardProps) {
+function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCardProps) {
     const [panel, setPanel] = useState<'note' | 'reply' | null>(null)
     const [busy, startTransition] = useTransition()
     const draft = useFollowUpDraft(item, onDone)
@@ -92,7 +93,10 @@ function FollowUpCard({ item, guards, onDone, select }: FollowUpCardProps) {
             return !guard || ((await guard.draft()) && (id === item.id || (await guard.reply())))
         },
         onDone: (saved) => {
-            if (saved) setPanel(null)
+            if (saved) {
+                setPanel(null)
+                onReplySaved(saved)
+            }
             onDone()
         },
     })
@@ -291,7 +295,7 @@ function CardList({ list, children }: { list: FollowUpList; children: (item: Fol
 }
 
 /** Las que ya no conviene escribir, plegadas. Las que llevan mucho sin movimiento se pueden cerrar juntas. */
-function ColdList({ list, guards, onDone }: { list: FollowUpList; guards: LossGuards; onDone: () => void }) {
+function ColdList({ list, guards, onDone, onReplySaved }: { list: FollowUpList } & Pick<FollowUpCardProps, 'guards' | 'onDone' | 'onReplySaved'>) {
     const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
     const [busy, startTransition] = useTransition()
     // Solo cuenta lo que sigue en la lista: lo que se fue por otro cambio no se manda a cerrar
@@ -361,6 +365,7 @@ function ColdList({ list, guards, onDone }: { list: FollowUpList; guards: LossGu
                             item={item}
                             guards={guards}
                             onDone={onDone}
+                            onReplySaved={onReplySaved}
                             select={item.closable ? { checked: checked.has(item.id), onChange: () => toggle(item.id) } : undefined}
                         />
                     )}
@@ -371,7 +376,7 @@ function ColdList({ list, guards, onDone }: { list: FollowUpList; guards: LossGu
 }
 
 /** Pegar una respuesta sin saber de cuál es: la busca entre todas las enviadas, también las cerradas sin respuesta. */
-function PasteReply({ guards, onSaved, children }: { guards: LossGuards; onSaved: () => void; children: ReactNode }) {
+function PasteReply({ guards, onDone, onReplySaved, children }: { children: ReactNode } & Pick<FollowUpCardProps, 'guards' | 'onDone' | 'onReplySaved'>) {
     const [isOpen, setIsOpen] = useState(false)
     const openerRef = useRef<HTMLButtonElement>(null)
     const reply = usePastedReply({
@@ -381,8 +386,11 @@ function PasteReply({ guards, onSaved, children }: { guards: LossGuards; onSaved
             return !guard || ((await guard.draft()) && (await guard.reply()))
         },
         onDone: (saved) => {
-            if (saved) setIsOpen(false)
-            onSaved()
+            if (saved) {
+                setIsOpen(false)
+                onReplySaved(saved)
+            }
+            onDone()
         },
     })
 
@@ -411,6 +419,45 @@ function PasteReply({ guards, onSaved, children }: { guards: LossGuards; onSaved
 }
 
 /**
+ * Lo último que se anotó, con "Deshacer". Va acá y no en la tarjeta porque la tarjeta se va de la lista. Se queda hasta
+ * que se cierra, se recarga la página o se anota otra respuesta; hasta cuándo se puede deshacer lo decide el servidor.
+ */
+function SavedReplyNotice({ saved, guards, onUndone, onClose }: { saved: JustSaved; guards: LossGuards; onUndone: () => void; onClose: () => void }) {
+    const [busy, startTransition] = useTransition()
+
+    const undo = async () => {
+        // Si la tarjeta sigue en la lista, deshacer la puede sacar con lo que tenga escrito
+        const guard = guards.current.get(saved.applicationId)
+        if (guard && !((await guard.draft()) && (await guard.reply()))) return
+        startTransition(async () => {
+            try {
+                const result = await undoReply(saved.applicationId, saved.replyId)
+                if (result.ok) toast.success('Deshecho: quedó como estaba')
+                else toast.error(result.message)
+                onUndone()
+            } catch {
+                toast.error('No se pudo deshacer. Probá de nuevo.')
+            }
+        })
+    }
+
+    return (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground">
+            <p className="min-w-0 flex-1 basis-48 break-words">{saved.text}</p>
+            <div className="flex gap-2">
+                <Button size="sm" variant="outline" onClick={undo} disabled={busy}>
+                    {busy ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
+                    Deshacer
+                </Button>
+                <Button size="sm" variant="ghost" aria-label="Cerrar el aviso" onClick={onClose} disabled={busy}>
+                    <X className="size-4" />
+                </Button>
+            </div>
+        </div>
+    )
+}
+
+/**
  * "Para seguir": las enviadas a las que hoy conviene escribirles. Muestra lo que manda la página, sin copia propia:
  * cada acción la vuelve a pedir, y así esta sección y la cola de abajo siempre dicen lo mismo.
  */
@@ -420,6 +467,7 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
     const headingId = useId()
     const headingRef = useRef<HTMLHeadingElement>(null)
     const guards: LossGuards = useRef(new Map())
+    const [saved, setSaved] = useState<JustSaved | null>(null)
     // La tarjeta resuelta desaparece con el foco adentro: pasa al título, que además dice cuántas quedan. Va en una
     // transición para que se aplique junto con la lista nueva: antes, el lector de pantalla leía el número viejo
     const [resolved, setResolved] = useState(0)
@@ -427,6 +475,11 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
     useEffect(() => {
         if (resolved > 0) headingRef.current?.focus()
     }, [resolved])
+
+    const closeNotice = () => {
+        setSaved(null)
+        focusHeading()
+    }
 
     const header = (
         <div className="min-w-0 space-y-1">
@@ -442,17 +495,24 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
     return (
         <section aria-labelledby={headingId} className="space-y-4">
             {canPasteReply ? (
-                <PasteReply guards={guards} onSaved={focusHeading}>
+                <PasteReply guards={guards} onDone={focusHeading} onReplySaved={setSaved}>
                     {header}
                 </PasteReply>
             ) : (
                 header
             )}
 
+            {/* La región está siempre: un lector de pantalla solo lee lo que cambia adentro */}
+            <div role="status" className="empty:sr-only">
+                {saved && <SavedReplyNotice key={saved.replyId} saved={saved} guards={guards} onUndone={closeNotice} onClose={closeNotice} />}
+            </div>
+
             {today.total === 0 ? (
                 <p className="text-sm">Nada para seguir hoy.</p>
             ) : (
-                <CardList list={today}>{(item) => <FollowUpCard key={item.id} item={item} guards={guards} onDone={focusHeading} />}</CardList>
+                <CardList list={today}>
+                    {(item) => <FollowUpCard key={item.id} item={item} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+                </CardList>
             )}
 
             {waiting.count > 0 && (
@@ -462,7 +522,7 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
                 </p>
             )}
 
-            {cold.total > 0 && <ColdList list={cold} guards={guards} onDone={focusHeading} />}
+            {cold.total > 0 && <ColdList list={cold} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
         </section>
     )
 }

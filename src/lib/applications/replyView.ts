@@ -26,6 +26,14 @@ const GUESSES: Record<Exclude<ReplyKind, "UNKNOWN">, string> = {
     RECEIPT: "Parece un acuse automático",
 };
 
+const SAVED: Record<RecordedReply, string> = {
+    REJECTION: "un rechazo",
+    INTERVIEW: "una entrevista",
+    OFFER: "una oferta",
+    ACTION: "un pedido",
+    OTHER: "una respuesta",
+};
+
 type Named = Pick<ReplyCandidate, "jobTitle" | "company">;
 
 export const candidateName = ({ company, jobTitle }: Named) => (company ? `${company} (${jobTitle})` : jobTitle);
@@ -34,11 +42,15 @@ export const candidateName = ({ company, jobTitle }: Named) => (company ? `${com
 export function replyHeadline(kind: ReplyKind, application: Named | null): string {
     if (kind === "UNKNOWN") {
         const unsure = "no me doy cuenta de qué tipo de respuesta es.";
-        return application ? `Es de ${candidateName(application)}, pero ${unsure}` : `N${unsure.slice(1)}`;
+        return application ? `Parece de ${candidateName(application)}, pero ${unsure}` : `N${unsure.slice(1)}`;
     }
     if (!application) return `${GUESSES[kind]}.`;
     return `${GUESSES[kind]} ${application.company ? "de" : "por"} ${candidateName(application)}.`;
 }
+
+/** Lo que queda a la vista después de confirmar, al lado de "Deshacer". */
+export const savedReplyText = (reply: RecordedReply, { company, jobTitle }: Named) =>
+    `Anotaste ${SAVED[reply]} ${company ? `de ${company}` : `por ${jobTitle}`}.`;
 
 /** Qué va a pasar al confirmar, o qué falta elegir. */
 export function replyEffect(choice: ReplyChoice | null, application: ReplyCandidate | null): string {

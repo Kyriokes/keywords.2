@@ -8,7 +8,7 @@ import { writeFollowUpDraft, type WrittenFollowUp } from "@/lib/applications/fol
 import { findFollowUps, findReplyCandidates, hasReplyCandidates, type FollowUpItem, type ReplyCandidate } from "@/lib/applications/followUpQuery"
 import { closeStaleApplications, saveFollowUp, type CloseResult } from "@/lib/applications/followUpRecord"
 import { isRecordedReply, type RecordedReply } from "@/lib/applications/replyOutcome"
-import { saveReply, type SavedReply } from "@/lib/applications/replyRecord"
+import { saveReply, undoSavedReply, type SavedReply } from "@/lib/applications/replyRecord"
 import { needsRefresh } from "@/lib/applications/transitions"
 import { firstIssueMessage, followUpNoteSchema, isRecordId, type ActionResult } from "@/lib/validation"
 
@@ -83,6 +83,19 @@ export async function recordReply(id: string, reply: RecordedReply, note?: strin
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
 
   const result = await saveReply(profileId, id, reply, parsed.data)
+  if (needsRefresh(result)) {
+    revalidatePath("/user/queue")
+    revalidatePath("/user/dashboard")
+  }
+  return result
+}
+
+/** Deshace una respuesta recién anotada: `replyId` es la que devolvió `recordReply`. */
+export async function undoReply(id: string, replyId: string): Promise<ActionResult> {
+  const profileId = await requireProfileId()
+  if (!isRecordId(id) || !isRecordId(replyId)) return { ok: false, code: "INVALID_INPUT", message: "La respuesta no es válida." }
+
+  const result = await undoSavedReply(profileId, id, replyId)
   if (needsRefresh(result)) {
     revalidatePath("/user/queue")
     revalidatePath("/user/dashboard")

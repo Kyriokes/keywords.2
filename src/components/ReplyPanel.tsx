@@ -11,7 +11,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { getReplyCandidates, recordReply } from '@/actions/follow-up-actions'
 import type { ReplyCandidate } from '@/lib/applications/followUpQuery'
 import { classifyReply, matchReply, summarizeReply, type ReplyKind } from '@/lib/applications/reply'
-import { candidateName, findCandidates, replyEffect, replyHeadline, replyOptions, REPLY_CHOICES, type ReplyChoice } from '@/lib/applications/replyView'
+import { candidateName, findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText, REPLY_CHOICES, type ReplyChoice } from '@/lib/applications/replyView'
 import { STATUS_LABELS, isApplicationStatus } from '@/lib/applications/status'
 import { needsRefresh } from '@/lib/applications/transitions'
 import { LIMITS } from '@/lib/validation'
@@ -19,14 +19,6 @@ import { LIMITS } from '@/lib/validation'
 /** Cuántas postulaciones se dibujan juntas, y desde cuántas aparece el buscador. */
 const MAX_OPTIONS = 10
 const SEARCH_FROM = 6
-
-const DONE: Record<Exclude<ReplyChoice, 'RECEIPT'>, string> = {
-    REJECTION: 'Anotado como rechazada',
-    INTERVIEW: 'Anotado: tenés entrevista',
-    OFFER: 'Anotado: tenés una oferta',
-    ACTION: 'Anotado: te pidieron algo',
-    OTHER: 'Respuesta anotada',
-}
 
 const dateFormatter = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'short', year: 'numeric' })
 
@@ -41,13 +33,20 @@ interface Recognized {
     summary: string
 }
 
+/** Una respuesta recién anotada, que todavía se puede deshacer. */
+export interface JustSaved {
+    applicationId: string
+    replyId: string
+    text: string
+}
+
 interface ReplyOptions {
     /** La postulación de la tarjeta, si se pega desde una. */
     fixed: ReplyCandidate | null
     /** Pregunta si guardar en esa postulación hace perder un texto editado en su tarjeta. true si se puede seguir. */
     confirmLossOf: (applicationId: string) => Promise<boolean>
-    /** Corre cuando cambió la lista: se guardó (`saved`), o la postulación ya no estaba como la veía el usuario. */
-    onDone: (saved: boolean) => void
+    /** Corre cuando cambió la lista: se guardó `saved` o, con null, la postulación ya no estaba como la veía el usuario. */
+    onDone: (saved: JustSaved | null) => void
 }
 
 /**
@@ -65,6 +64,8 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
     const [busy, startTransition] = useTransition()
     // Dos clics en el mismo instante llegan antes de que el botón se deshabilite
     const saving = useRef(false)
+    const known = found && fixed ? [fixed, ...found.candidates] : (found?.candidates ?? [])
+    const application = known.find(({ id }) => id === applicationId) ?? null
     const isDirty = found !== null && choice !== 'RECEIPT' && note !== found.summary && note.trim() !== ''
 
     /** true si se puede seguir: no hay un resumen editado, o el usuario acepta perderlo. */
@@ -79,8 +80,14 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
 
     const recognize = () =>
         startTransition(async () => {
+            let candidates: ReplyCandidate[]
             try {
-                const candidates = await getReplyCandidates()
+                candidates = await getReplyCandidates()
+            } catch {
+                toast.error('No se pudo leer tu lista de postulaciones. Probá de nuevo.')
+                return
+            }
+            try {
                 const { kind, evidence } = classifyReply(text)
                 const { options, selected, conflict } = replyOptions(candidates, matchReply(text, candidates), fixed)
                 const summary = summarizeReply(text, evidence)
@@ -89,7 +96,7 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
                 setApplicationId(selected)
                 setNote(summary)
             } catch {
-                toast.error('No se pudo leer tu lista de postulaciones. Probá de nuevo.')
+                toast.error('No se pudo leer el texto del mail. Probá pegando solo la respuesta.')
             }
         })
 
@@ -114,26 +121,27 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
     }
 
     const save = async () => {
-        if (saving.current || !choice || choice === 'RECEIPT' || !applicationId) return
+        if (saving.current || !choice || choice === 'RECEIPT' || !application) return
         saving.current = true
-        if (!(await confirmLossOf(applicationId))) {
+        if (!(await confirmLossOf(application.id))) {
             saving.current = false
             return
         }
         startTransition(async () => {
             try {
-                const result = await recordReply(applicationId, choice, note)
+                const result = await recordReply(application.id, choice, note)
                 if (result.ok) {
-                    toast.success(DONE[choice], {
-                        description: result.data.noteSaved ? undefined : 'El resumen no se guardó: hace un momento ya habías anotado otro.',
-                    })
+                    // Lo dice el aviso con "Deshacer", que se queda más que un toast
                     reset()
+                    onDone({ applicationId: application.id, replyId: result.data.replyId, text: savedReplyText(choice, application) })
                 } else {
                     toast.error(result.message)
                     // La lista con la que se reconoció quedó vieja: hay que volver a mirarla
-                    if (needsRefresh(result)) setFound(null)
+                    if (needsRefresh(result)) {
+                        setFound(null)
+                        onDone(null)
+                    }
                 }
-                if (needsRefresh(result)) onDone(result.ok)
             } catch {
                 toast.error('No se pudo guardar la respuesta')
             } finally {
@@ -141,9 +149,6 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
             }
         })
     }
-
-    const known = found && fixed ? [fixed, ...found.candidates] : (found?.candidates ?? [])
-    const application = known.find(({ id }) => id === applicationId) ?? null
 
     return { text, setText, found, choice, setChoice, application, setApplicationId, note, setNote, busy, returned, recognize, back, close, confirmLoss, save }
 }

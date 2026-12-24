@@ -1,7 +1,7 @@
 // De qué postulación es el mail de la empresa. Puro: propone, y el usuario confirma. No alcanza con el remitente,
 // porque muchos mails salen de los servidores del ATS (idea de freehire, internal/application/mailmatch).
 import { companyKey } from "@/lib/ingest/company";
-import { fold, stripQuoted, withoutQuoteMarks, withoutRecipients } from "./replyText";
+import { fold, stripQuoted, withoutQuoteMarks, withoutRecipients, WRAPPED_LINE } from "./replyText";
 
 /**
  * Marcas de ATS que aparecen donde iría el nombre de la empresa ("Thank you for applying to Greenhouse!"). La lista
@@ -15,21 +15,27 @@ const ATS_NAMES = [
     "jobscore", "hireology",
 ];
 /** Otras marcas que nombra cualquier mail: el pie con las redes, el link de la videollamada, los portales de acá. */
-const PLATFORM_NAMES = ["linkedin", "facebook", "instagram", "youtube", "twitter", "google", "zoom", "calendly", "hiringroom", "bumeran", "computrabajo", "zonajobs", "pandape"];
-const NOT_THE_EMPLOYER = new Set([...ATS_NAMES, ...PLATFORM_NAMES]);
+const PLATFORM_NAMES = [
+    "linkedin", "facebook", "instagram", "youtube", "twitter", "google", "microsoft", "github", "slack", "zoom", "calendly", "hiringroom",
+    "bumeran", "computrabajo", "zonajobs", "pandape",
+];
+const PLATFORMS = new Set([...ATS_NAMES, ...PLATFORM_NAMES]);
+/** "Por Zoom", "tu GitHub", "Microsoft Teams": se nombra la herramienta. */
+const TOOL_BEFORE = /(?:^| )(?:por|via|en|on|over|through|using|by|tu|your|su|de|del|canal|link)$/;
+const TOOL_AFTER = new Set(["teams", "meet", "calendar", "drive", "docs", "forms", "form", "hangouts", "link"]);
 
-/** Palabras comunes que también son nombres de empresas: en minúscula, o al empezar una frase, no dicen nada. */
-const COMMON_WORDS = new Set(
-    ("remote clear nova notion indeed linear square block target gap next open match wise monday slack box sage unity snap ripple " +
-        "segment mercury front loom salud nube origen norte sur sol luna puente faro vision futuro global digital humano talento equipo " +
-        "empresa consultora grupo delta alpha beta omega sigma prisma accion core edge spark pulse wave bridge scale shift bolt flex " +
-        "flow hub lab labs link loop mind mode nest node orbit path peak pilot point port prime quest reach rise root scout signal " +
-        "spring stack swift trust verge vista better bright compass faire guild gusto harvest headway instant later lattice modern " +
-        "together toast banco apple oracle shell visa data cloud team work people energia agua tierra punto linea red plus smart simple")
-        .split(" ")
+/** Lo que va antes de una empresa que no es la que escribe: donde trabajó el usuario, o un cliente. */
+const SOMEONE_ELSE = new RegExp(
+    `(?:^| )(?:${[
+        "(?:experiencia|trayectoria|(?:tu|su) (?:paso|etapa|tiempo|trabajo|puesto|rol)) (?:\\w+ )?(?:en|por|con)",
+        "(?:trabajaste|trabajabas|trabajas|trabajado|estuviste|estabas|estas) (?:\\w+ )?(?:en|para|con)",
+        "(?:experience|background|worked|been|your (?:time|work|role)) (?:\\w+ )?(?:at|with|for|in)",
+    ].join("|")})(?: (?:la|el|the))?$` +
+        // Una lista: "clientes como Acme, Globex y Hooli"
+        "|(?:^| )(?:clientes?|empresas?|companias|marcas|clients?|customers?|companies|brands) (?:como|de la talla de|tales como|like|such as|including)(?: |$)"
 );
-/** Hasta este largo un nombre puede ser cualquier sigla o preposición. */
-const SHORT_NAME = 3;
+/** Cuántas palabras hacia atrás se miran. */
+const CONTEXT_WORDS = 10;
 
 /** Lo que ponen los portales cuando la empresa no quiere decir quién es. */
 const UNNAMED = new Set(["confidencial", "empresaconfidencial", "importanteempresa", "anonimo", "empresaanonima", "confidential"]);
@@ -54,20 +60,38 @@ function titleKeys(jobTitle: string): { exact: string | null; loose: string | nu
 
 interface Token {
     word: string;
-    /** Con mayúscula que no se explica por empezar la frase: parece un nombre. */
-    isName: boolean;
     isCapitalized: boolean;
+    /** Con una mayúscula que no se explica por empezar la oración: parece un nombre. */
+    isName: boolean;
+    /** En qué oración está. */
+    sentence: number;
 }
+
+/** Los renglones de una firma: "Acme", "Talento | Acme". Con puntuación, "Claro!" puede ser una respuesta. */
+const MAX_SIGNATURE_WORDS = 6;
+const SMALL_WORDS = /^(?:de|del|la|las|los|el|y|e|at|of|the|and|for|en|a|an|with|con)$/i;
 
 function tokensOf(text: string): Token[] {
     const tokens: Token[] = [];
-    let end = 0;
-    for (const { 0: raw, index } of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
-        const between = text.slice(end, index);
-        const startsSentence = tokens.length === 0 || /[.!?;:\n…]/.test(between);
-        const isCapitalized = /^\p{Lu}/u.test(raw);
-        tokens.push({ word: fold(raw), isCapitalized, isName: (isCapitalized && !startsSentence) || /^.+\p{Lu}/u.test(raw) });
-        end = index + raw.length;
+    let sentence = 0;
+    let previousLength = 0;
+    for (const line of text.split("\n")) {
+        const words = [...line.matchAll(/[\p{L}\p{N}\p{M}]+/gu)];
+        const isAllCapitalized = words.every(([word]) => !/^\p{Ll}/u.test(word) || SMALL_WORDS.test(word));
+        const isSignature = tokens.length > 0 && isAllCapitalized && words.length <= MAX_SIGNATURE_WORDS && !/[.,!?¡¿:;]/.test(line);
+        // En un asunto con cada palabra en mayúscula, o en un texto que grita, una mayúscula no dice nada
+        const saysNothing = !isSignature && words.length > 2 && (/^(?:asunto|subject)\b/i.test(line) ? isAllCapitalized : line === line.toUpperCase());
+        let end = 0;
+        words.forEach(({ 0: raw, index }, position) => {
+            const startsSentence = position === 0 ? previousLength < WRAPPED_LINE : /[.!?;:…¡¿]/.test(line.slice(end, index));
+            if (startsSentence) sentence++;
+            const isCapitalized = !saysNothing && /^\p{Lu}/u.test(raw);
+            // "MercadoAzul" es un nombre en cualquier lado
+            const isName = /\p{Ll}\p{Lu}/u.test(raw) || (isCapitalized && (isSignature || !startsSentence));
+            tokens.push({ word: fold(raw), isCapitalized, isName, sentence });
+            end = index + raw.length;
+        });
+        previousLength = line.length;
     }
     return tokens;
 }
@@ -105,9 +129,11 @@ const URL_PATTERN = /\bhttps?:\/\/[^\s<>()"']*|\bwww\.[^\s<>()"']*/gi;
 const EMAIL_PATTERN = /[^\s@<>()[\]:;,"']{1,64}@([a-z0-9.-]{1,255})/gi;
 
 interface Mentions {
-    /** Empresas nombradas como tales. */
+    /** Empresas nombradas como quien escribe. */
     clear: Set<string>;
-    /** Empresas que pueden no serlo: una palabra común, la marca del ATS o solo el dominio del remitente. */
+    /** Plataformas nombradas como si fueran la empresa: cuentan solo si el mail también nombra el puesto. */
+    platforms: Set<string>;
+    /** Empresas que pueden no serlo: una palabra común, una herramienta, un cliente o solo el dominio del remitente. */
     doubtful: Set<string>;
     titles: Set<string>;
 }
@@ -121,21 +147,24 @@ function findMentions(text: string, companies: ReadonlySet<string>, titles: Read
             return " ";
         });
     const tokens = tokensOf(words);
-    const clear = new Set<string>();
-    const doubtful = new Set<string>();
+    const mentions: Mentions = { clear: new Set(), platforms: new Set(), doubtful: new Set(), titles: new Set() };
 
     for (const { key, start, end } of findSpans(tokens, companies, "")) {
-        const isCommon = key.length <= SHORT_NAME || COMMON_WORDS.has(key);
-        // "Mercado Azul" al empezar una frase: la segunda mayúscula alcanza
+        const { sentence } = tokens[start];
+        const before = tokens.slice(Math.max(0, start - CONTEXT_WORDS), start).filter((token) => token.sentence === sentence).map(({ word }) => word).join(" ");
+        // "Mercado Azul" al empezar una oración: la segunda mayúscula alcanza
         const isName = tokens[start].isName || tokens.slice(start + 1, end).some((token) => token.isCapitalized);
-        (NOT_THE_EMPLOYER.has(key) || (isCommon && !isName) ? doubtful : clear).add(key);
+        if (!isName || SOMEONE_ELSE.test(before)) mentions.doubtful.add(key);
+        else if (!PLATFORMS.has(key)) mentions.clear.add(key);
+        else (TOOL_BEFORE.test(before) || TOOL_AFTER.has(tokens[end]?.word) ? mentions.doubtful : mentions.platforms).add(key);
     }
     for (const domain of new Set(domains)) {
         for (const label of fold(domain).split(".").slice(0, -1)) {
-            for (const part of [label.replaceAll("-", ""), ...label.split("-")]) if (companies.has(part)) doubtful.add(part);
+            for (const part of [label.replaceAll("-", ""), ...label.split("-")]) if (companies.has(part)) mentions.doubtful.add(part);
         }
     }
-    return { clear, doubtful, titles: new Set(findSpans(tokens, titles, " ").map((span) => span.key)) };
+    for (const { key } of findSpans(tokens, titles, " ")) mentions.titles.add(key);
+    return mentions;
 }
 
 export type MatchConfidence = "HIGH" | "LOW";
@@ -143,7 +172,8 @@ export type MatchConfidence = "HIGH" | "LOW";
 /**
  * A qué postulaciones puede corresponder el mail, primero la más segura. HIGH hay como mucho una: la única de la
  * empresa que nombra el mail o, si hay varias, la única cuyo puesto también nombra. Lo demás es LOW: dos de la misma
- * empresa, un nombre que puede ser otra cosa, solo el puesto, o algo que aparece recién en el hilo citado.
+ * empresa, un nombre que puede ser otra cosa, solo el puesto, la empresa de una con el puesto de otra, o algo que
+ * aparece recién en el hilo citado.
  */
 export function matchReply(
     text: string,
@@ -155,21 +185,29 @@ export function matchReply(
 
     const search = (source: string) => {
         const mentions = findMentions(source, companies, titles);
+        const hasTitle = (key: string | null) => key !== null && mentions.titles.has(key);
         const named = (list: typeof applications) => {
-            const exact = list.filter(({ title }) => title.exact && mentions.titles.has(title.exact));
-            return exact.length > 0 ? exact : list.filter(({ title }) => title.loose && mentions.titles.has(title.loose));
+            const exact = list.filter(({ title }) => hasTitle(title.exact));
+            return exact.length > 0 ? exact : list.filter(({ title }) => hasTitle(title.loose));
         };
-        const fromClear = applications.filter(({ company }) => company && mentions.clear.has(company));
-        if (fromClear.length > 0) {
-            const candidates = fromClear.length === 1 ? fromClear : named(fromClear);
+        const byTitle = named(applications);
+        const byCompany = applications.filter(
+            ({ company, title }) =>
+                company && (mentions.clear.has(company) || (mentions.platforms.has(company) && (hasTitle(title.exact) || hasTitle(title.loose))))
+        );
+        if (byCompany.length > 0) {
+            const both = named(byCompany);
+            const candidates = both.length > 0 ? both : byTitle.length === 0 ? byCompany : [];
             const sure = candidates.length === 1 ? candidates[0].id : null;
-            return fromClear
+            // El puesto es el de otra empresa: puede ser cualquiera de las dos
+            const others = both.length === 0 ? byTitle : [];
+            return [...byCompany, ...others]
                 .map(({ id }) => ({ id, confidence: id === sure ? ("HIGH" as const) : ("LOW" as const) }))
                 .sort((a, b) => Number(b.confidence === "HIGH") - Number(a.confidence === "HIGH"));
         }
-        const byTitle = new Set(named(applications));
+        const possible = new Set(byTitle);
         return applications
-            .filter((application) => byTitle.has(application) || (application.company && mentions.doubtful.has(application.company)))
+            .filter((application) => possible.has(application) || (application.company && (mentions.doubtful.has(application.company) || mentions.platforms.has(application.company))))
             .map(({ id }) => ({ id, confidence: "LOW" as const }));
     };
 

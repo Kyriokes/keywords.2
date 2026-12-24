@@ -34,7 +34,8 @@ vi.mock("@/lib/applications/followUpMessage", () => ({ writeFollowUpDraft: mocks
 import { LIMITS } from "@/lib/validation";
 import { followUpState } from "@/lib/applications/followUp";
 import { reachedInterview } from "@/lib/applications/events";
-import { canPasteReply, closeWithoutReply, draftFollowUp, getFollowUps, getReplyCandidates, recordFollowUp, recordReply } from "./follow-up-actions";
+import { buildFunnel } from "@/lib/stats/searchStats";
+import { canPasteReply, closeWithoutReply, draftFollowUp, getFollowUps, getReplyCandidates, recordFollowUp, recordReply, undoReply } from "./follow-up-actions";
 
 const NOW = new Date("2026-12-24T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -72,7 +73,15 @@ const tx = {
     applicationEvent: {
         findFirst: async ({ where }: { where: Row }) => events.find((event) => matches(event, where)) ?? null,
         create: async ({ data }: { data: Partial<EventRow> }) => {
-            addEvent({ ...data, occurredAt: data.occurredAt ?? new Date() });
+            const id = `event-${events.length}`;
+            addEvent({ ...data, id, occurredAt: data.occurredAt ?? new Date() });
+            return { id };
+        },
+        deleteMany: async ({ where }: { where: Row }) => {
+            const kept = events.filter((event) => !matches(event, where));
+            const count = events.length - kept.length;
+            events = kept;
+            return { count };
         },
         update: async ({ where, data }: { where: { id: string }; data: Partial<EventRow> }) => {
             Object.assign(events.find((event) => event.id === where.id)!, data);
@@ -446,7 +455,7 @@ describe("recordReply", () => {
     ] as const)("una %s con %s pasa a %s, con la respuesta y el paso en el historial", async (from, reply, to) => {
         addApp("a", from, 20);
 
-        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, noteSaved: true } });
+        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, replyId: expect.any(String) } });
 
         expect(statusOf("a")).toBe(to);
         expect(apps[0].appliedAt).toEqual(ago(20));
@@ -464,7 +473,7 @@ describe("recordReply", () => {
     ] as const)("una %s con %s sigue igual: solo queda la respuesta", async (status, reply) => {
         addApp("a", status, 20);
 
-        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, noteSaved: true } });
+        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, replyId: expect.any(String) } });
 
         expect(statusOf("a")).toBe(status);
         expect(recorded()).toEqual([{ type: "REPLY", status: null, note: null }]);
@@ -477,7 +486,7 @@ describe("recordReply", () => {
             past("STATUS", 90, "APPLIED");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", noteSaved: true } });
+            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", replyId: expect.any(String) } });
 
             expect(recorded()).toEqual([{ type: "STATUS", status: "APPLIED", note: null }, { type: "REPLY", status: null, note: "Hola" }]);
             expect(state()).toMatchObject({ lastFact: "REPLY", count: 0 });
@@ -489,7 +498,7 @@ describe("recordReply", () => {
             past("STATUS", 60, "INTERVIEW");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", noteSaved: true } });
+            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", replyId: expect.any(String) } });
 
             expect(reachedInterview({ status: apps[0].status, events: historyOf("a") })).toBe(true);
             // Toca contestar, no agradecer una entrevista que fue hace dos meses
@@ -517,28 +526,24 @@ describe("recordReply", () => {
         }
     });
 
-    it("corregir el tipo enseguida cambia el estado sin sumar otra respuesta, y avisa si el resumen no entró", async () => {
+    it("otro tipo u otro resumen no es el mismo clic: queda anotado aparte", async () => {
         addApp("a", "APPLIED", 9);
         await recordReply("a", "OTHER", "Hola");
         vi.setSystemTime(NOW.getTime() + 60_000);
 
-        expect(await recordReply("a", "REJECTION", "No seguimos")).toEqual({ ok: true, data: { status: "REJECTED", noteSaved: false } });
+        await recordReply("a", "OTHER", "Hola de nuevo");
+        expect(await recordReply("a", "REJECTION", "Hola de nuevo")).toMatchObject({ ok: true, data: { status: "REJECTED" } });
 
-        expect(statusOf("a")).toBe("REJECTED");
-        expect(historyOf("a").filter((event) => event.type === "REPLY").map(({ note }) => note)).toEqual(["Hola"]);
-    });
-
-    it("el resumen del segundo clic va a la que ya estaba, si no tenía", async () => {
-        addApp("a", "APPLIED", 9);
-        await recordReply("a", "OTHER");
-        expect(await recordReply("a", "OTHER", "Hola")).toEqual({ ok: true, data: { status: "APPLIED", noteSaved: true } });
-        expect(events.map(({ type, note }) => [type, note])).toEqual([["REPLY", "Hola"]]);
+        expect(historyOf("a").filter((event) => event.type === "REPLY").map(({ note }) => note)).toEqual(["Hola", "Hola de nuevo", "Hola de nuevo"]);
     });
 
     it("a los 10 minutos es otra respuesta, y un seguimiento recién anotado no la frena", async () => {
         addApp("a", "APPLIED", 9);
         addEvent({ applicationId: "a", type: "REPLY", createdAt: new Date(NOW.getTime() - 10 * 60_000) });
         addEvent({ applicationId: "a", type: "FOLLOW_UP" });
+        await recordReply("a", "OTHER");
+        expect(events.filter(({ type }) => type === "REPLY")).toHaveLength(2);
+        // La misma, hace un momento, sigue siendo el mismo clic
         await recordReply("a", "OTHER");
         expect(events.filter(({ type }) => type === "REPLY")).toHaveLength(2);
     });
@@ -601,5 +606,126 @@ describe("recordReply", () => {
         mocks.auth.mockResolvedValue(null);
         await expect(recordReply("a", "OTHER")).rejects.toThrow("Unauthorized");
         expect(mocks.withProfileLock).not.toHaveBeenCalled();
+    });
+});
+
+describe("undoReply", () => {
+    const step = (status: string, days: number) => addEvent({ status, occurredAt: ago(days), createdAt: ago(days) });
+    const record = async (reply: Parameters<typeof recordReply>[1], note?: string) => {
+        const result = await recordReply("a", reply, note);
+        if (!result.ok) throw new Error(result.message);
+        return result.data.replyId;
+    };
+    const later = (ms: number) => vi.setSystemTime(NOW.getTime() + ms);
+
+    it.each([
+        ["APPLIED", "REJECTION", ["APPLIED"]],
+        ["INTERVIEW", "REJECTION", ["APPLIED", "INTERVIEW"]],
+        ["APPLIED", "INTERVIEW", ["APPLIED"]],
+        ["APPLIED", "ACTION", ["APPLIED"]],
+        ["NO_RESPONSE", "OFFER", ["APPLIED", "NO_RESPONSE"]],
+        ["NO_RESPONSE", "OTHER", ["APPLIED", "INTERVIEW", "NO_RESPONSE"]],
+        ["NO_RESPONSE", "REJECTION", ["APPLIED", "INTERVIEW", "NO_RESPONSE"]],
+    ] as const)("una %s con %s vuelve a quedar como estaba, también en las estadísticas", async (status, reply, steps) => {
+        addApp("a", status, 90);
+        steps.forEach((name, index) => step(name, 90 - index * 20));
+        const snapshot = () => {
+            const row = { status: apps[0].status, events: historyOf("a") };
+            const funnel = buildFunnel([], [{ source: null, company: null, ...row }]);
+            return structuredClone({ app: apps[0], events: historyOf("a"), reached: reachedInterview(row), funnel });
+        };
+        const before = snapshot();
+
+        const replyId = await record(reply, "Resumen");
+        later(9 * 60_000);
+        mocks.revalidatePath.mockClear();
+        expect(await undoReply("a", replyId)).toEqual({ ok: true, data: undefined });
+
+        expect(snapshot()).toEqual(before);
+        expect(mocks.withProfileLock).toHaveBeenLastCalledWith("profile-1", expect.any(Function));
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+        expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/dashboard");
+    });
+
+    it("sin historial previo, vuelve a enviada", async () => {
+        addApp("a", "APPLIED", 9);
+        await undoReply("a", await record("REJECTION"));
+        expect(statusOf("a")).toBe("APPLIED");
+        expect(events).toEqual([]);
+    });
+
+    it("se puede anotar bien después de deshacer", async () => {
+        addApp("a", "APPLIED", 9);
+        await undoReply("a", await record("REJECTION", "Hola"));
+        await record("INTERVIEW", "Hola");
+        expect(statusOf("a")).toBe("INTERVIEW");
+        expect(events.map(({ type, status }) => status ?? type)).toEqual(["INTERVIEW", "REPLY"]);
+    });
+
+    const refuses = async (replyId: string, message: RegExp) => {
+        const before = structuredClone({ apps, events });
+        const result = await undoReply("a", replyId);
+        expect(result).toMatchObject({ ok: false });
+        expect(result.ok ? "" : result.message).toMatch(message);
+        expect({ apps, events }).toEqual(before);
+    };
+
+    it("a los 10 minutos ya no", async () => {
+        addApp("a", "APPLIED", 9);
+        const replyId = await record("REJECTION");
+        later(10 * 60_000);
+        await refuses(replyId, /10 minutos/);
+    });
+
+    it("si después pasó otra cosa, tampoco", async () => {
+        addApp("a", "APPLIED", 9);
+        const replyId = await record("ACTION");
+        later(60_000);
+        addEvent({ type: "FOLLOW_UP" });
+        await refuses(replyId, /cambió/);
+        events.pop();
+        addEvent({ status: "INTERVIEW" });
+        apps[0].status = "INTERVIEW";
+        await refuses(replyId, /cambió/);
+        events.pop();
+        // Guardada: no deja paso en el historial
+        apps[0].status = "SAVED";
+        await refuses(replyId, /cambió/);
+    });
+
+    it("dos clics en Deshacer no se llevan la respuesta anterior", async () => {
+        addApp("a", "APPLIED", 9);
+        await record("ACTION", "Primera");
+        later(60_000);
+        const replyId = await record("ACTION", "Segunda");
+        const [first, second] = await Promise.all([undoReply("a", replyId), undoReply("a", replyId)]);
+        expect(first.ok).toBe(true);
+        expect(second.ok).toBe(false);
+        expect(events.map(({ note }) => note)).toEqual(["Primera"]);
+    });
+
+    it("no toca la de otro perfil, ni sin sesión, ni con ids inválidos", async () => {
+        addApp("a", "APPLIED", 9);
+        const replyId = await record("REJECTION");
+        mocks.findProfile.mockResolvedValue({ id: "profile-2" });
+        expect(await undoReply("a", replyId)).toMatchObject({ ok: false, code: "NOT_FOUND" });
+        expect(await undoReply("a", "")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        expect(await undoReply({} as never, replyId)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        mocks.auth.mockResolvedValue(null);
+        await expect(undoReply("a", replyId)).rejects.toThrow("Unauthorized");
+        expect(statusOf("a")).toBe("REJECTED");
+    });
+
+    it("si cambia entre la lectura y la escritura, no borra nada", async () => {
+        addApp("a", "APPLIED", 9);
+        const replyId = await record("REJECTION");
+        const read = tx.jobApplication.findFirst;
+        vi.spyOn(tx.jobApplication, "findFirst").mockImplementationOnce(async (args) => {
+            const found = await read(args);
+            apps[0].status = "INTERVIEW";
+            return found;
+        });
+        expect(await undoReply("a", replyId)).toMatchObject({ ok: false, code: "CONFLICT" });
+        expect(events).toHaveLength(2);
     });
 });
