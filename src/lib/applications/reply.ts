@@ -10,6 +10,7 @@ import { LIMITS } from "@/lib/validation";
 import {
     ABOUT_CANDIDATES,
     ABOUT_STARTING,
+    ABOUT_YOU,
     ACTION,
     ALREADY_HAPPENED,
     BOILERPLATE,
@@ -18,6 +19,7 @@ import {
     CONCESSION,
     CONDITION,
     CONTRAST,
+    DELAY,
     COURTESY,
     COURTESY_CLOSING,
     FALSE_NEGATION,
@@ -26,6 +28,7 @@ import {
     HARMLESS,
     HELD_UP,
     INCLUDES_YOU,
+    INTAKE,
     INTERVIEW,
     IN_THE_FUTURE,
     JUST_IN_CASE,
@@ -38,6 +41,7 @@ import {
     NO_PROGRESS,
     OFFER,
     ONGOING,
+    ONLY_CLOSED,
     PAST_DATE,
     RECEIPT_FILLER,
     RECEIPT_TITLE,
@@ -53,10 +57,12 @@ import {
     THANKS,
     THANKS_FOR_APPLYING,
     TODAY,
+    UNDECIDED,
     UNFULFILLED,
     WELL_WISH,
     WILL_REVIEW,
     WISH,
+    YOUR_APPLICATION,
     YOUR_DECISION,
     isGeneral,
 } from "./replyPhrases";
@@ -158,13 +164,14 @@ function matchesOf(pattern: RegExp, text: string): Match[] {
 
 const isNegated = ({ clause }: Match) => NEGATION.test(clause.replace(FALSE_NEGATION, " "));
 
-const isRejection = (part: Part) =>
-    !isGeneral(part.text) &&
-    matchesOf(REJECTION, part.text).some((found) => {
+const rejectionsIn = (part: Part) =>
+    isGeneral(part.text) || YOUR_DECISION.test(part.text) || INCLUDES_YOU.test(part.text) ? [] : matchesOf(REJECTION, part.text).filter((found) => {
         const isNegative = /\b(?:no|not|unable|cannot|\w+n't)\b/.test(found.match);
         if (HELD_UP.test(found.after)) return false;
+        if (ONLY_CLOSED.test(found.match) && INTAKE.test(found.clause + found.match)) return false;
         // "Todavía no avanzamos con la búsqueda" es una demora
         if (isNegative && (NOT_YET.test(found.clause) || NOT_YET_AFTER.test(found.after))) return false;
+        if (NO_PROGRESS.test(found.match) && DELAY.test(found.clause + found.match) && !ABOUT_YOU.test(found.after) && !YOUR_APPLICATION.test(found.clause)) return false;
         // "No podemos avanzar hoy con la entrevista" es un cambio de día
         if (isNegative && NO_PROGRESS.test(found.match) && TODAY.test(found.after)) return false;
         return isNegative || !isNegated(found);
@@ -177,8 +184,9 @@ const promises = (part: Part, pattern: RegExp, isValid: (found: Match) => boolea
     !UNFULFILLED.test(part.text) &&
     matchesOf(pattern, part.text).some((found) => !isNegated(found) && isValid(found));
 
-const isOffer = (part: Part) =>
-    promises(part, OFFER, ({ match, clause, after }) => !FIRST.test(clause) && !SEAT.test(after) && !(/seleccionad/.test(match) && NEXT_STAGE.test(after)));
+/** `hasNextStage`: en alguna parte del mail queda una etapa por delante, y "seleccionada para el puesto" es para eso. */
+const isOffer = (part: Part, hasNextStage: boolean) =>
+    promises(part, OFFER, ({ match, clause, after }) => !FIRST.test(clause) && !SEAT.test(after) && !(hasNextStage && /seleccionad/.test(match)));
 const isInterview = (part: Part) =>
     !FEEDBACK.test(part.text) &&
     !JUST_IN_CASE.test(part.text) &&
@@ -283,15 +291,18 @@ export function classifyReply(text: string): { kind: ReplyKind; evidence: string
         return { kind, evidence: evidence.slice(0, MAX_EVIDENCE) };
     };
 
-    const rejections = parts.filter((part) => isRejection(part) && !YOUR_DECISION.test(part.text) && !INCLUDES_YOU.test(part.text));
-    const offers = parts.filter(isOffer);
+    const rejected = parts.map((part) => ({ part, found: rejectionsIn(part) })).filter(({ found }) => found.length > 0);
+    const rejections = rejected.map(({ part }) => part);
+    const hasNextStage = parts.some(({ text }) => NEXT_STAGE.test(text) && !ALREADY_HAPPENED.test(text) && !PAST_DATE.test(text));
+    const offers = parts.filter((part) => isOffer(part, hasNextStage));
     const interviews = parts.filter(isInterview);
     const actions = parts.filter(isAction);
     const promised = [...offers, ...interviews, ...actions];
 
     if (rejections.length > 0) {
+        const onlyClosed = rejected.every(({ found }) => found.every(({ match }) => ONLY_CLOSED.test(match)));
         const open = parts.filter(({ text, source }) => {
-            if (ONGOING.test(text)) return true;
+            if (ONGOING.test(text) || (onlyClosed && UNDECIDED.test(text) && !IN_THE_FUTURE.test(text))) return true;
             if (source.includes("?")) return !SMALL_TALK.test(fold(source)) && !FEEDBACK.test(text);
             return STILL_OPEN.test(text) && !COURTESY_CLOSING.test(text);
         });

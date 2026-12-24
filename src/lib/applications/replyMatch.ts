@@ -31,8 +31,7 @@ const SOMEONE_ELSE = new RegExp(
     `(?:^| )(?:${[
         "(?:experiencia|trayectoria|(?:tu|su) (?:paso|etapa|tiempo|trabajo|puesto|rol)) (?:\\w+ )?(?:en|por|con)",
         "(?:trabajaste|trabajabas|trabajas|trabajado|estuviste|estabas|estas) (?:\\w+ )?(?:en|para|con)",
-        "(?:pasaste|pasado) por|fuiste (?:\\w+ ){1,3}en",
-        "(?:cv|curriculum|resume|perfil|profile|documento|document|archivo|file) (?:en|on|in)",
+        "(?:pasaste|has pasado|hayas pasado) por|fuiste (?!(?:pre)?(?:seleccionad|elegid))(?:\\w+ ){1,3}en",
         "(?:experience|background|worked|been|your (?:time|work|role)) (?:\\w+ )?(?:at|with|for|in)",
     ].join("|")})(?: (?:la|el|the))?$` +
         // Una lista: "clientes como Acme, Globex y Hooli"

@@ -139,11 +139,73 @@ describe("classifyReply", () => {
         ]);
     });
 
+    it("un rechazo con la cortesía de siempre sigue siendo un rechazo", () => {
+        const no = "Unfortunately, we have decided to move forward with other candidates.";
+        kinds([
+            [`Thank you for your participation in the process. ${no}`, "REJECTION"],
+            ["Unfortunately you have not been selected to continue in the process.", "REJECTION"],
+            [`${no} We will review your profile for future openings.`, "REJECTION"],
+            ["Decidimos avanzar con otro candidato. Vamos a evaluar tu perfil para futuras búsquedas.", "REJECTION"],
+            ["No fuiste seleccionada. Apenas tengamos algo que se ajuste a tu perfil te escribimos.", "REJECTION"],
+            ["The team was impressed with your experience, and unfortunately we have decided to move forward with other candidates.", "REJECTION"],
+            // La contradicción tiene que hablar del proceso de quien lo lee
+            [`${no} You are still in the process for the Senior role.`, "UNKNOWN"],
+            ["No quedaste seleccionada para Backend. Seguís en proceso para Data.", "UNKNOWN"],
+            ["No fuiste seleccionada. Apenas tengamos novedades de la otra vacante te avisamos.", "UNKNOWN"],
+            ["You were not selected for the Senior role. You have been selected for the Junior one.", "UNKNOWN"],
+            ["We decided to go with someone with your background.", "UNKNOWN"],
+        ]);
+    });
+
+    it("cerrar la recepción de postulaciones no es un rechazo; cubrir o cancelar el puesto, sí", () => {
+        kinds([
+            ["La convocatoria ya está cerrada. La semana próxima nos comunicamos con las personas que pasan a entrevista.", "UNKNOWN"],
+            ["El viernes cerramos la convocatoria. Tenemos más de 200 CV para leer, así que te pido unos días.", "UNKNOWN"],
+            ["The application period for this position has closed. The committee meets next week and you will be notified of the outcome by email.", "UNKNOWN"],
+            ["Applications for this position are now closed.", "UNKNOWN"],
+            ["La búsqueda ya está cerrada y el equipo está revisando los CV.", "UNKNOWN"],
+            ["La búsqueda está cerrada para nuevos postulantes, vos ya estás adentro.", "UNKNOWN"],
+            ["La búsqueda ya está cerrada.", "REJECTION"],
+            ["The position has been closed.", "REJECTION"],
+            ["La posición fue cubierta. Seguimos evaluando candidatos con más experiencia.", "REJECTION"],
+            ["La convocatoria fue cancelada.", "REJECTION"],
+        ]);
+    });
+
+    it("una demora no es un rechazo, tampoco en inglés", () => {
+        kinds([
+            ["We have not moved forward with the process because of the holidays. I'll get back to you in January.", "UNKNOWN"],
+            ["We couldn't move forward with interviews last week because the manager was traveling. More news soon.", "UNKNOWN"],
+            ["We could not move forward with the process last week.", "UNKNOWN"],
+            ["We have not moved forward with your application.", "REJECTION"],
+            ["Unfortunately, your application has not progressed further.", "REJECTION"],
+            ["I wanted to let you know that we haven't moved forward this week.", "UNKNOWN"],
+            ["We will not be moving forward with your application.", "REJECTION"],
+            ["We are not moving forward at this time.", "REJECTION"],
+            ["No continuaremos con tu proceso de selección.", "REJECTION"],
+            ["Lamentablemente no podremos avanzar con tu proceso.", "REJECTION"],
+            ["No seguiremos adelante con el proceso.", "REJECTION"],
+        ]);
+    });
+
+    it("nombrar la entrevista o el CV no alcanza: tiene que haber un día o un pedido", () => {
+        kinds([
+            ["La entrevista será el paso siguiente a la revisión de los CV.", "UNKNOWN"],
+            ["La entrevista será el jueves a las 10.", "INTERVIEW"],
+            ["La entrevista será el 14 de marzo.", "INTERVIEW"],
+            ["You can create a profile, upload your resume and set up job preferences.", "UNKNOWN"],
+            ["Please upload your resume and join our talent community.", "UNKNOWN"],
+            ["Please log in and upload your resume and cover letter.", "ACTION"],
+        ]);
+    });
+
     it("quedar seleccionado para una etapa no es una oferta", () => {
         kinds([
             ["Fuiste seleccionada para el puesto de Analista de Marketing para participar de la entrevista grupal del jueves 12.", "UNKNOWN"],
             ["Quedaste seleccionado para el puesto de Analista, en la etapa de evaluaciones.", "UNKNOWN"],
+            ["Fuiste seleccionada para el puesto de Analista. El jueves 12 a las 10 es la entrevista grupal.", "UNKNOWN"],
             ["Fuiste seleccionada para el puesto de Analista.", "OFFER"],
+            ["Gracias por participar de la entrevista. Fuiste seleccionada para el puesto de Analista.", "OFFER"],
         ]);
     });
 
@@ -355,10 +417,14 @@ describe("matchReply", () => {
             "We have clients like Globant.",
             "Vi en tu CV que pasaste por Globant.",
             "Vimos que fuiste desarrolladora en Globant y nos interesó.",
-            "We found your resume on Globant.",
-            "Te comparto el documento en Globant.",
         ]) expect(matches(text, sent), text).toEqual(["g?"]);
-        expect(matches("Gracias por tu interés en trabajar en Globant.", sent)).toEqual(["g"]);
+        for (const text of [
+            "Gracias por tu interés en trabajar en Globant.",
+            "Hola, no fuiste seleccionado en Globant esta vez.",
+            "Gracias por dejar tu CV en Globant.",
+            "Recibimos tu perfil en Globant.",
+            "Gracias por haber pasado por Globant ayer para la entrevista.",
+        ]) expect(matches(text, sent), text).toEqual(["g"]);
         // Si además escribe desde ahí, vale lo otro
         expect(matches("Soy Paula, de Globant. Vi tu experiencia en Globant.", sent)).toEqual(["g"]);
     });
