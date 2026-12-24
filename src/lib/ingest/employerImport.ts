@@ -83,11 +83,16 @@ export function parseAtsScrapersCsv(ats: string, text: string): AtsScrapersRow[]
 
 const HIRINGROOM_LINK = /\[([^\]\n]{1,200})\]\(https:\/\/([a-z0-9.-]{1,100})\.hiringroom\.com\/jobs\/?\)/gi;
 
+/** Empresas del README que no se sugieren, y por qué. */
+const HIRINGROOM_EXCLUDED = new Map([
+    ["kpmg", "portal apagado: /jobs y cada aviso dan 404, aunque el paginador siga listando (visto el 2026-12-24)"],
+]);
+
 /** Los portales de HiringRoom del README de portales-empleo, con su nombre. Un micrositio es otra lista: no entra. */
 export function parsePortalesEmpleo(readme: string): EmployerRow[] {
     return Array.from(readme.matchAll(HIRINGROOM_LINK)).flatMap(([, name, company]): EmployerRow[] => {
         const board = parseAtsBoard(`hiringroom:${company}`);
-        return board ? [[board.source, board.board, name]] : [];
+        return board && !HIRINGROOM_EXCLUDED.has(board.board) ? [[board.source, board.board, name]] : [];
     });
 }
 

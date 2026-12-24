@@ -52,6 +52,10 @@ describe("parsePortalesEmpleo", () => {
             ["hiringroom", "coca-colafemsa", "Coca-Cola FEMSA"],
         ]);
     });
+
+    it("no sugiere una empresa con el portal apagado", () => {
+        expect(parsePortalesEmpleo("[KPMG](https://kpmg.hiringroom.com/jobs) [UCA](https://uca.hiringroom.com/jobs)")).toEqual([["hiringroom", "uca", "UCA"]]);
+    });
 });
 
 describe("buildDirectory", () => {
@@ -59,12 +63,12 @@ describe("buildDirectory", () => {
         const { rows, discarded } = buildDirectory(
             [co("lever", "acme", "Acme"), co("greenhouse", "stripe", "Stripe")],
             [],
-            [["hiringroom", "kpmg", "KPMG"], ["hiringroom", "fravega", " Frávega\t"], ["hiringroom", "kpmg", "KPMG otra vez"]]
+            [["hiringroom", "uca", "UCA"], ["hiringroom", "fravega", " Frávega\t"], ["hiringroom", "uca", "UCA otra vez"]]
         );
         expect(rows).toEqual([
             ["greenhouse", "stripe", "Stripe"],
             ["hiringroom", "fravega", "Frávega"],
-            ["hiringroom", "kpmg", "KPMG"],
+            ["hiringroom", "uca", "UCA"],
             ["lever", "acme", "Acme"],
         ]);
         expect(discarded.repeated).toBe(1);
