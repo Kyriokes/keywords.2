@@ -1,6 +1,7 @@
 "use client";
 
 import { useId, type SyntheticEvent } from "react";
+import { flushSync } from "react-dom";
 import { create } from "zustand";
 import { Button } from "@/components/ui/button";
 import { Dialog } from "@/components/ui/dialog";
@@ -43,8 +44,11 @@ export function ConfirmDialog() {
     // Esc no deja valor, y algunos navegadores conservan el de la vez anterior: se limpia siempre
     const confirmed = dialog.returnValue === "confirm";
     dialog.returnValue = "";
-    useConfirmStore.getState().request?.resolve(confirmed);
-    useConfirmStore.setState({ request: null });
+    const { request } = useConfirmStore.getState();
+    // Primero se dibuja cerrado y después se responde: quien preguntó puede hacer otra pregunta enseguida, y si las dos
+    // cosas llegan juntas el diálogo no se entera de que se cerró y la segunda no aparece nunca
+    flushSync(() => useConfirmStore.setState({ request: null }));
+    request?.resolve(confirmed);
   };
 
   return (
