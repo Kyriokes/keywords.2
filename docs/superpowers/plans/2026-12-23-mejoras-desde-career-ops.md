@@ -528,7 +528,7 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - Sin fecha exacta: la tarjeta dice "Hace 7 meses". Descartar las de más de 90 días, porque hay avisos listados desde hace años.
 - Empresas de arranque: las 23 de `pe:README.md`, entre ellas Banco Patagonia, Frávega, La Nación y Flybondi. Agregarlas al directorio con su nombre. El usuario puede sumar otras pegando el link.
 - [x] Verificar con 3 de esas empresas (2026-12-24): `fravega`, 1 aviso y 1 oferta en 0,8 s; `bancopatagonia`, 10 avisos y 8 ofertas (2 viejos) en 1,6 s; `kpmg`, portal apagado (`/jobs` y cada aviso dan 404): no va en el directorio. "Presencial" lo elige la empresa, no es un valor por defecto. No hay `robots.txt` (404).
-- [ ] Leer sus términos de uso.
+- [x] Leer sus términos de uso. Leídos el 2026-12-24 (hiringroom.com/hiringroom/terminos_y_condiciones): apuntan a la empresa que contrata; no mencionan la lectura automática; prohíben reproducir o comercializar el contenido sin autorización. El robots.txt de hiringroom.com no lo prohíbe.
 - [x] Tests con fixture: las etiquetas vienen dos veces por tarjeta (escritorio y celular) y se leen una; si lo leído no llega a `total_vacancies`, `openIds: null`, para que no se cierre nada; `data.total_vacancies` nulo → error; "Postulación en base" sin texto → se salta.
 - [x] Aviso repetido con Bumeran: parte de las ofertas de HiringRoom también se publica ahí. Comprobar que el dedupe por empresa y título deje una sola.
 - [x] `applyMode.ts` ya la marca como "la enviás vos": no cambiarlo.
