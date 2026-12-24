@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { requirementsSection } from "../stack";
 import { fetchHiringRoom, hiringRoomAgeDays, parseHiringRoomPage, parseHiringRoomVacancy, type HiringRoomRequest } from "./hiringroom";
 
@@ -235,8 +235,15 @@ describe("fetchHiringRoom", () => {
         expect(error).not.toHaveProperty("status");
     });
 
-    it("otro error del paginador se propaga tal cual, en cualquier página", async () => {
-        await expect(fetchHiringRoom("acme", portal([page([card(1)], 2), httpError(429)]).request)).rejects.toMatchObject({ status: 429 });
+    it("otro error en la primera página se propaga tal cual", async () => {
+        await expect(fetchHiringRoom("acme", portal([httpError(500)]).request)).rejects.toMatchObject({ status: 500 });
+    });
+
+    it.each([httpError(500), httpError(404), { result: "error" }])("si falla otra página usa lo leído, avisa y la lista no vale como completa", async (reply) => {
+        const listing = await fetchHiringRoom("acme", portal([page([card(1)], 2), reply]).request);
+
+        expect(listing.jobs).toHaveLength(1);
+        expect(listing).toMatchObject({ openIds: null, warning: "no se pudo leer entera la lista de avisos", outOfTime: false });
     });
 
     it("una página que no suma nada corta: usa lo leído y la lista no vale como completa", async () => {
@@ -312,6 +319,47 @@ describe("fetchHiringRoom", () => {
 
         expect(listing.jobs.map((job) => job.externalId)).toEqual([`acme:${id(4)}`]);
         expect(listing.openIds).toHaveLength(4);
+        // El que no tiene texto y el que ya no está se leyeron: falta uno solo
+        expect(listing).toMatchObject({ warning: "no se pudo leer 1 aviso", outOfTime: false });
+    });
+
+    it("una lectura completa no avisa nada", async () => {
+        const { request } = portal([page([card(1), card(2)])], (vacancyId) => (vacancyId === id(2) ? httpError(404) : vacancy));
+
+        expect(await fetchHiringRoom("acme", request)).not.toHaveProperty("warning");
+    });
+
+    describe.each([403, 429])("si el sitio responde %i", (status) => {
+        const cards = Array.from({ length: 20 }, (_, n) => card(n));
+
+        it("en el portal o en la lista, no se pide nada más", async () => {
+            const home = portal([page(cards)], () => vacancy, httpError(status));
+            await expect(fetchHiringRoom("acme", home.request)).rejects.toMatchObject({ status });
+            expect(home.sent).toHaveLength(1);
+
+            // La primera página se leyó, pero de sus avisos no se llegó a pedir ninguno
+            const list = portal([page(cards, 60), httpError(status), page([card(30)], 60)]);
+            await expect(fetchHiringRoom("acme", list.request)).rejects.toMatchObject({ status });
+            expect(list.sent).toHaveLength(3);
+        });
+
+        it("en un detalle, no salen más y se usa lo leído, con aviso", async () => {
+            const { request, details } = portal([page(cards)], (vacancyId) => (vacancyId === id(5) ? httpError(status) : vacancy));
+
+            const listing = await fetchHiringRoom("acme", request);
+
+            // Los que ya habían salido junto con el rechazado terminan
+            expect(details().length).toBeLessThanOrEqual(9);
+            expect(listing.jobs).toHaveLength(details().length - 1);
+            expect(listing.openIds).toHaveLength(20);
+            expect(listing).toMatchObject({ warning: `el sitio respondió ${status} y no se pidió más`, outOfTime: false });
+        });
+
+        it("un 404 entre los rechazos no lo hace pasar por una empresa sin ofertas", async () => {
+            const { request } = portal([page(cards)], (vacancyId) => httpError(vacancyId === id(0) ? 404 : status));
+
+            await expect(fetchHiringRoom("acme", request)).rejects.toMatchObject({ status });
+        });
     });
 
     it("si fallan todos los detalles es un error, no una empresa sin ofertas", async () => {
@@ -339,5 +387,91 @@ describe("fetchHiringRoom", () => {
             await expect(fetchHiringRoom(name, request), name).rejects.toThrow();
             expect(sent).toEqual([]);
         }
+    });
+});
+
+describe("tiempo", () => {
+    afterEach(() => vi.useRealTimers());
+
+    const START = Date.parse("2026-12-24T12:00:00Z");
+    const elapsed = () => Date.now() - START;
+    const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const cards = Array.from({ length: 20 }, (_, n) => card(n));
+
+    /** Un portal en el que cada pedido tarda `ms`; los avisos de `hangs` no contestan nunca, ni cuando se los corta. */
+    function slowPortal(ms: number, hangs: (n: number) => boolean = () => false, pages: unknown[] = [page(cards)]) {
+        vi.useFakeTimers({ now: START });
+        const { request, sent } = portal(pages);
+        const slow = {
+            get: vi.fn(async (url: string, abort: AbortSignal) => {
+                if (url.includes("/get_vacancy/") && hangs(parseInt(url.split("/").pop()!, 16))) return new Promise<string>(() => undefined);
+                await wait(ms);
+                return request.get(url, abort);
+            }),
+            post: vi.fn(async (url: string, form: Record<string, string>, abort: AbortSignal) => {
+                await wait(ms);
+                return request.post(url, form, abort);
+            }),
+        };
+        return { request: slow, sent };
+    }
+    /** Corre hasta que termine y dice cuánto tardó. */
+    async function run(request: HiringRoomRequest) {
+        const settled = fetchHiringRoom("acme", request).then(
+            (listing) => ({ listing, error: undefined, ms: elapsed() }),
+            (error: unknown) => ({ listing: undefined, error, ms: elapsed() })
+        );
+        await vi.advanceTimersByTimeAsync(300_000);
+        return settled;
+    }
+
+    it("cuando se acaba el tiempo no pide más y devuelve lo leído, con aviso", async () => {
+        const { request } = slowPortal(1_000);
+
+        const { listing, ms } = await run({ ...request, end: START + 4_500 });
+
+        expect(ms).toBe(4_500);
+        // El portal, la lista y dos tandas enteras; la tercera quedó por la mitad
+        expect(listing!.jobs).toHaveLength(8);
+        expect(request.get).toHaveBeenCalledTimes(1 + 12);
+        expect(listing).toMatchObject({ warning: "no alcanzó el tiempo para leer todo", outOfTime: true });
+        expect(listing!.openIds).toHaveLength(20);
+    });
+
+    it("lo que estaba en vuelo se corta", async () => {
+        const { request } = slowPortal(1_000);
+
+        await run({ ...request, end: START + 4_500 });
+
+        expect(request.get.mock.calls.every(([, abort]) => abort.aborted)).toBe(true);
+    });
+
+    it("si se acaba mientras lee la lista, tampoco pide los detalles: es un error por falta de tiempo", async () => {
+        const { request } = slowPortal(1_000, undefined, [page([card(1)], 2), page([card(2)], 2)]);
+
+        const { error, ms } = await run({ ...request, end: START + 2_500 });
+
+        expect(ms).toBe(2_500);
+        expect(error).toMatchObject({ message: expect.stringMatching(/No alcanzó el tiempo/), outOfTime: true });
+        expect(request.get).toHaveBeenCalledTimes(1);
+    });
+
+    it("sin tiempo no sale ningún pedido", async () => {
+        const { request } = slowPortal(0);
+
+        const { error } = await run({ ...request, end: START });
+
+        expect(error).toMatchObject({ outOfTime: true });
+        expect(request.get).not.toHaveBeenCalled();
+    });
+
+    it("una empresa que cuelga se suelta sola, aunque la búsqueda no tenga tope", async () => {
+        const { request } = slowPortal(300, (n) => n >= 4);
+
+        const { listing, ms } = await run(request);
+
+        expect(ms).toBe(25_000);
+        expect(listing!.jobs).toHaveLength(4);
+        expect(listing!.outOfTime).toBe(true);
     });
 });

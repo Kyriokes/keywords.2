@@ -35,6 +35,7 @@ import {
     mapLimit,
     parseAtsBoard,
     type AtsBoard,
+    type AtsBoardOptions,
     type AggregatorSource,
     type AtsListing,
     type AtsSource,
@@ -42,6 +43,7 @@ import {
 } from "./sources";
 import type { ListingStore } from "./listingStore";
 import { saveFailedSearchRun, saveSearchRun } from "./record";
+import { sourceEnd } from "./sourceTime";
 import { requirementsSection } from "./stack";
 import {
     REMEMBERED_DECISIONS,
@@ -307,13 +309,15 @@ export async function runJobSearch(
             else opts.listings?.set(key, listing);
             return listing;
         });
+    // HiringRoom hace muchos pedidos por empresa: entre todas las que siga el perfil tienen el tiempo de una fuente
+    const atsOptions: AtsBoardOptions = { end: sourceEnd(Date.now(), opts.deadline) };
     /**
      * Lo que publica una empresa. Si la escritura guardada da 404 (hay ATS que distinguen mayúsculas) y el directorio
      * tiene otra, se prueba esa una sola vez. Cada escritura tiene su lugar en el caché.
      */
     const boardListing = async (board: AtsBoard) => {
         const ask = (spelled: string) =>
-            listingOf(board.source, `${board.source}:${spelled}`, () => fetchAtsBoard(board.source, spelled, requestSignal));
+            listingOf(board.source, `${board.source}:${spelled}`, () => fetchAtsBoard(board.source, spelled, requestSignal, atsOptions));
         try {
             return await ask(board.board);
         } catch (error) {
@@ -756,7 +760,7 @@ export async function runJobSearch(
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
             (failedRequests.length ? ` Fallaron: ${failedRequests.map(sourceLabel).join(", ")}.` : "") +
-            (incomplete.length ? ` Llegaron incompletas: ${incomplete.map(({ label }) => sourceLabel(label)).join(", ")}.` : "") +
+            (incomplete.length ? ` Llegaron incompletas: ${Array.from(new Set(incomplete.map(({ label }) => sourceLabel(label.split(":")[0])))).join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
             (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +

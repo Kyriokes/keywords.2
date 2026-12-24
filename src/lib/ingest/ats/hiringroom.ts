@@ -14,6 +14,8 @@ const MAX_PAGES = 10;
 /** Detalles que se piden por empresa (un pedido por aviso) y cuántos a la vez, como en SmartRecruiters. */
 const MAX_DETAILS = 40;
 const CONCURRENCY = 4;
+/** Lo que puede tardar una empresa: sobra para todos sus pedidos, y si se cuelga no se lleva el tiempo de las demás. */
+const COMPANY_BUDGET_MS = 25_000;
 /** Hay avisos listados desde hace años. */
 const MAX_AGE_DAYS = 90;
 /** Tope de lo que se mira de un campo corto de la tarjeta. */
@@ -136,25 +138,41 @@ export function parseHiringRoomVacancy(html: string): string | null {
 }
 
 export interface HiringRoomRequest {
-    get(url: string): Promise<string>;
-    post(url: string, form: Record<string, string>): Promise<unknown>;
+    get(url: string, abort: AbortSignal): Promise<string>;
+    post(url: string, form: Record<string, string>, abort: AbortSignal): Promise<unknown>;
     /** La búsqueda que pide: cortada, lo leído a medias no vale. */
     signal?: AbortSignal;
+    /** Hasta cuándo se puede pedir (ms desde 1970), si la búsqueda tiene un tope: después se usa lo leído. */
+    end?: number;
 }
 
 const statusOf = (error: unknown) => (error instanceof Error ? (error as { status?: unknown }).status : undefined);
 
-/** Las tarjetas de todas las páginas, sin repetir, y si son todas las que el portal dice tener. */
-async function listCards(baseUrl: string, request: HiringRoomRequest): Promise<{ cards: HiringRoomCard[]; complete: boolean }> {
+/** Marcado para que no se le dé a otra búsqueda, con más tiempo, como la respuesta del sitio. */
+const noTimeError = () => Object.assign(new Error("No alcanzó el tiempo para leer los avisos de HiringRoom"), { outOfTime: true });
+
+interface CardList {
+    cards: HiringRoomCard[];
+    /** Son todas las que el portal dice tener. */
+    complete: boolean;
+    /** Por qué no se leyeron las páginas que faltan, si una falló. */
+    failure?: unknown;
+}
+
+/** Las tarjetas de todas las páginas, sin repetir. Si falla la primera es un error; si falla otra, vale lo leído. */
+async function listCards(readPage: (page: number) => Promise<unknown>): Promise<CardList> {
     const byId = new Map<string, HiringRoomCard>();
     let total = 0;
     for (let page = 1; page <= MAX_PAGES; page++) {
-        const form = { selectedPage: String(page), typePortal: "external" };
-        const data = await request.post(`${baseUrl}/getVacanciesForPortal/${page}`, form).catch((error: unknown) => {
+        let read: ReturnType<typeof parseHiringRoomPage>;
+        try {
+            read = parseHiringRoomPage(await readPage(page));
+        } catch (error) {
             // El portal está: un 404 acá es que cambió el sitio, no que la empresa ya no exista
-            throw statusOf(error) === 404 ? new Error("HiringRoom no encontró la lista de avisos (404)") : error;
-        });
-        const read = parseHiringRoomPage(data);
+            const failure = statusOf(error) === 404 ? new Error("HiringRoom no encontró la lista de avisos (404)") : error;
+            if (page === 1) throw failure;
+            return { cards: Array.from(byId.values()), complete: false, failure };
+        }
         const before = byId.size;
         for (const card of read.cards) if (!byId.has(card.id)) byId.set(card.id, card);
         total = read.total;
@@ -189,26 +207,66 @@ function placeOf({ workMode, location }: HiringRoomCard): Pick<IngestedJob, "loc
 /**
  * Los avisos de una empresa. El 404 de su portal se propaga: el paginador sigue listando aunque la empresa lo haya
  * apagado. De los demás se lee el detalle de los más nuevos; los que no se leen (viejos, por el tope o porque
- * fallaron) igual cuentan como publicados.
+ * fallaron) igual cuentan como publicados. Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se
+ * devuelve lo leído con `warning`. Es un error solo si no se leyó ninguno.
  */
 export async function fetchHiringRoom(board: string, request: HiringRoomRequest): Promise<AtsListing> {
     const company = board.toLowerCase();
     if (!isHiringRoomCompany(company)) throw new Error("No es el nombre de una empresa en HiringRoom");
-    const baseUrl = `https://${company}.hiringroom.com/jobs`;
-    await request.get(baseUrl);
+    request.signal?.throwIfAborted();
+    const timeLeft = Math.min(COMPANY_BUDGET_MS, (request.end ?? Infinity) - Date.now());
+    if (timeLeft <= 0) throw noTimeError();
 
-    const { cards, complete } = await listCards(baseUrl, request);
+    const timeout = new AbortController();
+    const timer = setTimeout(() => timeout.abort(noTimeError()), timeLeft);
+    try {
+        return await readCompany(company, request, timeout.signal);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
+async function readCompany(company: string, request: HiringRoomRequest, timeout: AbortSignal): Promise<AtsListing> {
+    const baseUrl = `https://${company}.hiringroom.com/jobs`;
+    const abort = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
+    const aborted = new Promise<never>((_, reject) => abort.addEventListener("abort", () => reject(abort.reason), { once: true }));
+    // Puede cortarse cuando nadie la espera
+    aborted.catch(() => undefined);
+    /** Un pedido, si todavía se puede. Al cortarse no se lo espera más: puede estar en la fila de los que van a este sitio. */
+    const ask = async <T>(send: () => Promise<T>): Promise<T> => {
+        abort.throwIfAborted();
+        return Promise.race([send(), aborted]);
+    };
+
+    await ask(() => request.get(baseUrl, abort));
+    const { cards, complete, failure } = await listCards((page) =>
+        ask(() => request.post(`${baseUrl}/getVacanciesForPortal/${page}`, { selectedPage: String(page), typePortal: "external" }, abort))
+    );
+
+    let blocked: unknown;
+    let cut = false;
+    const errors: unknown[] = [];
+    const noteFailure = (error: unknown) => {
+        const status = statusOf(error);
+        if (status === 403 || status === 429) blocked = error;
+        else if (timeout.aborted) cut = true;
+        // Un 404 es una respuesta: el aviso ya no está
+        else if (status !== 404) errors.push(error);
+    };
+    if (failure) noteFailure(failure);
+    const listFailed = errors.length > 0;
+
     const age = (card: HiringRoomCard) => card.ageDays ?? Infinity;
     const wanted = cards
         .filter((card) => card.ageDays === null || card.ageDays <= MAX_AGE_DAYS)
         .sort((a, b) => (age(a) === age(b) ? 0 : age(a) - age(b)))
         .slice(0, MAX_DETAILS);
 
-    const errors: unknown[] = [];
-    const jobs = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
+    const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
+        if (blocked) return null;
         const url = `${baseUrl}/get_vacancy/${card.id}`;
         try {
-            const description = parseHiringRoomVacancy(await request.get(url));
+            const description = parseHiringRoomVacancy(await ask(() => request.get(url, abort)));
             if (description === null) throw unexpected();
             if (!description) return null;
             const seniorityHint = SENIORITY.get(plain(card.seniority ?? ""));
@@ -226,17 +284,31 @@ export async function fetchHiringRoom(board: string, request: HiringRoomRequest)
                 ...(seniorityHint && { seniorityHint }),
             };
         } catch (error) {
-            // Un 404 es una respuesta: el aviso ya no está
-            if (statusOf(error) !== 404) errors.push(error);
+            noteFailure(error);
             return null;
         }
     });
     request.signal?.throwIfAborted();
-    // Sin ningún detalle leído, que se vea como un error y no como una empresa sin ofertas
-    if (wanted.length && errors.length === wanted.length) throw errors[0];
+    const jobs = read.filter((job): job is IngestedJob => job !== null);
+
+    // Sin nada leído, que se vea como un error y no como una empresa sin ofertas
+    if (!jobs.length) {
+        if (blocked) throw blocked;
+        if (errors.length) throw errors[0];
+        if (cut) throw noTimeError();
+    }
+
+    const unread = errors.length - (listFailed ? 1 : 0);
+    const problems = [
+        blocked ? `el sitio respondió ${statusOf(blocked)} y no se pidió más` : null,
+        cut ? "no alcanzó el tiempo para leer todo" : null,
+        listFailed ? "no se pudo leer entera la lista de avisos" : null,
+        unread ? `no se ${unread === 1 ? "pudo leer 1 aviso" : `pudieron leer ${unread} avisos`}` : null,
+    ].filter(Boolean);
 
     return {
-        jobs: jobs.filter((job): job is IngestedJob => job !== null),
+        jobs,
         openIds: complete ? cards.map((card) => `${company}:${card.id}`) : null,
+        ...(problems.length && { warning: problems.join("; "), outOfTime: cut && !blocked }),
     };
 }

@@ -973,7 +973,7 @@ describe("runJobSearch", () => {
             await runJobSearch("profile-2", { ...ats, atsBoards: ["ashby:DEEPL"] }, cache);
 
             expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
-            expect(fetchAtsBoard).toHaveBeenCalledWith("ashby", "DeepL", undefined);
+            expect(fetchAtsBoard).toHaveBeenCalledWith("ashby", "DeepL", undefined, expect.anything());
             expect(Object.keys(first.bySource)).toEqual(["ashby:deepl"]);
         });
 
@@ -1237,7 +1237,7 @@ describe("runJobSearch en \"Probar filtros\"", () => {
         await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true });
 
         expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], controller.signal);
-        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal, expect.anything());
     });
 
     it("con el caché compartido entre perfiles (el cron), cortar un perfil no les corta el pedido a los demás", async () => {
@@ -1246,7 +1246,7 @@ describe("runJobSearch en \"Probar filtros\"", () => {
         await runJobSearch("profile-1", withBoard, new Map(), { signal: controller.signal });
 
         expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], undefined);
-        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined, expect.anything());
     });
 
     it("lo que llegó mientras la prueba se cortaba puede estar incompleto: no se guarda", async () => {
@@ -1591,5 +1591,65 @@ describe("la misma vacante en Bumeran y en el HiringRoom de la empresa", () => {
             ["hiringroom", "UNSUPPORTED"],
         ]);
         expect(result.created).toBe(2);
+    });
+});
+
+describe("HiringRoom: tiempo y lecturas a medias", () => {
+    const START = Date.parse("2026-12-24T12:00:00Z");
+    const search = { ...settings, sources: [], atsBoards: ["hiringroom:acme"] };
+    const posting = job("acme:1", { source: "hiringroom", url: "https://acme.hiringroom.com/jobs/get_vacancy/1", location: "Remoto" });
+    const endOf = (call = 0) => fetchAtsBoard.mock.calls[call][3].end - START;
+
+    afterEach(() => vi.useRealTimers());
+
+    it("en el cron para antes de que se le corte el tiempo al perfil", async () => {
+        vi.useFakeTimers({ now: START });
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 1 });
+
+        await runScheduledSearch({ ...search, profileId: "profile-1", lastRunAt: null }, new Map(), 40_000);
+
+        expect(endOf()).toBe(25_000);
+    });
+
+    it('en "Buscar ahora" y en la prueba de filtros, que no pasan un tope, tiene el mismo que Bumeran, entre todas las empresas', async () => {
+        vi.useFakeTimers({ now: START });
+        fetchAtsBoard.mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10_000));
+            return { jobs: [], openIds: [] };
+        });
+
+        const pending = runJobSearch("profile-1", { ...search, atsBoards: Array.from({ length: 6 }, (_, n) => `hiringroom:acme${n}`) });
+        await vi.advanceTimersByTimeAsync(20_000);
+        await pending;
+
+        // La sexta empezó 10 segundos después y para a la misma hora
+        expect([endOf(0), endOf(5)]).toEqual([50_000, 50_000]);
+    });
+
+    it("lo cortado por tiempo deja las ofertas con su aviso y el perfil que sigue lo vuelve a pedir", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "no alcanzó el tiempo para leer todo", outOfTime: true });
+        const cache = new Map();
+        const listings = { get: vi.fn(), set: vi.fn() };
+
+        const result = await runJobSearch("profile-1", search, cache, { listings });
+        await runJobSearch("profile-2", search, cache, { listings });
+
+        expect(result.created).toBe(1);
+        expect(result.bySource["hiringroom:acme"].error).toBe("no alcanzó el tiempo para leer todo");
+        expect(result.summary).toContain("Llegaron incompletas: HiringRoom.");
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
+        expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    it("lo que frenó el sitio se comparte, con su aviso: no se insiste", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "el sitio respondió 429 y no se pidió más", outOfTime: false });
+        const cache = new Map();
+
+        await runJobSearch("profile-1", search, cache);
+        const second = await runJobSearch("profile-2", search, cache);
+
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect(second.bySource["hiringroom:acme"].error).toContain("429");
     });
 });

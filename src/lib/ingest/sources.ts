@@ -10,7 +10,7 @@
 import type { Seniority } from "@/lib/positions/rules";
 import type { WorkMode } from "./eligibility";
 import { LIMITS } from "@/lib/validation";
-import { fetchHiringRoom, isHiringRoomCompany } from "./ats/hiringroom";
+import { fetchHiringRoom, isHiringRoomCompany, type HiringRoomRequest } from "./ats/hiringroom";
 import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
@@ -867,16 +867,20 @@ function openIdsOf(source: JsonAts, board: string, postings: unknown[], total?: 
     return ids;
 }
 
+/** Lo que necesita HiringRoom, que pide un detalle por aviso; los demás ATS no lo miran. */
+export type AtsBoardOptions = Pick<HiringRoomRequest, "end">;
+
 /** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
-export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal): Promise<AtsListing> {
+export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal, options: AtsBoardOptions = {}): Promise<AtsListing> {
     if (source === "hiringroom") {
-        const { jobs, openIds } = await fetchHiringRoom(board, {
-            get: (url) => getText(url, abort),
-            post: (url, form) => postTo(url, { form }, {}, abort),
+        const listing = await fetchHiringRoom(board, {
+            get: getText,
+            post: (url, form, signal) => postTo(url, { form }, {}, signal),
             signal: abort,
+            ...options,
         });
         // Pasan por job() como las demás: mismos recortes y la misma comprobación del link
-        return { jobs: compact(jobs.map(job)), openIds };
+        return { ...listing, jobs: compact(listing.jobs.map(job)) };
     }
     const name = encodeURIComponent(board);
     const getJson: GetJson = (url) => getJsonFrom(url, abort);

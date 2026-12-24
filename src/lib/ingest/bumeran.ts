@@ -9,6 +9,7 @@
 import { companyKey } from "./company";
 import { htmlToText, stripNul } from "./html";
 import type { IngestedJob } from "./sources";
+import { sourceEnd } from "./sourceTime";
 
 const BASE_URL = "https://www.bumeran.com.ar";
 const LIST_URL = `${BASE_URL}/api/avisos/searchV2?pageSize=100&page=0&sort=RECIENTES`;
@@ -21,13 +22,10 @@ export const BUMERAN_MAX_DETAILS = 40;
 /** Avisos más viejos que esto ya los vio el usuario o ya están cubiertos (como en Computrabajo). */
 const MAX_AGE_DAYS = 7;
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** Con este ritmo, las 6 listas y los 40 detalles entran en el tiempo de la fuente (ver ./sourceTime.ts). */
 const REQUEST_INTERVAL_MS = 1000;
-/** Lo que puede tardar la fuente entera: a un pedido por segundo entran las 6 listas y los 40 detalles. */
-const TIME_BUDGET_MS = 50_000;
 /** Lo que se deja para que responda el último pedido: después de esto no sale ninguno más. */
 const LAST_REQUEST_MS = 5_000;
-/** Lo que la búsqueda necesita después de las fuentes para evaluar y guardar, si tiene un tope de tiempo. */
-const AFTER_SOURCES_MS = 15_000;
 /** Los montos menores son relleno para pasar el formulario (1, 11111, 99999). */
 const MIN_SALARY_ARS = 100_000;
 /** Lo que pueden diferir en la hora de publicación las dos copias de un aviso, una en cada sitio. */
@@ -268,7 +266,7 @@ function locationOf({ workMode, location }: Pick<BumeranCard, "workMode" | "loca
 export async function fetchBumeran(terms: string[], request: BumeranRequest): Promise<IngestedJob[]> {
     const now = request.now?.() ?? new Date();
     const pace = request.pace ?? sitePacer;
-    const end = Math.min(Date.now() + TIME_BUDGET_MS, (request.deadline ?? Infinity) - AFTER_SOURCES_MS);
+    const end = sourceEnd(Date.now(), request.deadline);
     const startBy = end - LAST_REQUEST_MS;
     // Las listas largan en la primera mitad: lo que queda es para los detalles, aunque haya otras búsquedas a la vez
     const listStartBy = Date.now() + (startBy - Date.now()) / 2;
