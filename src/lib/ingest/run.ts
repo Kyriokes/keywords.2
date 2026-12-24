@@ -15,7 +15,7 @@ import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/pre
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import type { TitleInterest } from "./ats/hiringroom";
 import { companyKey as companyKeyOf } from "./company";
-import { canonicalBoard, otherSpelling } from "./employers";
+import { canonicalBoard, employerName, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
@@ -315,7 +315,11 @@ export async function runJobSearch(
             return listing;
         });
     // HiringRoom hace muchos pedidos por empresa: entre todas las que siga el perfil tienen el tiempo de una fuente
-    const atsOptions: AtsBoardOptions = { end: sourceEnd(Date.now(), opts.deadline), titleInterest };
+    const atsOptions: AtsBoardOptions = {
+        end: sourceEnd(Date.now(), opts.deadline),
+        titleInterest,
+        directoryName: (company) => employerName(`hiringroom:${company}`),
+    };
     /**
      * Lo que publica una empresa. Si la escritura guardada da 404 (hay ATS que distinguen mayúsculas) y el directorio
      * tiene otra, se prueba esa una sola vez. Cada escritura tiene su lugar en el caché.

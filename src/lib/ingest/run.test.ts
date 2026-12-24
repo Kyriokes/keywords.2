@@ -18,6 +18,7 @@ const fetchAtsBoard = vi.hoisted(() => vi.fn());
 const canonicalBoard = vi.hoisted(() => vi.fn());
 // Por defecto no hay otra escritura para reintentar
 const otherSpelling = vi.hoisted(() => vi.fn());
+const employerName = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
@@ -50,7 +51,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 }));
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
-vi.mock("./employers", () => ({ canonicalBoard, otherSpelling }));
+vi.mock("./employers", () => ({ canonicalBoard, otherSpelling, employerName }));
 
 import { HttpError } from "./sources";
 import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
@@ -1693,6 +1694,56 @@ describe("HiringRoom: tiempo y lecturas a medias", () => {
         expect(result.summary).toContain("Llegaron incompletas: HiringRoom.");
         expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
         expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    /** El conector de verdad contra un sitio en el que los avisos (o todo) no contestan hasta que se los corta. */
+    async function hangingSite(hangs: (url: string) => boolean) {
+        vi.useFakeTimers({ now: START });
+        const actual = await vi.importActual<typeof import("./sources")>("./sources");
+        fetchAtsBoard.mockImplementation(actual.fetchAtsBoard);
+        const card =
+            '<a href="/jobs/get_vacancy/66708149410915a44e5d9e93"><h4 class="name__vacancy">Full Stack Developer</h4></a>';
+        const site = vi.fn((url: string, init: RequestInit) => {
+            if (hangs(url)) return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+            const list = { result: "success", data: { htmlContent: card, total_vacancies: 1 } };
+            return Promise.resolve(new Response(url.includes("/getVacanciesForPortal/") ? JSON.stringify(list) : "<html></html>"));
+        });
+        vi.stubGlobal("fetch", site);
+        return site;
+    }
+
+    it.each([
+        ["los avisos", (url: string) => url.includes("/get_vacancy/")],
+        ["el portal", () => true],
+    ])("una empresa en la que cuelgan %s se pide una sola vez para todos los perfiles", async (_, hangs) => {
+        const site = await hangingSite(hangs);
+        // Más corto que el tope de cada pedido no hay: la suelta el de la empresa recién a los 25 s
+        const cache = new Map();
+        const profile = async (profileId: string) => {
+            const started = Date.now();
+            const pending = runJobSearch(profileId, search, cache);
+            await vi.advanceTimersByTimeAsync(60_000);
+            const result = await pending;
+            return { error: result.bySource["hiringroom:acme"].error, requests: site.mock.calls.length, started };
+        };
+
+        const first = await profile("profile-1");
+        const second = await profile("profile-2");
+
+        expect(first.error).toBeTruthy();
+        expect(second.error).toBe(first.error);
+        expect(second.requests).toBe(first.requests);
+        vi.unstubAllGlobals();
+    });
+
+    it("el nombre del directorio llega al conector", async () => {
+        employerName.mockResolvedValue("Acme SA");
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+        await runJobSearch("profile-1", search);
+
+        await expect(fetchAtsBoard.mock.calls[0][3].directoryName("acme")).resolves.toBe("Acme SA");
+        expect(employerName).toHaveBeenCalledWith("hiringroom:acme");
     });
 
     it("con varias empresas caídas, el resumen nombra a HiringRoom una sola vez", async () => {

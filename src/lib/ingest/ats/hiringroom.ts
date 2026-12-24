@@ -167,12 +167,17 @@ export interface HiringRoomRequest {
     end?: number;
     /** Se mira antes de pedir el detalle; sin esto se piden todos. La lectura la comparten varios perfiles. */
     titleInterest?(title: string): Promise<TitleInterest>;
+    /** El nombre de la empresa en el directorio, por si no se puede leer de ningún aviso; null si no figura. */
+    directoryName?(company: string): Promise<string | null>;
 }
 
 const statusOf = (error: unknown) => (error instanceof Error ? (error as { status?: unknown }).status : undefined);
 
-/** Marcado para que no se le dé a otra búsqueda, con más tiempo, como la respuesta del sitio. */
-const noTimeError = () => Object.assign(new Error("No alcanzó el tiempo para leer los avisos de HiringRoom"), { outOfTime: true });
+/**
+ * `outOfTime`: lo cortó el tope de la búsqueda, así que no se le da como respuesta del sitio a otra con más tiempo. Lo
+ * que corta el tope propio de la empresa sí se comparte: pedirlo de nuevo tardaría lo mismo.
+ */
+const noTimeError = (outOfTime: boolean) => Object.assign(new Error("No alcanzó el tiempo para leer los avisos de HiringRoom"), { outOfTime });
 
 interface CardList {
     cards: HiringRoomCard[];
@@ -238,19 +243,20 @@ export async function fetchHiringRoom(board: string, request: HiringRoomRequest)
     const company = board.toLowerCase();
     if (!isHiringRoomCompany(company)) throw new Error("No es el nombre de una empresa en HiringRoom");
     request.signal?.throwIfAborted();
-    const timeLeft = Math.min(COMPANY_BUDGET_MS, (request.end ?? Infinity) - Date.now());
-    if (timeLeft <= 0) throw noTimeError();
+    const searchTimeLeft = (request.end ?? Infinity) - Date.now();
+    if (searchTimeLeft <= 0) throw noTimeError(true);
+    const bySearch = searchTimeLeft <= COMPANY_BUDGET_MS;
 
     const timeout = new AbortController();
-    const timer = setTimeout(() => timeout.abort(noTimeError()), timeLeft);
+    const timer = setTimeout(() => timeout.abort(noTimeError(bySearch)), Math.min(COMPANY_BUDGET_MS, searchTimeLeft));
     try {
-        return await readCompany(company, request, timeout.signal);
+        return await readCompany(company, request, timeout.signal, bySearch);
     } finally {
         clearTimeout(timer);
     }
 }
 
-async function readCompany(company: string, request: HiringRoomRequest, timeout: AbortSignal): Promise<AtsListing> {
+async function readCompany(company: string, request: HiringRoomRequest, timeout: AbortSignal, bySearch: boolean): Promise<AtsListing> {
     const baseUrl = `https://${company}.hiringroom.com/jobs`;
     const abort = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     const aborted = new Promise<never>((_, reject) => abort.addEventListener("abort", () => reject(abort.reason), { once: true }));
@@ -288,7 +294,7 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
     const recentOf = (interest: TitleInterest) => recent.filter((_, index) => interests[index] === interest);
     const wanted = [...recentOf("MINE"), ...recentOf("OTHERS")].slice(0, MAX_DETAILS);
 
-    let companyName: string | null = null;
+    const names = new Map<string, string>();
     const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
         if (blocked) return null;
         const url = `${baseUrl}/get_vacancy/${card.id}`;
@@ -296,7 +302,8 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
             const html = await ask(() => request.get(url, abort));
             const description = parseHiringRoomVacancy(html);
             if (description === null) throw unexpected();
-            companyName ??= parseHiringRoomCompany(html, card.title);
+            const name = parseHiringRoomCompany(html, card.title);
+            if (name) names.set(card.id, name);
             if (!description) return null;
             const seniorityHint = SENIORITY.get(plain(card.seniority ?? ""));
             return {
@@ -318,14 +325,19 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
         }
     });
     request.signal?.throwIfAborted();
-    // El mismo nombre para todos: el tope por empresa y las empresas a evitar comparan por nombre
-    const jobs = read.flatMap((job) => (job ? [{ ...job, company: companyName ?? company }] : []));
+    const found = read.flatMap((job) => job ?? []);
+    // El mismo nombre para todos: el tope por empresa y las empresas a evitar comparan por nombre. Sale del primero de la
+    // lista que lo diga, no del que haya contestado antes
+    const titled = cards.find((card) => names.has(card.id));
+    const companyName =
+        (titled && names.get(titled.id)) ?? (found.length ? await request.directoryName?.(company).catch(() => null) : null) ?? company;
+    const jobs = found.map((job) => ({ ...job, company: companyName }));
 
     // Sin nada leído, que se vea como un error y no como una empresa sin ofertas
     if (!jobs.length) {
         if (blocked) throw blocked;
         if (errors.length) throw errors[0];
-        if (cut) throw noTimeError();
+        if (cut) throw noTimeError(bySearch);
     }
 
     const unread = errors.length - (listFailed ? 1 : 0);
@@ -339,6 +351,6 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
     return {
         jobs,
         openIds: complete ? cards.map((card) => `${company}:${card.id}`) : null,
-        ...(problems.length && { warning: problems.join("; "), outOfTime: cut && !blocked }),
+        ...(problems.length && { warning: problems.join("; "), outOfTime: cut && bySearch && !blocked }),
     };
 }

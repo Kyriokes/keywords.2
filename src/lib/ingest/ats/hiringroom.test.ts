@@ -271,6 +271,39 @@ describe("fetchHiringRoom", () => {
         expect(unnamed.jobs.map((job) => job.company)).toEqual(["cronista", "cronista", "cronista"]);
     });
 
+    const titled = (company: string) =>
+        vacancy.replace(/<title>.*<\/title>/, `<title>Nuevas oportunidades de empleo: Full Stack Developer en ${company}</title>`);
+
+    it("el nombre sale del primer aviso de la lista que se puede leer, no del que contestó antes", async () => {
+        // Se piden primero los más nuevos: el segundo de la lista sale y contesta antes
+        const { request } = portal([page([card(1, { age: "Hace 3 días" }), card(2, { age: "Hoy" })])]);
+        const get = async (url: string) => {
+            if (url.endsWith("/jobs")) return "";
+            const first = url.endsWith(id(1));
+            await new Promise((resolve) => setTimeout(resolve, first ? 5 : 0));
+            return titled(first ? "Primera SA" : "Segunda SA");
+        };
+
+        const { jobs } = await fetchHiringRoom("acme", { ...request, get });
+
+        expect(jobs.map((job) => job.company)).toEqual(["Primera SA", "Primera SA"]);
+    });
+
+    it("sin ningún título legible usa el nombre del directorio y, si no lo tiene o no carga, el subdominio", async () => {
+        const companyWith = async (directoryName: HiringRoomRequest["directoryName"], html = vacancy) => {
+            const { request } = portal([page([card(1)])], () => html);
+            return (await fetchHiringRoom("Acme", { ...request, directoryName })).jobs[0].company;
+        };
+        const directory = vi.fn(async () => "Acme del Directorio");
+
+        expect(await companyWith(directory)).toBe("Acme del Directorio");
+        expect(directory).toHaveBeenCalledWith("acme");
+        expect(await companyWith(async () => null)).toBe("acme");
+        expect(await companyWith(async () => Promise.reject(new Error("no carga")))).toBe("acme");
+        // El del aviso manda
+        expect(await companyWith(directory, titled("Acme del Aviso"))).toBe("Acme del Aviso");
+    });
+
     it("toma el nivel solo si es un nivel; las jefaturas no", async () => {
         const levels = ["Junior", "Primer empleo", "Semi Senior", "Senior", "Jefe", "Gerencia"];
         const { request } = portal([page(levels.map((level, index) => card(index, { level })))]);
@@ -559,6 +592,7 @@ describe("tiempo", () => {
 
         expect(ms).toBe(25_000);
         expect(listing!.jobs).toHaveLength(4);
-        expect(listing!.outOfTime).toBe(true);
+        // La cortó su propio tope, no el de la búsqueda: con más tiempo daría lo mismo
+        expect(listing).toMatchObject({ warning: "no alcanzó el tiempo para leer todo", outOfTime: false });
     });
 });
