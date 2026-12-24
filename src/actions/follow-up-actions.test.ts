@@ -455,11 +455,11 @@ describe("recordReply", () => {
     ] as const)("una %s con %s pasa a %s, con la respuesta y el paso en el historial", async (from, reply, to) => {
         addApp("a", from, 20);
 
-        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, replyId: expect.any(String) } });
+        expect(await recordReply("a", reply, "  Lamentamos informarte ")).toEqual({ ok: true, data: { status: to, replyId: expect.any(String), alreadySaved: false } });
 
         expect(statusOf("a")).toBe(to);
         expect(apps[0].appliedAt).toEqual(ago(20));
-        expect(recorded()).toHaveLength(2);
+        expect(recorded().filter((event) => event.type === "REPLY")).toHaveLength(1);
         expect(recorded()).toContainEqual({ type: "REPLY", status: null, note: "Lamentamos informarte" });
         expect(recorded()).toContainEqual({ type: "STATUS", status: to, note: null });
         expect(mocks.withProfileLock.mock.calls[0][0]).toBe("profile-1");
@@ -473,7 +473,7 @@ describe("recordReply", () => {
     ] as const)("una %s con %s sigue igual: solo queda la respuesta", async (status, reply) => {
         addApp("a", status, 20);
 
-        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, replyId: expect.any(String) } });
+        expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status, replyId: expect.any(String), alreadySaved: false } });
 
         expect(statusOf("a")).toBe(status);
         expect(recorded()).toEqual([{ type: "REPLY", status: null, note: null }]);
@@ -486,7 +486,7 @@ describe("recordReply", () => {
             past("STATUS", 90, "APPLIED");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", replyId: expect.any(String) } });
+            expect(await recordReply("a", reply, "Hola")).toEqual({ ok: true, data: { status: "APPLIED", replyId: expect.any(String), alreadySaved: false } });
 
             expect(recorded()).toEqual([{ type: "STATUS", status: "APPLIED", note: null }, { type: "REPLY", status: null, note: "Hola" }]);
             expect(state()).toMatchObject({ lastFact: "REPLY", count: 0 });
@@ -498,7 +498,7 @@ describe("recordReply", () => {
             past("STATUS", 60, "INTERVIEW");
             past("STATUS", 5, "NO_RESPONSE");
 
-            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", replyId: expect.any(String) } });
+            expect(await recordReply("a", reply)).toEqual({ ok: true, data: { status: "INTERVIEW", replyId: expect.any(String), alreadySaved: false } });
 
             expect(reachedInterview({ status: apps[0].status, events: historyOf("a") })).toBe(true);
             // Toca contestar, no agradecer una entrevista que fue hace dos meses
@@ -519,10 +519,11 @@ describe("recordReply", () => {
 
         for (const [id, reply] of [["a", "REJECTION"], ["b", "ACTION"], ["c", "OTHER"]] as const) {
             const results = await Promise.all([recordReply(id, reply, "Hola"), recordReply(id, reply, "Hola")]);
-            expect(results[1], id).toEqual(results[0]);
-            expect(results[0].ok, id).toBe(true);
+            // De un pedido u otra respuesta no queda anotado el tipo: solo se sabe que ya había una igual
+            const [first, second] = results.map((result) => (result.ok ? result.data : null));
+            expect(first, id).toMatchObject({ alreadySaved: false });
+            expect(second, id).toEqual({ ...first, alreadySaved: reply !== "REJECTION" });
             expect(historyOf(id).filter((event) => event.type === "REPLY"), id).toHaveLength(1);
-            expect(historyOf(id).filter((event) => event.type === "STATUS").length, id).toBeLessThanOrEqual(1);
         }
     });
 
@@ -535,6 +536,97 @@ describe("recordReply", () => {
         expect(await recordReply("a", "REJECTION", "Hola de nuevo")).toMatchObject({ ok: true, data: { status: "REJECTED" } });
 
         expect(historyOf("a").filter((event) => event.type === "REPLY").map(({ note }) => note)).toEqual(["Hola", "Hola de nuevo", "Hola de nuevo"]);
+    });
+
+    describe("con el mismo resumen pero de otro tipo", () => {
+        const replies = () => historyOf("a").filter((event) => event.type === "REPLY").length;
+
+        it.each(["OFFER", "ACTION", "OTHER"] as const)("una entrevista y después %s: se guardan las dos", async (reply) => {
+            addApp("a", "APPLIED", 9);
+            const first = await recordReply("a", "INTERVIEW", "Hola");
+            vi.setSystemTime(NOW.getTime() + 60_000);
+            const second = await recordReply("a", reply, "Hola");
+            expect(second).toMatchObject({ ok: true, data: { status: "INTERVIEW", alreadySaved: false } });
+            expect(second.ok && second.data.replyId).not.toBe(first.ok && first.data.replyId);
+            expect(replies()).toBe(2);
+        });
+
+        it("la misma entrevista otra vez es el mismo clic", async () => {
+            addApp("a", "APPLIED", 9);
+            const first = await recordReply("a", "INTERVIEW", "Hola");
+            expect(await recordReply("a", "INTERVIEW", "Hola")).toEqual(first);
+            expect(replies()).toBe(1);
+        });
+
+        it("si reabrió la postulación no fue una entrevista: la entrevista se guarda aparte", async () => {
+            addApp("a", "NO_RESPONSE", 90);
+            past("STATUS", 90, "APPLIED");
+            past("STATUS", 60, "INTERVIEW");
+            past("STATUS", 5, "NO_RESPONSE");
+            await recordReply("a", "OFFER", "Hola");
+            expect(await recordReply("a", "INTERVIEW", "Hola")).toMatchObject({ ok: true, data: { alreadySaved: false } });
+            expect(replies()).toBe(2);
+        });
+
+        it("una oferta y después un pedido: no se sabe si es la misma, y avisa que ya había una igual", async () => {
+            addApp("a", "APPLIED", 9);
+            const first = await recordReply("a", "OFFER", "Hola");
+            expect(await recordReply("a", "ACTION", "Hola")).toMatchObject({ ok: true, data: { replyId: first.ok && first.data.replyId, alreadySaved: true } });
+            expect(replies()).toBe(1);
+        });
+
+        it("rechazada a mano después de otra respuesta: no la da por anotada", async () => {
+            addApp("a", "APPLIED", 9);
+            await recordReply("a", "ACTION", "Hola");
+            apps[0].status = "REJECTED";
+            addEvent({ status: "REJECTED", occurredAt: new Date(NOW.getTime() + 60_000) });
+            vi.setSystemTime(NOW.getTime() + 120_000);
+            expect(await recordReply("a", "REJECTION", "Hola")).toMatchObject({ ok: false, code: "INVALID_STATUS" });
+            expect(replies()).toBe(1);
+        });
+    });
+
+    describe("si el historial no llega hasta el estado actual, primero lo completa", () => {
+        const steps = () => historyOf("a").filter((event) => event.type === "STATUS").map(({ status, actor, approximate, occurredAt }) => ({ status, actor, approximate, occurredAt }));
+
+        it("sin historial: desde que se envió", async () => {
+            addApp("a", "APPLIED", 9);
+            await recordReply("a", "REJECTION");
+            expect(steps()).toEqual([
+                { status: "APPLIED", actor: "SYSTEM", approximate: true, occurredAt: ago(9) },
+                { status: "REJECTED", actor: "USER", approximate: false, occurredAt: NOW },
+            ]);
+        });
+
+        it("con el último paso en otro estado: después de ese paso", async () => {
+            addApp("a", "INTERVIEW", 20);
+            past("STATUS", 20, "APPLIED");
+            past("FOLLOW_UP", 3);
+            await recordReply("a", "REJECTION");
+            expect(steps().map(({ status, actor }) => `${status} ${actor}`)).toEqual(["APPLIED USER", "INTERVIEW SYSTEM", "REJECTED USER"]);
+            expect(reachedInterview({ status: apps[0].status, events: historyOf("a") })).toBe(true);
+        });
+
+        it("con el envío cargado para más tarde hoy, o sin fecha, igual queda antes del paso nuevo", async () => {
+            for (const appliedAt of [new Date(NOW.getTime() + 3_600_000), null]) {
+                apps = [];
+                events = [];
+                addApp("a", "APPLIED", 0);
+                apps[0].appliedAt = appliedAt;
+                await recordReply("a", "INTERVIEW");
+                expect(steps().map(({ status }) => status)).toEqual(["APPLIED", "INTERVIEW"]);
+            }
+        });
+
+        it("completo, o si el estado no cambia, no agrega nada", async () => {
+            addApp("a", "APPLIED", 9);
+            await recordReply("a", "ACTION");
+            expect(steps()).toEqual([]);
+            events = [];
+            past("STATUS", 9, "APPLIED");
+            await recordReply("a", "REJECTION");
+            expect(steps().map(({ status }) => status)).toEqual(["APPLIED", "REJECTED"]);
+        });
     });
 
     it("a los 10 minutos es otra respuesta, y un seguimiento recién anotado no la frena", async () => {
@@ -647,19 +739,21 @@ describe("undoReply", () => {
         expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/dashboard");
     });
 
-    it("sin historial previo, vuelve a enviada", async () => {
-        addApp("a", "APPLIED", 9);
+    it.each(["APPLIED", "INTERVIEW", "NO_RESPONSE"])("con el historial incompleto vuelve a su estado: %s", async (status) => {
+        addApp("a", status, 9);
+        if (status !== "APPLIED") step("APPLIED", 9);
         await undoReply("a", await record("REJECTION"));
-        expect(statusOf("a")).toBe("APPLIED");
-        expect(events).toEqual([]);
+        expect(statusOf("a")).toBe(status);
+        expect(historyOf("a").at(-1)).toMatchObject({ type: "STATUS", status });
     });
 
     it("se puede anotar bien después de deshacer", async () => {
         addApp("a", "APPLIED", 9);
+        step("APPLIED", 9);
         await undoReply("a", await record("REJECTION", "Hola"));
         await record("INTERVIEW", "Hola");
         expect(statusOf("a")).toBe("INTERVIEW");
-        expect(events.map(({ type, status }) => status ?? type)).toEqual(["INTERVIEW", "REPLY"]);
+        expect(events.map(({ type, status }) => status ?? type)).toEqual(["APPLIED", "INTERVIEW", "REPLY"]);
     });
 
     const refuses = async (replyId: string, message: RegExp) => {
@@ -725,7 +819,8 @@ describe("undoReply", () => {
             apps[0].status = "INTERVIEW";
             return found;
         });
+        const before = structuredClone(events);
         expect(await undoReply("a", replyId)).toMatchObject({ ok: false, code: "CONFLICT" });
-        expect(events).toHaveLength(2);
+        expect(events).toEqual(before);
     });
 });

@@ -42,19 +42,24 @@ describe("replyEffect", () => {
 
 describe("savedReplyText", () => {
     it("dice qué se anotó y de quién", () => {
-        expect(savedReplyText("REJECTION", candidate("a"))).toBe("Anotaste un rechazo de Acme.");
-        expect(savedReplyText("INTERVIEW", candidate("a"))).toBe("Anotaste una entrevista de Acme.");
-        expect(savedReplyText("OFFER", candidate("a"))).toBe("Anotaste una oferta de Acme.");
-        expect(savedReplyText("ACTION", candidate("a"))).toBe("Anotaste un pedido de Acme.");
-        expect(savedReplyText("OTHER", candidate("a"))).toBe("Anotaste una respuesta de Acme.");
+        expect(savedReplyText("REJECTION", candidate("a"), false)).toBe("Anotaste un rechazo de Acme.");
+        expect(savedReplyText("INTERVIEW", candidate("a"), false)).toBe("Anotaste una entrevista de Acme.");
+        expect(savedReplyText("OFFER", candidate("a"), false)).toBe("Anotaste una oferta de Acme.");
+        expect(savedReplyText("ACTION", candidate("a"), false)).toBe("Anotaste un pedido de Acme.");
+        expect(savedReplyText("OTHER", candidate("a"), false)).toBe("Anotaste una respuesta de Acme.");
+    });
+
+    it("si ya había una igual, no dice que la anotó", () => {
+        expect(savedReplyText("OFFER", candidate("a"), true)).toBe("Ya habías anotado una respuesta igual de Acme hace un momento.");
+        expect(savedReplyText("OFFER", candidate("a", { company: null }), true)).toBe("Ya habías anotado una respuesta igual por Backend Developer hace un momento.");
     });
 
     it("no duplica el punto de una empresa que ya termina en uno", () => {
-        expect(savedReplyText("OFFER", candidate("a", { company: "Globex S.A." }))).toBe("Anotaste una oferta de Globex S.A.");
+        expect(savedReplyText("OFFER", candidate("a", { company: "Globex S.A." }), false)).toBe("Anotaste una oferta de Globex S.A.");
     });
 
     it("sin empresa cargada nombra el puesto", () => {
-        expect(savedReplyText("REJECTION", candidate("a", { company: null }))).toBe("Anotaste un rechazo por Backend Developer.");
+        expect(savedReplyText("REJECTION", candidate("a", { company: null }), false)).toBe("Anotaste un rechazo por Backend Developer.");
     });
 });
 

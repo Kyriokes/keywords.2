@@ -49,8 +49,12 @@ export function replyHeadline(kind: ReplyKind, application: Named | null): strin
 }
 
 /** Lo que queda a la vista después de confirmar, al lado de "Deshacer". */
-export const savedReplyText = (reply: RecordedReply, { company, jobTitle }: Named) =>
-    `Anotaste ${SAVED[reply]} ${company ? `de ${company}` : `por ${jobTitle}`}`.replace(/\.?$/, ".");
+export function savedReplyText(reply: RecordedReply, { company, jobTitle }: Named, alreadySaved: boolean): string {
+    const from = company ? `de ${company}` : `por ${jobTitle}`;
+    if (alreadySaved) return `Ya habías anotado una respuesta igual ${from} hace un momento.`;
+    // "Globex S.A." ya trae su punto
+    return `Anotaste ${SAVED[reply]} ${from}`.replace(/\.?$/, ".");
+}
 
 /** Qué va a pasar al confirmar, o qué falta elegir. */
 export function replyEffect(choice: ReplyChoice | null, application: ReplyCandidate | null): string {

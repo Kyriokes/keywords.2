@@ -133,7 +133,8 @@ export function usePastedReply({ fixed, confirmLossOf, onDone }: ReplyOptions) {
                 if (result.ok) {
                     // Lo dice el aviso con "Deshacer", que se queda más que un toast
                     reset()
-                    onDone({ applicationId: application.id, replyId: result.data.replyId, text: savedReplyText(choice, application) })
+                    const { replyId, alreadySaved } = result.data
+                    onDone({ applicationId: application.id, replyId, text: savedReplyText(choice, application, alreadySaved) })
                 } else {
                     toast.error(result.message)
                     // La lista con la que se reconoció quedó vieja: hay que volver a mirarla

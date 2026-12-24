@@ -23,31 +23,59 @@ export interface SavedReply {
     status: string;
     /** La respuesta anotada, para poder deshacerla. */
     replyId: string;
+    /** No se guardó otra: hace un momento ya había una igual, que pudo ser de otro tipo. */
+    alreadySaved: boolean;
+}
+
+const EVENT_FIELDS = { id: true, type: true, status: true, note: true, occurredAt: true, createdAt: true } as const;
+interface SavedEvent {
+    id: string;
+    type: string;
+    status: string | null;
+    note: string | null;
+    occurredAt: Date;
+    createdAt: Date;
+}
+
+/** El paso que trajo una respuesta: lleva su misma hora, o el instante anterior si reabrió la postulación. */
+function stepOf(events: SavedEvent[], reply: SavedEvent): { event: SavedEvent; isReopening: boolean } | null {
+    const gapTo = (event: SavedEvent) => reply.occurredAt.getTime() - event.occurredAt.getTime();
+    const event = events.find((other) => other.type === "STATUS" && gapTo(other) >= 0 && gapTo(other) <= REOPENING_GAP_MS);
+    return event ? { event, isReopening: gapTo(event) > 0 } : null;
+}
+
+/** De qué tipo pudo ser una respuesta anotada. El tipo no se guarda: lo dice, a veces, el paso que trajo. */
+function possibleTypes(events: SavedEvent[], reply: SavedEvent): RecordedReply[] {
+    const step = stepOf(events, reply);
+    if (!step) return ["INTERVIEW", "OFFER", "ACTION", "OTHER"];
+    if (step.isReopening) return ["OFFER", "ACTION", "OTHER"];
+    return step.event.status === "REJECTED" ? ["REJECTION"] : ["INTERVIEW"];
 }
 
 /**
  * Anota lo que contestó la empresa y, si corresponde (`replyTarget`), cambia el estado: todo en la misma transacción.
- * Repetir la misma respuesta con el mismo resumen antes de los 10 minutos es el mismo clic, y no suma otra. Para
- * corregir una equivocada está `undoSavedReply`. No mira la sesión: quien la llama ya sabe de quién es el perfil.
+ * Repetir la misma respuesta con el mismo resumen antes de los 10 minutos es el mismo clic, y no suma otra; si no se
+ * puede saber si era del mismo tipo, tampoco, pero lo dice (`alreadySaved`). Para corregir una equivocada está
+ * `undoSavedReply`. No mira la sesión: quien la llama ya sabe de quién es el perfil.
  */
 export async function saveReply(profileId: string, id: string, reply: RecordedReply, note: string | null): Promise<ActionResult<SavedReply>> {
     return withProfileLock<ActionResult<SavedReply>>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id, profileId },
-            select: { status: true, appliedAt: true, events: { orderBy: EVENT_ORDER, select: { type: true, status: true } } },
+            select: { status: true, appliedAt: true, events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS } },
         });
         if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
 
         const now = new Date();
-        const { status } = application;
+        const { status, events, appliedAt } = application;
         const to = replyTarget(reply, application);
         if (!to) {
-            const repeated = await tx.applicationEvent.findFirst({
-                where: { applicationId: id, type: TYPE, note, createdAt: { gt: new Date(now.getTime() - REPEATED_CLICK_MS) } },
-                orderBy: { createdAt: "desc" },
-                select: { id: true },
-            });
-            if (repeated) return { ok: true, data: { status, replyId: repeated.id } };
+            const isRecent = ({ createdAt }: SavedEvent) => now.getTime() - createdAt.getTime() < REPEATED_CLICK_MS;
+            const repeated = events
+                .filter((event) => event.type === TYPE && event.note === note && isRecent(event))
+                .map((event) => ({ replyId: event.id, types: possibleTypes(events, event) }))
+                .findLast(({ types }) => types.includes(reply));
+            if (repeated) return { ok: true, data: { status, replyId: repeated.replyId, alreadySaved: repeated.types.length > 1 } };
         }
         if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
             const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
@@ -64,6 +92,14 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
                 data: transitionPatch(application, to, { now }),
             });
             if (count !== 1) return changedMeanwhile;
+            // Hay postulaciones de antes del historial, o con un cambio que no quedó anotado. Se completa con el estado
+            // que tenían: si no, el paso nuevo parecería venir de otro lado y "Deshacer" no sabría a dónde volver
+            const lastStep = events.findLast((event) => event.type === "STATUS");
+            if (lastStep?.status !== status && isApplicationStatus(status)) {
+                const latest = now.getTime() - 2 * REOPENING_GAP_MS;
+                const since = Math.min((lastStep?.occurredAt ?? appliedAt)?.getTime() ?? latest, latest);
+                await recordStatusEvent(tx, id, status, "SYSTEM", new Date(since), { approximate: true });
+            }
             // Al reabrirla, el estado va un instante antes que la respuesta: así el seguimiento parte de la respuesta y
             // no propone agradecer una entrevista vieja. Con una entrevista nueva van a la vez, y ahí vale la entrevista
             const isReopening = reply !== "INTERVIEW" && to !== "REJECTED";
@@ -73,7 +109,7 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
             data: { applicationId: id, type: TYPE, note, actor: ACTOR, occurredAt: now },
             select: { id: true },
         });
-        return { ok: true, data: { status: to ?? status, replyId } };
+        return { ok: true, data: { status: to ?? status, replyId, alreadySaved: false } };
     });
 }
 
@@ -86,10 +122,7 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
     return withProfileLock<ActionResult>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id, profileId },
-            select: {
-                status: true,
-                events: { orderBy: EVENT_ORDER, select: { id: true, type: true, status: true, occurredAt: true, createdAt: true } },
-            },
+            select: { status: true, events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS } },
         });
         if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
 
@@ -105,19 +138,16 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
             return { ok: false, code: "TOO_LATE", message: "Pasaron más de 10 minutos: ya no se puede deshacer. Podés cambiar el estado a mano." };
         }
 
-        // El paso que trajo la respuesta lleva su misma hora, o el instante anterior si la reabrió
-        const step = events.find((event) => {
-            const gap = saved.occurredAt.getTime() - event.occurredAt.getTime();
-            return event.type === "STATUS" && gap >= 0 && gap <= REOPENING_GAP_MS;
-        });
+        const step = stepOf(events, saved)?.event;
         const undone = step ? [saved.id, step.id] : [saved.id];
         const before = events.slice(0, -undone.length);
         const isLast = before.every((event) => !undone.includes(event.id));
         // Pasarla a guardada no deja paso en el historial: también hay que mirar el estado
         if (!isLast || (step ? status !== step.status : !isAwaitingReply(status))) return changed;
 
-        // Toda enviada tiene su historial; una cargada a mano sin fecha de envío puede no tenerlo, y es una enviada
-        const previous = step ? (before.findLast((event) => event.type === "STATUS")?.status ?? "APPLIED") : status;
+        // `saveReply` deja anotado el estado anterior antes de cambiarlo
+        const previous = step ? before.findLast((event) => event.type === "STATUS")?.status : status;
+        if (!previous) return changed;
         const { count } = await tx.jobApplication.updateMany({ where: { id, profileId, status }, data: { status: previous } });
         if (count !== 1) return changed;
         await tx.applicationEvent.deleteMany({ where: { applicationId: id, id: { in: undone } } });
