@@ -39,7 +39,7 @@ export function computeMatchScore(
 }
 
 // Recortes para que el pedido entre en los modelos gratuitos con contexto chico
-const PROMPT_LIMITS = { description: 6_000, cv: 6_000, template: 3_000 } as const;
+export const PROMPT_LIMITS = { description: 6_000, cv: 6_000, template: 3_000 } as const;
 
 export interface CoverLetterInput {
     jobTitle: string;
@@ -68,10 +68,10 @@ export interface CoverLetterInput {
  * marcas ###...###, y nunca entre las reglas. Adentro de un dato no puede quedar una marca, porque cerraría su
  * bloque y lo que sigue se leería como instrucciones.
  */
-const asData = (text: string) => text.replace(/#{3,}/g, "##");
+export const asData = (text: string) => text.replace(/#{3,}/g, "##");
 
 /** Un dato de una sola línea (título, empresa, nombre): sin saltos, para que no pueda abrir una sección nueva. */
-const asLine = (text: string) => asData(text).replace(/\s+/g, " ").trim();
+export const asLine = (text: string) => asData(text).replace(/\s+/g, " ").trim();
 
 const CLOSING_LINE: Record<LetterLanguage, string> = {
     es: "Escribí toda la carta en castellano.",
@@ -150,11 +150,8 @@ ${asData(input.cvText.slice(0, PROMPT_LIMITS.cv))}
 ###CV###${input.language ? `\n\n${CLOSING_LINE[input.language]}` : ""}`;
 }
 
-/**
- * Limpia la respuesta del modelo: saca los bloques de código y las frases de introducción
- * típicas ("Aquí está tu carta:"). Devuelve null si no queda una carta utilizable.
- */
-export function cleanCoverLetter(raw: string, maxLength: number): string | null {
+/** Saca lo que algunos modelos ponen alrededor del texto: su razonamiento, el bloque de código y la introducción ("Aquí está tu carta:"). */
+export function unwrapAnswer(raw: string): string {
     let text = raw.replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
     const fenced = text.match(/^```[a-z]*\n([\s\S]*?)\n```$/i);
     if (fenced) text = fenced[1].trim();
@@ -164,6 +161,12 @@ export function cleanCoverLetter(raw: string, maxLength: number): string | null 
     if (/^(aqu[ií]|here|claro|sure|por supuesto)(\s.*)?:\s*$/i.test(lines[0]?.trim() ?? "")) {
         text = lines.slice(1).join("\n").trim();
     }
+    return text;
+}
+
+/** Limpia la respuesta del modelo. Devuelve null si no queda una carta utilizable. */
+export function cleanCoverLetter(raw: string, maxLength: number): string | null {
+    let text = unwrapAnswer(raw);
 
     // Títulos y asunto que algunos modelos agregan aunque se les pida que no
     const TITLE = /^(#+\s.*|\*\*[^*]+\*\*|(carta de presentaci[oó]n|cover letter|asunto|subject)(\s.*|:.*)?)$/i;

@@ -33,6 +33,7 @@ export const LIMITS = {
     agentTokenName: 100,
     coverLetterTemplates: 20,
     mediaAssets: 10,
+    /** Textos que se le piden a la IA en 24 horas: cartas y mensajes de seguimiento, sumados. */
     coverLettersPerDay: 60,
     atsBoards: 30,
     /** Lo que se escribe en el buscador de empresas. */
