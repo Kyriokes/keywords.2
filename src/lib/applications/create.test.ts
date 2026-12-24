@@ -192,6 +192,18 @@ describe("createApplicationForProfile", () => {
         expect(db.jobApplication.create).not.toHaveBeenCalled();
     });
 
+    it("una sin respuesta sigue impidiendo que la misma oferta se cargue otra vez", async () => {
+        // Como la base: si la consulta filtrara por estado, la fila no volvería
+        const row = { link: "https://acme.com/1", applyUrl: null, externalId: null, status: "NO_RESPONSE" };
+        db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown } }) => (where.status ? [] : [row]));
+
+        await expect(createApplicationForProfile("profile-1", { ...base, link: "https://acme.com/1/" })).resolves.toMatchObject({
+            ok: false,
+            code: "DUPLICATE_LINK",
+        });
+        expect(db.jobApplication.create).not.toHaveBeenCalled();
+    });
+
     it("tampoco entra si su link es el formulario de una oferta que ya está", async () => {
         db.jobApplication.findMany.mockResolvedValue(
             inProfile({ link: "https://remotive.com/remote-jobs/dev-1", applyUrl: "https://jobs.lever.co/acme/abc-1/" })

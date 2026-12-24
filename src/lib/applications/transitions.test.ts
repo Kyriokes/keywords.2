@@ -44,6 +44,7 @@ describe("transiciones del usuario", () => {
             ["APPLIED", "INTERVIEW"],
             ["APPLIED", "REJECTED"],
             ["INTERVIEW", "REJECTED"],
+            ["INTERVIEW", "NO_RESPONSE"],
         ];
         for (const [from, to] of queueButtons) expect(canTransition("USER", from, to), `${from} -> ${to}`).toBe(true);
     });
@@ -55,6 +56,7 @@ describe("transiciones del usuario", () => {
             ["REJECTED", "INTERVIEW"],
             // La que no respondió nunca, y por si al final responde
             ["APPLIED", "NO_RESPONSE"],
+            ["INTERVIEW", "NO_RESPONSE"],
             ["NO_RESPONSE", "APPLIED"],
             ["NO_RESPONSE", "INTERVIEW"],
             ["NO_RESPONSE", "REJECTED"],
@@ -102,7 +104,7 @@ describe("transiciones del usuario", () => {
     it("dice desde qué estados se llega a uno", () => {
         expect(allowedSources("USER", "SKIPPED").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY", "SAVED"]);
         expect(allowedSources("USER", "INTERVIEW").sort()).toEqual(["APPLIED", "NO_RESPONSE", "REJECTED"]);
-        expect(allowedSources("USER", "NO_RESPONSE")).toEqual(["APPLIED"]);
+        expect(allowedSources("USER", "NO_RESPONSE").sort()).toEqual(["APPLIED", "INTERVIEW"]);
     });
 });
 

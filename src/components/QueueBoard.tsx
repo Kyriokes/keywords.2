@@ -1,7 +1,7 @@
 'use client'
 
 import { useRef, useState } from 'react'
-import { Check, CheckCheck, ExternalLink, Loader2, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
+import { Check, CheckCheck, ExternalLink, Loader2, MailX, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -63,7 +63,11 @@ const BUTTONS: Record<string, StatusAction[]> = {
         { status: 'INTERVIEW', label: 'Me llamaron a entrevista', icon: PhoneCall },
         { status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' },
     ],
-    INTERVIEW: [{ status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' }],
+    // Desde acá sin pasar por enviada, que borraría la entrevista de las estadísticas
+    INTERVIEW: [
+        { status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' },
+        { status: 'NO_RESPONSE', label: 'No me respondieron más', icon: MailX, variant: 'ghost' },
+    ],
     // Una empresa puede contestar tarde
     NO_RESPONSE: [
         { status: 'INTERVIEW', label: 'Me llamaron a entrevista', icon: PhoneCall },

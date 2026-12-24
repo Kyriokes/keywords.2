@@ -11,7 +11,7 @@ type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatus
  *   Sin enviar                                        Enviadas
  *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED     -> INTERVIEW, REJECTED,
  *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED                     NO_RESPONSE, SAVED
- *   NEEDS_USER -> APPLIED, APPROVED, READY,           INTERVIEW   -> APPLIED, REJECTED
+ *   NEEDS_USER -> APPLIED, APPROVED, READY,           INTERVIEW   -> APPLIED, REJECTED, NO_RESPONSE
  *                 SKIPPED, SAVED                      REJECTED    -> APPLIED, INTERVIEW
  *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED   NO_RESPONSE -> APPLIED, INTERVIEW, REJECTED
  *   SKIPPED    -> READY, SAVED, APPLIED
@@ -28,7 +28,7 @@ const USER_TRANSITIONS: TransitionTable = {
     SAVED: ["READY", "APPROVED", "APPLIED", "SKIPPED"],
     SKIPPED: ["READY", "SAVED", "APPLIED"],
     APPLIED: ["INTERVIEW", "REJECTED", "NO_RESPONSE", "SAVED"],
-    INTERVIEW: ["APPLIED", "REJECTED"],
+    INTERVIEW: ["APPLIED", "REJECTED", "NO_RESPONSE"],
     REJECTED: ["APPLIED", "INTERVIEW"],
     NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
 };
@@ -116,7 +116,7 @@ export interface TransitionPatch {
  * - en la cola, guardada o descartada: ya no está aprobada, se borra quién la había aprobado;
  * - de enviada a guardada (corrección de un error): conserva la fecha de envío y quién aprobó; si no tenía
  *   fecha se anota ahora, para que la guardada no pueda volver a la cola.
- * Enviada, trabada, entrevista y rechazada conservan quién aprobó lo que se envió.
+ * Enviada, trabada, entrevista, rechazada y sin respuesta conservan quién aprobó lo que se envió.
  * No valida la transición: eso es `canTransition`.
  */
 export function transitionPatch(
