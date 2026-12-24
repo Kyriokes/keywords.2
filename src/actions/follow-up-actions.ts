@@ -4,6 +4,7 @@ import { auth } from "@/auth"
 import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
+import { writeFollowUpDraft, type WrittenFollowUp } from "@/lib/applications/followUpMessage"
 import { findFollowUps, type FollowUpItem } from "@/lib/applications/followUpQuery"
 import { closeStaleApplications, saveFollowUp, type CloseResult } from "@/lib/applications/followUpRecord"
 import { needsRefresh } from "@/lib/applications/transitions"
@@ -26,6 +27,20 @@ async function requireProfileId(): Promise<string> {
 export async function getFollowUps(): Promise<FollowUpItem[]> {
   const profileId = await findProfileId()
   return profileId ? findFollowUps(profileId, new Date()) : []
+}
+
+/**
+ * Prepara con la IA el mensaje que toca mandar ahora. No guarda ni envía nada: el usuario lo edita, lo copia y lo
+ * manda por su cuenta. `timeZone` es la del navegador, para decir bien el día en que se postuló.
+ */
+export async function draftFollowUp(id: string, timeZone?: string): Promise<ActionResult<WrittenFollowUp>> {
+  const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La postulación no es válida." }
+
+  const result = await writeFollowUpDraft(profileId, id, timeZone)
+  // Un borrador nuevo no cambia ninguna lista; un rechazo porque la postulación ya no estaba igual, sí
+  if (!result.ok && needsRefresh(result)) revalidatePath("/user/queue")
+  return result
 }
 
 /** El usuario ya le escribió a la empresa: queda anotado, con una nota opcional. No cambia el estado. */

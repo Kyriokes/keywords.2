@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
     withProfileLock: vi.fn(),
     hasStorageFor: vi.fn(),
     findFollowUps: vi.fn(),
+    writeFollowUpDraft: vi.fn(),
 }));
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
 // El cliente global no sabe leer ni escribir postulaciones: todo tiene que ir por el `tx` del candado
@@ -22,8 +23,10 @@ vi.mock("@/lib/profileLock", () => ({ withProfileLock: mocks.withProfileLock }))
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor: mocks.hasStorageFor }));
 vi.mock("@/lib/applications/followUpQuery", () => ({ findFollowUps: mocks.findFollowUps }));
 
+vi.mock("@/lib/applications/followUpMessage", () => ({ writeFollowUpDraft: mocks.writeFollowUpDraft }));
+
 import { LIMITS } from "@/lib/validation";
-import { closeWithoutReply, getFollowUps, recordFollowUp } from "./follow-up-actions";
+import { closeWithoutReply, draftFollowUp, getFollowUps, recordFollowUp } from "./follow-up-actions";
 
 const NOW = new Date("2026-12-24T12:00:00.000Z");
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -99,6 +102,36 @@ describe("getFollowUps", () => {
         mocks.auth.mockResolvedValue(null);
         expect(await getFollowUps()).toEqual([]);
         expect(mocks.findFollowUps).toHaveBeenCalledTimes(1);
+    });
+});
+
+describe("draftFollowUp", () => {
+    it("lo pide para el perfil de la sesión y no toca las listas: no cambió nada", async () => {
+        const draft = { ok: true, data: { kind: "FIRST", subject: "s", body: "b", warnings: [] } };
+        mocks.writeFollowUpDraft.mockResolvedValue(draft);
+
+        expect(await draftFollowUp("a", "Europe/Madrid")).toEqual(draft);
+
+        expect(mocks.writeFollowUpDraft).toHaveBeenCalledWith("profile-1", "a", "Europe/Madrid");
+        expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["NOT_DUE", 1],
+        ["NOT_FOUND", 1],
+        ["AI_SERVICE_UNAVAILABLE", 0],
+        ["LIMIT_REACHED", 0],
+    ])("con %s actualiza la lista %i veces: solo si la postulación ya había cambiado", async (code, times) => {
+        mocks.writeFollowUpDraft.mockResolvedValue({ ok: false, code, message: "no" });
+        expect(await draftFollowUp("a")).toMatchObject({ ok: false, code });
+        expect(mocks.revalidatePath).toHaveBeenCalledTimes(times);
+    });
+
+    it("sin sesión o con un id que no es un texto no llega a pedirlo", async () => {
+        expect(await draftFollowUp({ not: "" } as unknown as string)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
+        mocks.auth.mockResolvedValue(null);
+        await expect(draftFollowUp("a")).rejects.toThrow("Unauthorized");
+        expect(mocks.writeFollowUpDraft).not.toHaveBeenCalled();
     });
 });
 

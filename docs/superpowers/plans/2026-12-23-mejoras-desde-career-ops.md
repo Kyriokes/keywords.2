@@ -621,10 +621,10 @@ export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ c
 **Reglas del texto:** primer mensaje de 3 o 4 oraciones y menos de 150 palabras, con puesto, fecha y **un** dato del CV que sirva para ese puesto. El segundo, de 2 o 3 oraciones con otro ángulo. Prohibido: "just checking in", "touching base", "circling back", "quería saber si hay novedades". En el idioma del aviso y con asunto.
 
 - La apertura cambia si ya hubo entrevista: "hablamos el…" en vez de "me postulé el…". Si no hay un dato del CV que sirva, esa oración se omite, no se rellena (`fh:internal/application/followup/`).
-- [ ] Tests de `reviewFollowUp`: marca frases prohibidas, más de 150 palabras, tecnologías que no están en el CV y corchetes sin completar (`[Nombre]`).
-- [ ] UI: texto editable con "Copiar". Si hay mail de contacto, link `mailto:`. No existe un botón "Enviar".
-- [ ] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
-- [ ] Commit: `feat(postular): borrador del mensaje de seguimiento`
+- [x] Tests de `reviewFollowUp`: marca frases prohibidas, más de 150 palabras, tecnologías que no están en el CV y corchetes sin completar (`[Nombre]`).
+- [x] UI: texto editable con "Copiar". Si hay mail de contacto, link `mailto:`. No existe un botón "Enviar". (El `mailto:` está hecho y probado, pero no se ve hasta que haya contactos: 4.6.)
+- [x] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
+- [x] Commit: `feat(postular): borrador del mensaje de seguimiento`
 
 ### Task 4.5: Pegar la respuesta de la empresa
 

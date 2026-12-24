@@ -1,8 +1,9 @@
 'use client'
 
 import { startTransition as inTransition, useEffect, useId, useRef, useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode } from 'react'
-import { ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PhoneCall, X } from 'lucide-react'
+import { ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { FollowUpDraftPanel, useFollowUpDraft } from '@/components/FollowUpDraftPanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
@@ -65,6 +66,7 @@ function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: st
 function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: () => void; select?: { checked: boolean; onChange: () => void } }) {
     const [panel, setPanel] = useState<'note' | 'reply' | null>(null)
     const [busy, startTransition] = useTransition()
+    const draft = useFollowUpDraft(item, onDone)
     const titleId = useId()
     const openerRef = useRef<HTMLDivElement>(null)
 
@@ -84,10 +86,16 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
     const changeStatus = (status: ApplicationStatusValue, done: string, description?: string) =>
         run(() => updateApplicationStatus(item.id, status), done, description)
 
+    // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
+    const focusOpener = (name: string) => openerRef.current?.querySelector<HTMLButtonElement>(`[data-panel="${name}"]`)?.focus()
+
     const closePanel = () => {
         setPanel(null)
-        // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
-        openerRef.current?.querySelector<HTMLButtonElement>(`[data-panel="${panel}"]`)?.focus()
+        if (panel) focusOpener(panel)
+    }
+
+    const closeDraft = async () => {
+        if (await draft.close()) focusOpener('draft')
     }
 
     const title = (
@@ -128,9 +136,22 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
             )}
 
             <div ref={openerRef} className="flex flex-wrap gap-2">
+                {draft.plan && (
+                    <Button
+                        size="sm"
+                        data-panel="draft"
+                        aria-describedby={titleId}
+                        aria-expanded={draft.isOpen}
+                        onClick={draft.isOpen ? closeDraft : draft.open}
+                        disabled={busy}
+                    >
+                        <PenLine className="size-4" />
+                        Preparar mensaje
+                    </Button>
+                )}
                 <Button
                     size="sm"
-                    variant={item.state.urgency === 'COLD' ? 'outline' : 'default'}
+                    variant={draft.plan || item.state.urgency === 'COLD' ? 'outline' : 'default'}
                     data-panel="note"
                     aria-describedby={titleId}
                     aria-expanded={panel === 'note'}
@@ -164,6 +185,7 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
                 </Button>
             </div>
 
+            {draft.isOpen && <FollowUpDraftPanel item={item} draft={draft} onClose={closeDraft} />}
             {panel === 'note' && <NoteForm busy={busy} onSave={(note) => run(() => recordFollowUp(item.id, note), 'Anotado')} onCancel={closePanel} />}
             {panel === 'reply' && (
                 <div role="group" aria-label="Qué te respondieron" className="flex flex-wrap gap-2 rounded-md border p-3">
