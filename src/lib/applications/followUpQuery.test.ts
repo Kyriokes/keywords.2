@@ -28,7 +28,7 @@ describe("findFollowUps", () => {
         expect(take).toBe(LIMITS.applicationsPerProfile);
         expect(Object.keys(select).sort()).toEqual(["appliedAt", "company", "contacts", "events", "id", "interviews", "jobTitle", "link", "status"]);
         expect(select.events.select).toEqual({ type: true, status: true, occurredAt: true, approximate: true });
-        expect(select.interviews).toEqual({ select: { startsAt: true } });
+        expect(select.interviews).toEqual({ select: { startsAt: true, createdAt: true } });
         // El último cargado de los que tienen mail, y solo el mail
         expect(select.contacts).toEqual({ where: { email: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { email: true } });
     });
@@ -61,7 +61,7 @@ describe("findFollowUps", () => {
     it("usa la fecha de la entrevista cargada, y el mail es el del contacto de la postulación", async () => {
         const startsAt = new Date(NOW.getTime() + 60_000);
         db.jobApplication.findMany.mockResolvedValue([
-            { ...row("a", "INTERVIEW", 9, [{ type: "STATUS", status: "INTERVIEW", occurredAt: ago(5), approximate: false }]), interviews: [{ startsAt }], contacts: [{ email: "ana@acme.example" }] },
+            { ...row("a", "INTERVIEW", 9, [{ type: "STATUS", status: "INTERVIEW", occurredAt: ago(5), approximate: false }]), interviews: [{ startsAt, createdAt: NOW }], contacts: [{ email: "ana@acme.example" }] },
         ]);
 
         const [item] = await findFollowUps("profile-1", NOW);

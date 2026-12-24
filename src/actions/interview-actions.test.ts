@@ -174,6 +174,27 @@ describe("addInterview", () => {
         expect(events).toHaveLength(1);
     });
 
+    it.each(["APPLIED", "NO_RESPONSE"])("la misma que ya estaba en una %s la pasa igual a entrevista, sin sumar otra", async (status) => {
+        addApp("a", status);
+        await create();
+        apps[0].status = status;
+        interviews[0].createdAt = new Date(0);
+        events = [];
+        expect(await addInterview("a", input({ notes: "Otra" }))).toMatchObject({ ok: false, code: "ALREADY_EXISTS" });
+        expect([events, statusOf("a")]).toEqual([[], status]);
+
+        expect(await addInterview("a", input())).toEqual({ ok: true, data: { status: "INTERVIEW", statusChanged: true } });
+        expect([interviews.length, events.length, statusOf("a")]).toEqual([1, 1, "INTERVIEW"]);
+        expect(interviews[0].createdAt).toEqual(NOW);
+    });
+
+    it("queda cargada en el mismo instante que el paso que dispara: en \"Para seguir\" cuenta aunque ya haya sido", async () => {
+        addApp("a", "NO_RESPONSE");
+        await create("a", { startsAt: "2026-12-20T18:00:00.000Z" });
+        expect(interviews[0].createdAt).toEqual(NOW);
+        expect(events[0].occurredAt).toEqual(NOW);
+    });
+
     it("con el tope alcanzado no guarda ni cambia el estado", async () => {
         addApp("a", "APPLIED");
         for (let index = 0; index < LIMITS.interviewsPerApplication; index++) {

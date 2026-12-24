@@ -257,10 +257,11 @@ it("las constantes dicen la cadencia, y las urgencias van de la que más apura a
 describe("con la fecha de la entrevista cargada", () => {
     // Anotada el día 10; la entrevista es el 20 a las 15:00, distinta de la hora del envío
     const START = day(20, 5 * 60 * 60 * 1000);
-    const loaded = (days: number, ms = 0) => ({ startsAt: day(days, ms) });
-    const withInterviews = (app: ReturnType<typeof interview>, ...interviews: { startsAt: Date }[]) => ({ ...app, interviews });
+    // Sin decir cuándo se cargó, después de todo lo que pasa en estos tests
+    const loaded = (days: number, ms = 0, createdAt = day(1000)) => ({ startsAt: day(days, ms), createdAt });
+    const withInterviews = (app: ReturnType<typeof interview>, ...interviews: { startsAt: Date; createdAt: Date }[]) => ({ ...app, interviews });
     const arrived = statusEvent("INTERVIEW", 10);
-    const app = withInterviews(interview(arrived), { startsAt: START });
+    const app = withInterviews(interview(arrived), { startsAt: START, createdAt: day(10) });
     const HOURS_5 = 5 * 60 * 60 * 1000;
     const due = 21 + 5 / 24;
     const rounded = (state: ReturnType<typeof at>) => state && [state[0], state[1], state[2] && Number((state[2] as number).toFixed(6))];
@@ -313,6 +314,35 @@ describe("con la fecha de la entrevista cargada", () => {
         const corrected = { ...applied(arrived, statusEvent("APPLIED", 11)), interviews: [loaded(12)] };
         expect(at(corrected, 13)).toEqual(["OVERDUE", 0, 7]);
         expect(followUpState(corrected, day(13))).toMatchObject({ lastFact: null, interviewAt: null });
+    });
+
+    describe("cuando vuelven a llamar", () => {
+        // Entrevista el día 5, sin respuesta el 50 y otro llamado el 60
+        const calls = [statusEvent("INTERVIEW", 3), statusEvent("NO_RESPONSE", 50), statusEvent("INTERVIEW", 60)];
+        const old = loaded(5, 0, day(3));
+
+        it("la entrevista de la vez anterior no tapa el llamado nuevo", () => {
+            expect(followUpState(withInterviews(interview(...calls), old), day(60, 1))).toMatchObject({ urgency: "WAITING", interviewAt: null, daysSinceFact: 0 });
+            expect(at(withInterviews(interview(...calls), old), 61)).toEqual(["URGENT", 0, 61]);
+            expect(at(withInterviews(interview(...[...calls].reverse()), old), 61)).toEqual(["URGENT", 0, 61]);
+        });
+
+        it("una cargada después del llamado cuenta, aunque ya haya sido", () => {
+            const app = withInterviews(interview(...calls), old, loaded(57, 0, day(60, 1)));
+            expect(followUpState(app, day(60, 2))).toMatchObject({ urgency: "URGENT", interviewAt: day(57), daysSinceFact: 3 });
+        });
+
+        it("la que se cargó en el mismo paso cuenta, y la que se cargó antes para más adelante también", () => {
+            expect(followUpState(withInterviews(interview(...calls), old, loaded(57, 0, day(60))), day(60))).toMatchObject({ interviewAt: day(57) });
+            expect(followUpState(withInterviews(interview(...calls), loaded(70, 0, day(3))), day(60))).toMatchObject({ urgency: "WAITING", interviewAt: day(70) });
+        });
+
+        it("anotar otra vez la misma entrevista no es un llamado nuevo, ni un paso que no se observó", () => {
+            const again = [statusEvent("INTERVIEW", 3), statusEvent("INTERVIEW", 10)];
+            expect(followUpState(withInterviews(interview(...again), old), day(11))).toMatchObject({ interviewAt: day(5) });
+            const rebuilt = [statusEvent("NO_RESPONSE", 8), statusEvent("INTERVIEW", 10, true)];
+            expect(followUpState(withInterviews(interview(...rebuilt), old), day(11))).toMatchObject({ interviewAt: day(5) });
+        });
     });
 
     it("sin ninguna cargada da lo mismo que antes", () => {

@@ -1,4 +1,5 @@
 // Las entrevistas y los contactos de una postulación como los ve la pantalla. Puro.
+import { instantToWall, wallToInstant, type WallInstant } from "@/lib/zonedTime";
 import type { ContactRole, InterviewOutcome } from "./interviewKinds";
 import { fold } from "./replyText";
 
@@ -67,6 +68,17 @@ export function splitInterviews(items: InterviewItem[], now: number): { main: In
 
 export function nextRound(items: InterviewItem[]): number {
     return items.reduce((max, { round }) => Math.max(max, round), 0) + 1;
+}
+
+/**
+ * El instante de lo escrito en el formulario ("2026-11-01T01:30" en su zona). `known` son los que ya se saben, el de la
+ * entrevista que se edita o el de la invitación: mientras lo escrito siga siendo esa hora, vale ese exacto. Si no, de
+ * una hora que se repite quedaría siempre la primera.
+ */
+export function findStart(wall: string, timeZone: string, known: Date[]): WallInstant | null {
+    const found = wallToInstant(wall, timeZone);
+    const exact = found && known.find((at) => instantToWall(at, timeZone) === wall);
+    return exact ? { at: exact, kind: "EXACT" } : found;
 }
 
 /** Cómo se llama en el calendario. */

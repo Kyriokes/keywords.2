@@ -38,7 +38,7 @@ export interface SavedInterview {
 
 /**
  * Carga una entrevista. Si la postulación todavía no estaba en entrevista, la pasa ahí con su paso en el historial, en
- * la misma transacción. La misma entrevista con los mismos datos es el mismo clic, y no suma otra.
+ * la misma transacción. La misma entrevista con los mismos datos no suma otra, pero también la pasa si hace falta.
  */
 export async function saveInterview(profileId: string, applicationId: string, input: InterviewInput): Promise<ActionResult<SavedInterview>> {
     return withProfileLock<ActionResult<SavedInterview>>(profileId, async (tx) => {
@@ -57,12 +57,14 @@ export async function saveInterview(profileId: string, applicationId: string, in
         }
 
         const existing = interviews.find(({ startsAt }) => startsAt.getTime() === input.startsAt.getTime());
-        if (existing) return isSameInterview(existing, input) ? { ok: true, data: { status, statusChanged: false } } : sameTime;
-        if (interviews.length >= LIMITS.interviewsPerApplication) {
+        if (existing && !isSameInterview(existing, input)) return sameTime;
+        if (!existing && interviews.length >= LIMITS.interviewsPerApplication) {
             return { ok: false, code: "LIMIT_REACHED", message: `Llegaste a ${LIMITS.interviewsPerApplication} entrevistas en esta postulación. Borrá una para cargar otra.` };
         }
-        if (!(await hasStorageFor(tx, profileId, interviewBytes(input)))) return storageFull;
+        if (!existing && !(await hasStorageFor(tx, profileId, interviewBytes(input)))) return storageFull;
 
+        // El mismo instante en el paso y en la entrevista: así "Para seguir" sabe que es la de este llamado
+        const now = new Date();
         const statusChanged = status !== "INTERVIEW";
         if (statusChanged) {
             // La escritura repite el estado leído: el cambio de estado de a una no toma el candado del perfil
@@ -71,9 +73,11 @@ export async function saveInterview(profileId: string, applicationId: string, in
                 data: transitionPatch(application, "INTERVIEW"),
             });
             if (count !== 1) return changedMeanwhile;
-            await recordStatusEvent(tx, applicationId, "INTERVIEW", ACTOR);
+            await recordStatusEvent(tx, applicationId, "INTERVIEW", ACTOR, now);
         }
-        await tx.interview.create({ data: { ...input, applicationId, profileId } });
+        if (!existing) await tx.interview.create({ data: { ...input, applicationId, profileId, createdAt: now } });
+        // La volvió a cargar para este llamado
+        else if (statusChanged) await tx.interview.updateMany({ where: { id: existing.id, profileId }, data: { createdAt: now } });
         return { ok: true, data: { status: "INTERVIEW", statusChanged } };
     });
 }

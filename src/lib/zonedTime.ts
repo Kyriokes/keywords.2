@@ -64,11 +64,16 @@ function wallAsUtc(wall: string): number | null {
 /** EXACT: pasa una sola vez. REPEATED: el reloj se atrasa y pasa dos veces. MISSING: se adelanta y la saltea. */
 export type WallKind = "EXACT" | "REPEATED" | "MISSING";
 
+export interface WallInstant {
+    at: Date;
+    kind: WallKind;
+}
+
 /**
  * El instante de una hora de pared ("2027-01-12T15:00") en una zona, o null si la fecha o la zona no existen. Como en
  * RFC 5545, de una hora repetida vale la primera, y una salteada queda en la que marca el reloj después del cambio.
  */
-export function wallToInstant(wall: string, timeZone: string): { at: Date; kind: WallKind } | null {
+export function wallToInstant(wall: string, timeZone: string): WallInstant | null {
     const guess = wallAsUtc(wall);
     if (guess === null || !isTimeZone(timeZone)) return null;
     // Los desplazamientos de los dos lados de un cambio que pueda haber ese día

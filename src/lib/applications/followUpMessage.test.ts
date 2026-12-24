@@ -236,7 +236,7 @@ describe("writeFollowUpDraft", () => {
 
 describe("con la fecha de la entrevista cargada", () => {
     const interviewed = (startsAt: Date) =>
-        application({ status: "INTERVIEW", events: [event("STATUS", 5, { status: "INTERVIEW" })], interviews: [{ startsAt }] });
+        application({ status: "INTERVIEW", events: [event("STATUS", 5, { status: "INTERVIEW" })], interviews: [{ startsAt, createdAt: NOW }] });
 
     it("antes de que sea no hay nada para agradecer, y no gasta un pedido", async () => {
         interviewed(new Date(NOW.getTime() + DAY_MS));
@@ -247,6 +247,6 @@ describe("con la fecha de la entrevista cargada", () => {
     it("al día siguiente escribe el agradecimiento", async () => {
         interviewed(ago(1));
         expect(await write()).toMatchObject({ ok: true, data: { kind: "THANKS" } });
-        expect(db.jobApplication.findFirst.mock.calls[0][0].select.interviews).toEqual({ select: { startsAt: true } });
+        expect(db.jobApplication.findFirst.mock.calls[0][0].select.interviews).toEqual({ select: { startsAt: true, createdAt: true } });
     });
 });

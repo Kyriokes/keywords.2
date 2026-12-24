@@ -82,14 +82,15 @@ const PLANS = {
  * En qué anda el seguimiento de una postulación, o null si no lleva: solo las enviadas sin respuesta todavía
  * (APPLIED) y las que están en entrevista, y con fecha de envío. Los días son períodos completos de 24 horas.
  * Con entrevistas cargadas vale la fecha de la última en lugar de cuándo se anotó: hasta que pase no hay nada que
- * agradecer. Si la postulación no está en entrevista no cuentan: volverla a enviada es corregir una por error.
+ * agradecer. Si la postulación no está en entrevista no cuentan: volverla a enviada es corregir una por error. Y si la
+ * empresa volvió a llamar, las de la vez anterior tampoco (`isPrevious`).
  */
 export function followUpState(
     app: {
         status: string;
         appliedAt: Date | null;
         events: { type: string; status: string | null; occurredAt: Date; approximate: boolean }[];
-        interviews?: { startsAt: Date }[];
+        interviews?: { startsAt: Date; createdAt: Date }[];
     },
     now: Date
 ): FollowUpState | null {
@@ -106,7 +107,9 @@ export function followUpState(
     const replyAt = latest(timesOf((event) => event.type === "REPLY"));
     const isInterview = (event: (typeof events)[number]) => event.type === "STATUS" && event.status === "INTERVIEW";
     const interviewEvent = latest(timesOf(isInterview));
-    const loadedAt = latest((app.interviews ?? []).map(({ startsAt }) => startsAt.getTime()));
+    const calledAt = latest(calls(events));
+    const isPrevious = ({ startsAt, createdAt }: { startsAt: Date; createdAt: Date }) => createdAt.getTime() < calledAt && startsAt.getTime() < calledAt;
+    const loadedAt = latest((app.interviews ?? []).filter((interview) => !isPrevious(interview)).map(({ startsAt }) => startsAt.getTime()));
     const isLoaded = loadedAt !== -Infinity;
     const notedAt = interviewEvent === -Infinity ? sent : interviewEvent;
     const interviewAt = status !== "INTERVIEW" ? -Infinity : isLoaded ? loadedAt : notedAt;
@@ -141,6 +144,14 @@ export function followUpState(
         daysSinceFact: lastFact === null || undated || fact > now.getTime() ? null : daysBetween(fact, now),
         interviewAt: lastFact === "INTERVIEW" && isLoaded ? new Date(loadedAt) : null,
     };
+}
+
+/** Cuándo pasó a entrevista desde otro estado, sin los pasos que no se observaron. */
+function calls(events: { type: string; status: string | null; occurredAt: Date; approximate: boolean }[]): number[] {
+    const steps = events.filter(({ type }) => type === "STATUS").sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
+    return steps
+        .filter((step, index) => step.status === "INTERVIEW" && !step.approximate && steps[index - 1]?.status !== "INTERVIEW")
+        .map(({ occurredAt }) => occurredAt.getTime());
 }
 
 /** Períodos completos de 24 horas desde `from`, nunca negativos. */

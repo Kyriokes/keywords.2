@@ -40,7 +40,7 @@ export async function findFollowUps(profileId: string, now: Date): Promise<Follo
             status: true,
             appliedAt: true,
             events: { select: { type: true, status: true, occurredAt: true, approximate: true } },
-            interviews: { select: { startsAt: true } },
+            interviews: { select: { startsAt: true, createdAt: true } },
             contacts: { where: { email: { not: null } }, orderBy: [{ createdAt: "desc" }, { id: "desc" }], take: 1, select: { email: true } },
         },
     });

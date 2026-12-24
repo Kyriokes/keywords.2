@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canAddInterview, findRepeatedContact, icsFileName, interviewTitle, nextRound, splitInterviews, type InterviewItem } from "./interview";
+import { canAddInterview, findRepeatedContact, findStart, icsFileName, interviewTitle, nextRound, splitInterviews, type InterviewItem } from "./interview";
 
 const NOW = Date.parse("2026-12-24T12:00:00.000Z");
 const item = (id: string, startsAt: string, round = 1): InterviewItem => ({
@@ -22,6 +22,27 @@ describe("splitInterviews", () => {
         expect(splitInterviews([older, past], NOW).main?.id).toBe("pasada");
         expect(splitInterviews([item("ahora", "2026-12-24T11:30:00.000Z"), later], NOW).main?.id).toBe("ahora");
         expect(splitInterviews([], NOW)).toEqual({ main: null, others: [] });
+    });
+});
+
+describe("findStart", () => {
+    const NEW_YORK = "America/New_York";
+    // La 01:30 del 1 de noviembre pasa dos veces: a las 05:30 y a las 06:30 UTC
+    const second = new Date("2026-11-01T06:30:00.000Z");
+
+    it("mientras no se toque, la hora leída de la invitación es ese instante exacto, también si se repite", () => {
+        expect(findStart("2026-11-01T01:30", NEW_YORK, [second])).toEqual({ at: second, kind: "EXACT" });
+    });
+
+    it("sin un instante conocido, o si se cambió el día, la hora o la zona, vale lo escrito", () => {
+        expect(findStart("2026-11-01T01:30", NEW_YORK, [])).toEqual({ at: new Date("2026-11-01T05:30:00.000Z"), kind: "REPEATED" });
+        expect(findStart("2026-11-01T03:30", NEW_YORK, [second])).toEqual({ at: new Date("2026-11-01T08:30:00.000Z"), kind: "EXACT" });
+        expect(findStart("2026-11-01T01:30", "UTC", [second])).toEqual({ at: new Date("2026-11-01T01:30:00.000Z"), kind: "EXACT" });
+    });
+
+    it("a medio escribir no es ninguna", () => {
+        expect(findStart("2026-11-01T", NEW_YORK, [second])).toBeNull();
+        expect(findStart("2026-11-01T01:30", "", [second])).toBeNull();
     });
 });
 
