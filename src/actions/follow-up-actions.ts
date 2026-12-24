@@ -5,8 +5,10 @@ import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
 import { writeFollowUpDraft, type WrittenFollowUp } from "@/lib/applications/followUpMessage"
-import { findFollowUps, type FollowUpItem } from "@/lib/applications/followUpQuery"
+import { findFollowUps, findReplyCandidates, hasReplyCandidates, type FollowUpItem, type ReplyCandidate } from "@/lib/applications/followUpQuery"
 import { closeStaleApplications, saveFollowUp, type CloseResult } from "@/lib/applications/followUpRecord"
+import { isRecordedReply, type RecordedReply } from "@/lib/applications/replyOutcome"
+import { saveReply, type SavedReply } from "@/lib/applications/replyRecord"
 import { needsRefresh } from "@/lib/applications/transitions"
 import { firstIssueMessage, followUpNoteSchema, isRecordId, type ActionResult } from "@/lib/validation"
 
@@ -52,6 +54,39 @@ export async function recordFollowUp(id: string, note?: string): Promise<ActionR
 
   const result = await saveFollowUp(profileId, id, parsed.data)
   if (needsRefresh(result)) revalidatePath("/user/queue")
+  return result
+}
+
+/** Si el usuario tiene alguna postulación que pueda recibir una respuesta. */
+export async function canPasteReply(): Promise<boolean> {
+  const profileId = await findProfileId()
+  return profileId ? hasReplyCandidates(profileId) : false
+}
+
+/**
+ * Las postulaciones a las que puede corresponder un mail de la empresa. El mail no viaja: se reconoce en el navegador
+ * contra esta lista (`classifyReply` y `matchReply`).
+ */
+export async function getReplyCandidates(): Promise<ReplyCandidate[]> {
+  return findReplyCandidates(await requireProfileId())
+}
+
+/**
+ * Guarda la respuesta que el usuario confirmó y, si corresponde, cambia el estado. `note` es el resumen que vio y pudo
+ * editar, nunca el mail entero.
+ */
+export async function recordReply(id: string, reply: RecordedReply, note?: string): Promise<ActionResult<SavedReply>> {
+  const profileId = await requireProfileId()
+  if (!isRecordId(id)) return { ok: false, code: "INVALID_INPUT", message: "La postulación no es válida." }
+  if (!isRecordedReply(reply)) return { ok: false, code: "INVALID_INPUT", message: "Ese tipo de respuesta no se guarda." }
+  const parsed = followUpNoteSchema.safeParse(note)
+  if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
+
+  const result = await saveReply(profileId, id, reply, parsed.data)
+  if (needsRefresh(result)) {
+    revalidatePath("/user/queue")
+    revalidatePath("/user/dashboard")
+  }
   return result
 }
 

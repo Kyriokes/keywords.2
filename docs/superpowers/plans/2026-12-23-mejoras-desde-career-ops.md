@@ -638,12 +638,12 @@ export function classifyReply(text: string): { kind: ReplyKind; evidence: string
 export function matchReply(text: string, sent: { id: string; company: string | null; jobTitle: string }[]): { id: string; confidence: "HIGH" | "LOW" }[];
 ```
 
-- [ ] Frases en castellano y en inglés: "lamentamos informarte", "decidimos avanzar con otros candidatos", "unfortunately", "not to move forward"; "nos gustaría coordinar una entrevista", "schedule a call"; "recibimos tu postulación", "thank you for applying".
-- [ ] Tests: "unable to offer you the position" → `REJECTION`, no `OFFER`; un acuse que dice "if selected for an interview" → `RECEIPT`; una sola postulación de esa empresa → `HIGH`; dos sin nombrar el puesto → las dos en `LOW`; "Meta" no coincide con "metadata".
-- [ ] El remitente no alcanza para saber la empresa: muchos mails salen de `ashbyhq.com` o `greenhouse-mail.io`. Test: "Thank you for applying to Greenhouse" no coincide con ninguna postulación por la marca del ATS. Lista de marcas: `atsPseudoNames` en `fh:internal/application/mailmatch/`.
-- [ ] **Siempre confirma el usuario**: se muestra "Parece un rechazo de Acme (Backend)" y elige. Recién ahí cambia el estado y se guarda un `REPLY`.
-- [ ] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
-- [ ] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
+- [x] Frases en castellano y en inglés: "lamentamos informarte", "decidimos avanzar con otros candidatos", "unfortunately", "not to move forward"; "nos gustaría coordinar una entrevista", "schedule a call"; "recibimos tu postulación", "thank you for applying".
+- [x] Tests: "unable to offer you the position" → `REJECTION`, no `OFFER`; un acuse que dice "if selected for an interview" → `RECEIPT`; una sola postulación de esa empresa → `HIGH`; dos sin nombrar el puesto → las dos en `LOW`; "Meta" no coincide con "metadata".
+- [x] El remitente no alcanza para saber la empresa: muchos mails salen de `ashbyhq.com` o `greenhouse-mail.io`. Test: "Thank you for applying to Greenhouse" no coincide con ninguna postulación por la marca del ATS. Lista de marcas: `atsPseudoNames` en `fh:internal/application/mailmatch/`.
+- [x] **Siempre confirma el usuario**: se muestra "Parece un rechazo de Acme (Backend)" y elige. Recién ahí cambia el estado y se guarda un `REPLY`.
+- [x] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
+- [x] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
 
 ### Task 4.6: Entrevistas y contactos
 

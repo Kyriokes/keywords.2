@@ -3,6 +3,7 @@ import "server-only";
 import prisma from "@/lib/prisma";
 import { LIMITS } from "@/lib/validation";
 import { FOLLOW_UP_STATUSES, canCloseWithoutReply, followUpState, type FollowUpState } from "./followUp";
+import { AWAITING_REPLY_STATUSES } from "./replyOutcome";
 
 /** El estado del seguimiento como viaja al navegador: con la fecha en texto ISO. */
 export type FollowUpItemState = Omit<FollowUpState, "dueAt"> & { dueAt: string | null };
@@ -53,4 +54,31 @@ export async function findFollowUps(profileId: string, now: Date): Promise<Follo
             state: { ...state, dueAt: state.dueAt?.toISOString() ?? null },
         };
     });
+}
+
+/** Una postulación que puede recibir una respuesta de la empresa, para reconocerla en el mail o elegirla a mano. */
+export interface ReplyCandidate {
+    id: string;
+    jobTitle: string;
+    company: string | null;
+    status: string;
+    appliedAt: string | null;
+}
+
+const awaitingReply = (profileId: string) => ({ profileId, status: { in: [...AWAITING_REPLY_STATUSES] } });
+
+/** Las del perfil que pueden recibir una respuesta, de la más nueva a la más vieja. */
+export async function findReplyCandidates(profileId: string): Promise<ReplyCandidate[]> {
+    const applications = await prisma.jobApplication.findMany({
+        where: awaitingReply(profileId),
+        orderBy: [{ appliedAt: { sort: "desc", nulls: "last" } }, { id: "asc" }],
+        take: LIMITS.applicationsPerProfile,
+        select: { id: true, jobTitle: true, company: true, status: true, appliedAt: true },
+    });
+    return applications.map((application) => ({ ...application, appliedAt: application.appliedAt?.toISOString() ?? null }));
+}
+
+/** Si hay alguna de esas. */
+export async function hasReplyCandidates(profileId: string): Promise<boolean> {
+    return (await prisma.jobApplication.findFirst({ where: awaitingReply(profileId), select: { id: true } })) !== null;
 }

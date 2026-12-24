@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const db = vi.hoisted(() => ({ jobApplication: { findMany: vi.fn() } }));
+const db = vi.hoisted(() => ({ jobApplication: { findMany: vi.fn(), findFirst: vi.fn() } }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
 import { LIMITS } from "@/lib/validation";
-import { findFollowUps } from "./followUpQuery";
+import { findFollowUps, findReplyCandidates, hasReplyCandidates } from "./followUpQuery";
 import { groupFollowUps } from "./followUpView";
 
 const NOW = new Date("2026-12-24T12:00:00.000Z");
@@ -64,5 +64,34 @@ describe("findFollowUps", () => {
         expect(view.waiting.count).toBe(0);
         expect(view.cold.total).toBe(4);
         expect(view.cold.items.every((item) => item.closable)).toBe(true);
+    });
+});
+
+describe("las que pueden recibir una respuesta", () => {
+    const where = { profileId: "profile-1", status: { in: ["APPLIED", "INTERVIEW", "NO_RESPONSE"] } };
+
+    it("son las enviadas del perfil que no fueron rechazadas, también las cerradas sin respuesta, con tope", async () => {
+        const base = { jobTitle: "Backend Developer", company: "Acme" };
+        db.jobApplication.findMany.mockResolvedValue([
+            { id: "a", ...base, status: "NO_RESPONSE", appliedAt: ago(90) },
+            { id: "b", ...base, status: "APPLIED", appliedAt: null },
+        ]);
+
+        expect(await findReplyCandidates("profile-1")).toEqual([
+            { id: "a", ...base, status: "NO_RESPONSE", appliedAt: ago(90).toISOString() },
+            { id: "b", ...base, status: "APPLIED", appliedAt: null },
+        ]);
+
+        const query = db.jobApplication.findMany.mock.calls[0][0];
+        expect(query.where).toEqual(where);
+        expect(query.take).toBe(LIMITS.applicationsPerProfile);
+        expect(Object.keys(query.select).sort()).toEqual(["appliedAt", "company", "id", "jobTitle", "status"]);
+    });
+
+    it("dice si hay alguna sin traerlas", async () => {
+        db.jobApplication.findFirst.mockResolvedValueOnce({ id: "a" }).mockResolvedValueOnce(null);
+        expect(await hasReplyCandidates("profile-1")).toBe(true);
+        expect(await hasReplyCandidates("profile-1")).toBe(false);
+        expect(db.jobApplication.findFirst).toHaveBeenCalledWith({ where, select: { id: true } });
     });
 });

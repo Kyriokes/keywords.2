@@ -10,7 +10,7 @@ import { STATUS_LABELS } from "./status";
 import { transitionPatch } from "./transitions";
 
 /** Un segundo aviso antes de esto es el mismo clic repetido, no otro mensaje. */
-const REPEATED_CLICK_MS = 10 * 60 * 1000;
+export const REPEATED_CLICK_MS = 10 * 60 * 1000;
 
 /** Cuántas se cierran por transacción: son dos escrituras por cada una, y todas juntas no entran en su límite de tiempo. */
 const CLOSE_BATCH_SIZE = 25;

@@ -46,6 +46,8 @@ export const LIMITS = {
     maxPerCompanyPerMonth: 10,
     /** Lo que el usuario anota al decir que le escribió a la empresa. */
     followUpNote: 500,
+    /** El mail de la empresa que se pega para reconocerlo. No se guarda. */
+    replyText: 20_000,
 } as const;
 
 /** Resultado de las server actions cuyos errores esperados se muestran al usuario. */

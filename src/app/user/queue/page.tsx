@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { getFollowUps } from "@/actions/follow-up-actions";
+import { canPasteReply, getFollowUps } from "@/actions/follow-up-actions";
 import { getJobSearchSettings } from "@/actions/job-search-actions";
 import { getQueue } from "@/actions/queue-actions";
 import { FollowUpBoard } from "@/components/FollowUpBoard";
@@ -15,9 +15,9 @@ export const metadata: Metadata = { title: "Cola de postulaciones" };
 export const maxDuration = 120;
 
 export default async function QueuePage() {
-    const [queue, searchSettings, followUps] = await Promise.all([getQueue(), getJobSearchSettings(), getFollowUps()]);
+    const [queue, searchSettings, followUps, canPaste] = await Promise.all([getQueue(), getJobSearchSettings(), getFollowUps(), canPasteReply()]);
     // Sin ninguna enviada la sección no tiene sentido; con todas ya respondidas dice que no hay nada para seguir
-    const hasSent = followUps.length > 0 || queue.submitted.some((item) => isSentStatus(item.status));
+    const hasSent = followUps.length > 0 || canPaste || queue.submitted.some((item) => isSentStatus(item.status));
 
     return (
         <div className="container mx-auto max-w-4xl space-y-8 px-4 py-8">
@@ -42,7 +42,7 @@ export default async function QueuePage() {
                 </p>
             </div>
             <JobSearchPanel initial={searchSettings} />
-            {hasSent && <FollowUpBoard view={groupFollowUps(followUps)} />}
+            {hasSent && <FollowUpBoard view={groupFollowUps(followUps)} canPasteReply={canPaste} />}
             <QueueBoard initial={queue} />
         </div>
     );
