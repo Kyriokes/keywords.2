@@ -58,7 +58,7 @@ export const REJECTION = anyOf(
     `(?:(?:fue|ha sido|fuiste|quedaste|quedo) (?:rechazad|desestimad|descartad)[oa]|hemos (?:rechazado|desestimado|descartado) (?:tu|su))\\b`,
     "not (?:to |be |been )?(?:able to )?(?:(?:mov|proceed|progress|continu|advanc)\\w*\\b(?! to\\b(?! (?:the |our )?(?:\\w+ )?(?:stage|round|phase|step)\\b))|tak\\w* your (?:\\w+ )?(?:\\w+ )?further\\b)",
     "(?:won't|can't|cannot|couldn't|haven't|unable to) (?:be |been able to )?(?:mov|proceed|progress|continu|advanc)\\w*",
-    "(?:not|weren't|wasn't|you haven't|your \\w+ hasn't) (?:been |be )?(?:selected|shortlisted|chosen|successful(?! in))\\b",
+    "(?:not|weren't|wasn't|you haven't|your (?:[\\w-]+ ){1,9}hasn't) (?:been |be )?(?:selected|shortlisted|chosen|successful(?! in))\\b",
     "haven't (?:selected|chosen) you\\b",
     "no (?:has pasado|pasaste|has avanzado|avanzaste|has superado|superaste) (?:a |de )?(?:la|el|esta|este)\\b",
     `(?:not|won't|unable|cannot|can't) ${gap(5)}(?:offer you ${gap(3)}(?:${JOB_EN}|interview)|invit(?:e|ing) you)\\b`,
@@ -244,7 +244,7 @@ export const UNFULFILLED = /\b(?:hubiera|hubiese|habria|hubieramos|hubiesemos|ha
 /** Lo decidió el usuario, no la empresa. */
 export const YOUR_DECISION = /\b(?:decidiste|(?:has|hayas|habias|haya) decidido|(?:tu|your) decision|you(?:'ve| have)? (?:decided|chosen|declined|withdr\w+))\b/;
 /** Hablan de un grupo que lo incluye: "avanzamos con un perfil como el tuyo", "you are one of them". */
-export const INCLUDES_YOU = /\bademas de vos\b|as well as you\b|in addition to you\b|\ben paralelo\b|\bin parallel\b|\balso (?:mov|proceed|progress)\w*|\btambien,? asi que\b|\bcubiert[oa] por vos\b|\bes para vos\b|\bcomo (?:el tuyo|vos)\b|\blike you(?:rs)?\b|you(?:'re| are) one|\bincluyendote|\bentre ell[oa]s\b|\bsos un[oa]\b|\b(?:candidat[oa]|persona), vos\b|with (?:[\w'-]+ ){0,2}(?:candidates?|applicants?|someone|people) (?:with|who have) your (?:background|skills|experience)/;
+export const INCLUDES_YOU = /\bademas de vos\b|as well as you\b|in addition to you\b|\ben paralelo\b|\bin parallel\b|\balso (?:mov|proceed|progress)\w*|\balso (?:interview|consider)\w* your?\b|\btambien,? asi que\b|\bcubiert[oa] por vos\b|\bes para vos\b|\bcomo (?:el tuyo|vos)\b|\blike you(?:rs)?\b|you(?:'re| are) one|\bincluyendote|\bentre ell[oa]s\b|\bsos un[oa]\b|\b(?:candidat[oa]|persona), vos\b|with (?:[\w'-]+ ){0,2}(?:candidates?|applicants?|someone|people) (?:with|who have) your (?:background|skills|experience)/;
 // --- Con un rechazo: lo que dice que el proceso del usuario sigue ---
 
 /**
@@ -274,7 +274,7 @@ export const REVIEWING_YOU = oneOf(
     "you(?:'re| are) being (?:considered|evaluated|reviewed)\\b",
     "te (?:estoy|estamos|estan) (?:\\w+ )?(?:consider|evalu|present|postul|sum)ando\\b|(?:estoy|estamos) (?:consider|evalu|present|postul|sum)andote\\b",
     "(?:are|is|'re|'s) (?:(?!not\\b)\\w+ )?(?:review|evaluat|consider|assess)ing (?:you|your)\\b",
-    "your (?:\\w+ )?(?:application|profile|resume|cv|candidacy) (?:is|remains) (?:now |still |currently )?(?:with (?:the|our)|under (?:review|consideration|evaluation)|in (?:review|(?:the|our) (?:process|queue|pipeline|running))|being (?:review|consider|evaluat|assess))",
+    "your (?:\\w+ )?(?:application|profile|resume|cv|candidacy) (?:is|remains) (?:now |still |currently )?(?:with (?:the|our)|under (?:review|consideration|evaluation)|in (?:review|(?:the|our) (?!(?:[\\w-]+ ){0,2}(?:database|system|files?|records?|pool|archives?)\\b))|being (?:review|consider|evaluat|assess))",
     "(?:tu|su) (?:cv|perfil|postulacion|candidatura) (?:\\w+ )?(?:esta|sigue|quedo) en (?:manos|evaluacion|revision|analisis)\\b"
 );
 /** Lo dejan abierto: otro puesto, u otra postulación que sigue. */
@@ -288,9 +288,9 @@ export const STILL_OPEN = oneOf(
 /** "Te invitamos a mirar otras búsquedas en la web" cierra igual. */
 export const COURTESY_CLOSING = /me quedo con tu|(?:conserv|guard)\w* (?:tus?|sus?) (?:cv|datos|perfil)|apenas|\bweb\b|website|\bsitio\b|\bsite\b|careers|postul|\bappl|encourage|todo el tiempo/;
 /** Se despiden o lo lamentan: así termina un rechazo. "Gracias por postularte" o "por la paciencia" lo dice cualquiera. */
-export const FAREWELL = /gracias por (?!(?:\w+ )?(?:paciencia|postul|interes|aplicar))|gracias a tod|(?:thanks|thank you)(?: \w+){0,3} for (?!(?:\w+ )?(?:patience|appl|interest))|suerte|exitos|\bluck\b|wish|desea|sorry|perdon|\bpena\b|ojala|\babrazo|(?:keep|stay) in touch|(?:seguimos|sigamos|quedamos) en contacto|\bweb\b|careers|encourage/;
+export const FAREWELL = /gracias por (?!(?:\w+ )?(?:paciencia|postul|interes|aplicar))|gracias a tod|(?:thanks|thank you)(?: \w+){0,3} for (?!(?:\w+ )?(?:patience|appl|interest))|suerte|exitos|\bluck\b|wish|desea|sorry|perdon|\bpena\b|ojala|\babrazo|(?:keep|stay) in touch|(?:seguimos|sigamos|quedamos) en contacto|encourage|^(?!.*\b(?:porque|because|por un|hubo)\b).*(?:\bweb\b|careers)/;
 /** Buscan otra cosa: explica un rechazo, no una demora. */
-export const NOT_A_FIT = /^\W*(?:pero|but) (?:con |with )?(?:mas|more)\b|\b(?:busca\w*|prefir\w+|necesita\w*|looking for|requires?|requier\w*|needs?|preferred) (?:[\w'-]+ ){0,3}(?:mas|more|alguien|someone|otr[oa]|another|avanzado|authorization|permit)\b(?! (?:como vos|like you))|\bpretension (?:salarial )?supera/;
+export const NOT_A_FIT = /^\W*(?:pero|but) (?:con |with )?(?:mas|more)\b|\b(?:busca\w*|prefir\w+|necesita\w*|looking for|requires?|requier\w*|needs?|preferred) (?:[\w'-]+ ){0,3}(?:(?:mas|more) (?:[\w'-]+ ){0,2}(?:experien\w*|senior\w*|tecnic\w*|technical|specific|especific\w*)|(?:alguien|someone) (?:con|with|que|who|mas|more)|otro (?:perfil|tipo)|another (?:profile|kind|type)|(?:perfil|profile) (?:con|with|mas)|avanzado|authorization|permit)\b|\bpretension (?:salarial )?supera/;
 /** Lo que se le reconoce a quien no eligieron. */
 export const COMPLIMENT = /encant|excelent|desanim|discourag|proud|(?:gusto|placer) (?:mucho )?(?:conocerte|charlar|hablar)|\bmuy (?:buen|interesante|valios|renid|parej|dificil)|enjoy|impress|delighted to (?:meet|talk)|pleasure|close call|not an easy|appreciat|destac|paths cross|\bsolid|any questions|cualquier (?:consulta|duda)|(?:tough|difficult|hard) (?:call|decision|choice)|valor(?:amos|o)\b/;
 /** Empieza como un "pero", después de un rechazo: "Igual te sumé a otra búsqueda". */
@@ -332,7 +332,7 @@ export const STALLED = /\b(?:couldn't|haven't|hasn't|(?:could|have|has) not|no (
 export const ABOUT_YOU = /\b(?:you|your|candidacy|submission|application(?! (?:review|process|window|period))|postulacion|candidatura|perfil|vos|contigo|usted|solicitud|aplicacion)\b/;
 export const YOUR_APPLICATION = /\byour (?:\w+ )?(?:application|candidacy|candidature|submission|profile)\b|\byou(?: have| could)?\s*$/;
 /** No avanzan con los demás, o no eligieron a nadie: el proceso sigue. */
-export const THE_OTHERS = /^\W*(?:(?:forward |ahead |adelante )?(?:con|with) (?:(?:los|the) )?(?:otr[oa]s|other|demas)|any(?:one|body)?|nadie|ningun\w*|(?:an?|the|our|la|el|l[oa]s) (?:\w+ )?(?:candidat\w*|finalist\w*|personas?|person))\b/;
+export const THE_OTHERS = /^\W*(?:(?:forward |ahead |adelante )?(?:con|with) (?:(?:los|the) )?(?:otr[oa]s|other|demas))\b|^ (?:any(?:one|body)?|nadie|ningun\w*|(?:an?|the|our|la|el|l[oa]s) (?:\w+ )?(?:candidat\w*|finalist\w*|personas?|person))\b/;
 export const THE_OTHERS_BEFORE = /\b(?:candidates?|candidat[oa]s?|finalist\w*)(?: (?:ha(?:s|ve|n|d)?|was|were|fue|fueron|sido|been))* ?$/;
 const MONTH = "(?:enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|octubre|noviembre|diciembre|january|february|march|april|may|june|july|august|september|october|november|december)";
 const LIMITS_IT = `\\b(?:hoy|today|tomorrow|manana|(?:esta|la|proxima) semana(?! pasada)|this (?:week|month|year)|est[eo]s dias|este (?:mes|ano)|(?:antes de|before)(?= )|(?:en|in|during|durante|until) ${MONTH}|durante (?:el|la|las|los) (?:receso|feriado|fiestas|vacaciones)|(?:l[oa]s )?proxim[oa]s (?:\\w+ )?(?:dias|semanas)|quincena|the next (?:\\w+ )?(?:days|weeks|months)|christmas|navidad|mientras|de (?:forma|manera)|(?<!\\b(?:following|after|since|tras|de|en) (?:your |our |the |tu |la )?)(?:entrevista|interview(?! (?:stage|phase|process))|llamada|call))\\b`;

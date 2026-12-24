@@ -220,4 +220,9 @@ export const UNRECOGNISED: string[] = [
     "propios7-69",
     "propios7-70",
     "propios7-79",
+    "revision6-R5",
+    "revision6-R6",
+    "revision6-I3",
+    "revision6-I8",
+    "revision6-C2",
 ];
