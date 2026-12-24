@@ -21,6 +21,8 @@
 - **Panel de Control Centralizado (Dashboard):** Rastrea todas las postulaciones, sus estados y fechas en un solo lugar seguro.
 - **Agrupación por Posición:** Agrupa postulaciones por el rol deseado (ej. "Desarrollador Frontend", "Científico de Datos").
 - **Historial Inmutable:** Mantiene un registro exacto del título y la descripción original del trabajo en el momento de la postulación.
+- **Historial de Estados:** Guarda por qué estados pasó cada postulación y cuándo, así una entrevista que terminó en rechazo sigue contando.
+- **Búsqueda Diaria de Ofertas:** Revisa los portales que marques (entre ellos Bumeran y ZonaJobs) y las empresas que sigas en Greenhouse, Lever, Ashby, Workable, SmartRecruiters y HiringRoom, que se pueden buscar por nombre. Al cargar a mano una oferta que no había traído, explica por qué.
 
 ### 3. Análisis de Match con IA
 - **Análisis de Brechas (Gap Analysis):** Compara el CV procesado contra la descripción del trabajo para identificar palabras clave y habilidades faltantes.
@@ -122,6 +124,30 @@ pnpm test
 - Se ven en `/user/stats` ("Portales y resultados") y desde Claude con la herramienta `get_search_stats`.
 - Las ofertas que no se vuelven a ver en 90 días se borran. Las búsquedas de más de 90 días también, y de cada perfil se guardan como mucho las últimas 500.
 - Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
+
+## 📦 Publicar esta versión
+El build (`prisma generate && next build`) no aplica migraciones, y esta versión necesita la tabla `ApplicationEvent`: con el código nuevo y sin ella fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas. Por eso **la migración va antes del deploy**. Con `DATABASE_URL` apuntando a producción:
+
+1. Mirá en qué estado está la base:
+   ```bash
+   pnpm exec prisma migrate status
+   ```
+2. Aplicá la migración:
+   ```bash
+   pnpm exec prisma migrate deploy
+   ```
+3. Publicá el código.
+4. Corré una vez más el SQL de la migración, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3.
+   ```bash
+   pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
+   ```
+
+Si la base de producción se creó con `prisma db push` (sin historial de migraciones), `migrate deploy` se niega a correr. En ese caso, en lugar del paso 2:
+```bash
+pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
+pnpm exec prisma migrate resolve --applied 20261223120000_application_event
+```
+Eso anota como aplicada solo esa migración. No corras `migrate deploy` en esa base hasta haber marcado también las anteriores (con `migrate resolve --applied`, después de confirmar que el esquema ya las tiene): intentaría aplicarlas de cero y fallaría.
 
 ## 🗺️ Roadmap y Visión Futura
 - **Fase 1:** Seguimiento core de candidatos, análisis de CVs y análisis de brechas (Actual).

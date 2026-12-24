@@ -1,20 +1,41 @@
 // HTML a texto plano, para las descripciones que los portales mandan con formato.
 
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+const ENTITIES: Record<string, string> = {
+    amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ",
+    iquest: "¿", iexcl: "¡", laquo: "«", raquo: "»", ldquo: "“", rdquo: "”", lsquo: "‘", rsquo: "’",
+    ndash: "–", mdash: "—", hellip: "…", bull: "•", middot: "·", ordm: "º", ordf: "ª", deg: "°", euro: "€",
+    times: "×", divide: "÷", plusmn: "±", minus: "−", le: "≤", ge: "≥", ne: "≠", rarr: "→", larr: "←",
+    copy: "©", reg: "®", trade: "™", sect: "§", para: "¶", pound: "£", yen: "¥", cent: "¢", micro: "µ",
+    frac12: "½", frac14: "¼", frac34: "¾", sup1: "¹", sup2: "²", sup3: "³", szlig: "ß",
+    // Solo marca dónde se puede cortar la palabra: con él adentro no se la reconoce
+    shy: "",
+};
+/** Las letras con acento van con su letra adelante ("eacute", "Ntilde"): se arman con el acento suelto. */
+const ACCENTS: Record<string, string> = { acute: "\u0301", grave: "\u0300", circ: "\u0302", tilde: "\u0303", uml: "\u0308", cedil: "\u0327", ring: "\u030a" };
+const ACCENTED = /^([a-z])(acute|grave|circ|tilde|uml|cedil|ring)$/i;
+
+function namedEntity(name: string): string | undefined {
+    const known = name.toLowerCase();
+    if (Object.hasOwn(ENTITIES, known)) return ENTITIES[known];
+    const [, letter, accent] = name.match(ACCENTED) ?? [];
+    const composed = letter && (letter + ACCENTS[accent.toLowerCase()]).normalize("NFC");
+    // Una combinación que no existe ("qacute") no se junta en una sola letra
+    return composed?.length === 1 ? composed : undefined;
+}
 
 /** Un código que se puede escribir como carácter: no el nulo (la base no lo guarda) ni mitades de par sustituto. */
 const isPrintableCodePoint = (value: number) =>
     Number.isInteger(value) && value > 0 && value <= 0x10ffff && (value < 0xd800 || value > 0xdfff);
 
 export function decodeEntities(text: string): string {
-    return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, code: string) => {
+    return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+[1-4]*);/gi, (match, code: string) => {
         if (code[0] === "#") {
             const value = code[1].toLowerCase() === "x" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
             if (value === 0) return "";
             // Fuera de rango, String.fromCodePoint tira un error que cortaba la lectura de todo el portal
             return isPrintableCodePoint(value) ? String.fromCodePoint(value) : match;
         }
-        return ENTITIES[code.toLowerCase()] ?? match;
+        return namedEntity(code) ?? match;
     });
 }
 

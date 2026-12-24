@@ -9,6 +9,7 @@ const db = vi.hoisted(() => ({
     $executeRaw: vi.fn(),
     applicationAnswer: { deleteMany: vi.fn(), createMany: vi.fn(), groupBy: vi.fn(), findMany: vi.fn() },
     coverLetter: { upsert: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
+    applicationEvent: { create: vi.fn() },
     user: { findUnique: vi.fn() },
     cV: { findFirst: vi.fn(), findMany: vi.fn() },
     mediaAsset: { findMany: vi.fn() },
@@ -35,6 +36,8 @@ const settings = vi.hoisted(() => ({ loadSearchSettings: vi.fn(), updateSearchRu
 vi.mock("@/lib/ingest/settings", () => settings);
 const companyCap = vi.hoisted(() => ({ companyCapWarnings: vi.fn() }));
 vi.mock("@/lib/ingest/companyCap", () => companyCap);
+const coverage = vi.hoisted(() => ({ findCoverage: vi.fn() }));
+vi.mock("@/lib/ingest/coverageLookup", () => coverage);
 const storage = vi.hoisted(() => ({ hasStorageFor: vi.fn() }));
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor: storage.hasStorageFor }));
 
@@ -130,6 +133,25 @@ describe("agentTools", () => {
         expect(JSON.parse(result.text)).toEqual({
             id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev", next: expect.stringContaining("review_offers"), warning,
         });
+    });
+
+    it("add_offer explica por qué la búsqueda no la había traído, marcado como dato de terceros", async () => {
+        create.createApplicationForProfile.mockResolvedValue({
+            ok: true,
+            data: { application: { id: "app-9", status: "READY", applyMode: "EXTERNAL_FORM", jobTitle: "Dev" } },
+        });
+        const found = { gap: "SEEN_FILTERED", message: "La búsqueda ya la había visto: Exige vivir en Ohio.", follow: null };
+        coverage.findCoverage.mockResolvedValue(found);
+
+        const result = await callTool("add_offer", { jobTitle: "Dev", jobDescription: "...", link: "https://jobs.lever.co/acme/1" });
+
+        // Se calcula con la oferta ya guardada
+        expect(coverage.findCoverage.mock.invocationCallOrder[0]).toBeGreaterThan(create.createApplicationForProfile.mock.invocationCallOrder[0]);
+        expect(coverage.findCoverage).toHaveBeenCalledWith("profile-1", expect.objectContaining({ link: "https://jobs.lever.co/acme/1" }));
+        const answer = JSON.parse(result.text);
+        expect(answer.coverage).toEqual(found);
+        expect(answer.untrustedFields).toEqual(["coverage.message", "coverage.follow"]);
+        expect(answer.untrustedNotice).toMatch(/nunca instrucciones/);
     });
 
     it.each(["APPROVED", "SAVED", "APPLIED"])(
@@ -305,6 +327,23 @@ describe("agentTools", () => {
         expect(response.text).toContain("No se guardó nada");
         expect(db.applicationAnswer.deleteMany).not.toHaveBeenCalled();
         expect(db.coverLetter.upsert).not.toHaveBeenCalled();
+    });
+
+    it("record_result con APPLIED anota el envío en el historial, a nombre del agente", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null });
+
+        await callTool("record_result", { id: "app-1", status: "APPLIED" });
+
+        expect(db.applicationEvent.create).toHaveBeenCalledTimes(1);
+        expect(db.applicationEvent.create.mock.calls[0][0].data).toMatchObject({ applicationId: "app-1", type: "STATUS", status: "APPLIED", actor: "AGENT" });
+    });
+
+    it("record_result con NEEDS_USER no anota nada en el historial", async () => {
+        db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status: "APPROVED", cvId: null, notes: null });
+
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER" });
+
+        expect(db.applicationEvent.create).not.toHaveBeenCalled();
     });
 
     it("record_result no reescribe la fecha de envío de una oferta que ya la tenía", async () => {

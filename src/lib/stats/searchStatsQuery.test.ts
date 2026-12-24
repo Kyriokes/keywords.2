@@ -75,6 +75,22 @@ describe("loadSearchStats", () => {
         expect(stats.runs[0].errors).toEqual([CUT]);
     });
 
+    it("cuenta como entrevista la que llegó a entrevista según su historial", async () => {
+        db.jobApplication.findMany.mockResolvedValue([
+            { source: "remotive", status: "REJECTED", company: null, skipReason: null, skipDetail: null, events: [{ type: "STATUS", status: "INTERVIEW" }] },
+        ]);
+
+        const stats = await loadSearchStats("profile-1", 30, NOW);
+
+        expect(stats.funnel.interviews).toBe(1);
+        const { select } = db.jobApplication.findMany.mock.calls[0][0];
+        expect(select.events).toEqual({
+            where: { type: "STATUS" },
+            orderBy: [{ occurredAt: "asc" }, { createdAt: "asc" }, { id: "asc" }],
+            select: { type: true, status: true },
+        });
+    });
+
     it("un valor inesperado en la columna de fuentes no rompe las estadísticas", async () => {
         db.searchRun.findMany.mockResolvedValue([run()]);
         db.searchRun.findFirst.mockResolvedValue({ bySource: ["remotive"] });

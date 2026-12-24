@@ -19,12 +19,26 @@ const FORM_STEP: { domain: string; segment: RegExp }[] = [
     { domain: "ashbyhq.com", segment: /\/application$/i },
 ];
 
+/**
+ * En Bumeran y ZonaJobs (las mismas ofertas en los dos) la página se arma solo con el id del final: el resto del
+ * último segmento es el título, que puede venir escrito de cualquier forma, o no venir.
+ */
+const BUMERAN_HOST = /^(bumeran|zonajobs)\.com\.ar$/;
+const BUMERAN_AD_PATH = /^\/empleos\/(?:[^/]*-)?(\d+)\.html$/;
+
+/**
+ * En HiringRoom el aviso es el id: el portal lo muestra en el subdominio de la empresa y el formulario va en el sitio
+ * general, sin decir de qué empresa es (hiringroom.com/jobs/get_vacancy/<id>/candidates/new).
+ */
+const HIRINGROOM_HOST = /^(?:[a-z0-9-]+\.)?hiringroom\.com$/;
+const HIRINGROOM_AD_PATH = /^\/jobs\/get_vacancy\/([0-9a-f]{24})(?:\/candidates\/new)?$/;
+
 /** Anclas que solo mueven la página (al formulario, al principio). Cualquier otra puede ser la ruta de la oferta. */
 const SCROLL_FRAGMENT = /^(|app|apply|application|content|top|:~:.*)$/;
 
 /**
  * Forma de comparar un link: sin http/https, sin "www.", sin barra final, sin parámetros de seguimiento ni
- * anclas de posición ni el paso del formulario de Lever y Ashby. Solo el dominio va en minúsculas: en la ruta y
+ * anclas de posición ni el paso del formulario de Lever, Ashby y HiringRoom. Solo el dominio va en minúsculas: en la ruta y
  * en los parámetros una mayúscula puede ser otra oferta (acortadores, ?id=AbC).
  * Lo que no es una dirección web se compara tal cual, sin distinguir mayúsculas.
  */
@@ -43,6 +57,10 @@ export function linkKey(link: string): string {
     // URL ya deja el dominio en minúsculas
     const host = url.host.replace(/^www\./, "");
     let path = url.pathname.replace(/\/+$/, "");
+    const bumeranId = BUMERAN_HOST.test(host) ? path.match(BUMERAN_AD_PATH)?.[1] : undefined;
+    if (bumeranId) return `bumeran.com.ar/empleos/${bumeranId}.html`;
+    const hiringRoomId = HIRINGROOM_HOST.test(host) ? path.match(HIRINGROOM_AD_PATH)?.[1] : undefined;
+    if (hiringRoomId) return `hiringroom.com/jobs/get_vacancy/${hiringRoomId}`;
     for (const { domain, segment } of FORM_STEP) {
         if (url.hostname === domain || url.hostname.endsWith(`.${domain}`)) path = path.replace(segment, "");
     }

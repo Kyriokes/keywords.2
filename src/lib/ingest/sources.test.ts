@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     HOST_CONCURRENCY,
@@ -22,6 +24,11 @@ import {
     parseRemotive,
     parseSmartRecruitersPosting,
     parseWorkable,
+    HttpError,
+    postTo,
+    AGGREGATOR_SOURCES,
+    SEARCH_BY_TERM_SOURCES,
+    SOURCE_LABELS,
 } from "./sources";
 
 describe("htmlToText", () => {
@@ -463,16 +470,52 @@ describe("Workable y SmartRecruiters", () => {
 
 describe("parseAtsBoard", () => {
     it("acepta Workable y SmartRecruiters", () => {
-        expect(parseAtsBoard("workable:workstate")).toEqual({ source: "workable", board: "workstate" });
-        expect(parseAtsBoard("SmartRecruiters:Endava")).toEqual({ source: "smartrecruiters", board: "endava" });
+        expect(parseAtsBoard("workable:workstate")).toEqual({ source: "workable", board: "workstate", key: "workable:workstate" });
+        expect(parseAtsBoard("SmartRecruiters:Endava")).toEqual({ source: "smartrecruiters", board: "Endava", key: "smartrecruiters:endava" });
     });
 
     it("acepta source:empresa y rechaza el resto", () => {
-        expect(parseAtsBoard(" Greenhouse:Stripe ")).toEqual({ source: "greenhouse", board: "stripe" });
-        expect(parseAtsBoard("lever:netflix")).toEqual({ source: "lever", board: "netflix" });
+        expect(parseAtsBoard(" Greenhouse:Stripe ")).toEqual({ source: "greenhouse", board: "Stripe", key: "greenhouse:stripe" });
+        expect(parseAtsBoard("lever:netflix")).toEqual({ source: "lever", board: "netflix", key: "lever:netflix" });
         expect(parseAtsBoard("workday:acme")).toBeNull();
         expect(parseAtsBoard("greenhouse:../admin")).toBeNull();
         expect(parseAtsBoard("stripe")).toBeNull();
+    });
+});
+
+describe("mayúsculas de la empresa", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("parseAtsBoard conserva la escritura en board y da la identidad en key", () => {
+        expect(parseAtsBoard("Ashby:DeepL")).toEqual({ source: "ashby", board: "DeepL", key: "ashby:deepl" });
+        expect(parseAtsBoard("lever:Expana")).toEqual({ source: "lever", board: "Expana", key: "lever:expana" });
+    });
+
+    it("pide la empresa como está escrita; los ids de las ofertas y de lo publicado van en minúsculas", async () => {
+        const posting = { id: "AbC-1", text: "Full Stack Developer", hostedUrl: "https://jobs.lever.co/Expana/AbC-1", descriptionPlain: "React" };
+        const fetchMock = vi.fn<(url: string) => Promise<Response>>(async () => Response.json([posting]));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("lever", "Expana");
+
+        expect(fetchMock.mock.calls[0][0]).toBe("https://api.lever.co/v0/postings/Expana?mode=json");
+        // El id de la publicación no se toca: solo el nombre de la empresa
+        expect(listing.openIds).toEqual(["expana:AbC-1"]);
+        expect(listing.jobs).toEqual([expect.objectContaining({ externalId: "expana:AbC-1", company: "Expana" })]);
+    });
+
+    it("en los cinco ATS el id de la oferta lleva la empresa en minúsculas", () => {
+        const base = { id: "7", title: "Dev", name: "Dev", text: "Dev", shortcode: "7" };
+        const link = "https://example.com/7";
+        const ids = [
+            ...parseGreenhouse({ jobs: [{ ...base, absolute_url: link, content: "x" }] }, "DeepL"),
+            ...parseLever([{ ...base, hostedUrl: link, descriptionPlain: "x" }], "DeepL"),
+            ...parseAshby({ jobs: [{ ...base, jobUrl: link, descriptionPlain: "x" }] }, "DeepL"),
+            ...parseWorkable({ jobs: [{ ...base, url: link, description: "x" }] }, "DeepL"),
+            parseSmartRecruitersPosting({ ...base, postingUrl: link, jobAd: { sections: { jobDescription: { text: "x" } } } }, "DeepL")!,
+        ].map((parsed) => parsed.externalId);
+
+        expect(ids).toEqual(Array(5).fill("deepl:7"));
     });
 });
 
@@ -547,6 +590,15 @@ describe("redirecciones de los portales", () => {
         vi.stubGlobal("fetch", fetchMock);
         return fetchMock;
     };
+
+    it("un pedido rechazado dice con qué estado respondió el portal", async () => {
+        stubFetch(new Response("no", { status: 404, statusText: "Not Found" }));
+
+        const error = await fetchAtsBoard("greenhouse", "acme").catch((caught: unknown) => caught);
+
+        expect(error).toBeInstanceOf(HttpError);
+        expect(error).toMatchObject({ status: 404, message: `404 Not Found (${BOARD_URL})` });
+    });
 
     it("no deja que fetch siga las redirecciones por su cuenta", async () => {
         const fetchMock = stubFetch(Response.json(board));
@@ -859,5 +911,211 @@ describe("lo que publica hoy un board", () => {
             stub({ content: content(100) });
             expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
         });
+    });
+});
+
+describe("HiringRoom", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const fixture = (name: string) => readFileSync(path.join(__dirname, "fixtures", name), "utf8");
+    const URL_ = "https://fravega.hiringroom.com/jobs";
+    // La fixture es la segunda página de un portal de tres avisos: acá es la única
+    const list = fixture("hiringroom-list-2.json").replace('"total_vacancies": 3', '"total_vacancies": 1').replaceAll("Hace 2 años", "Hoy");
+
+    it("la empresa es un subdominio: en minúsculas y sin puntos ni guiones bajos", () => {
+        expect(parseAtsBoard("HiringRoom:Fravega")).toEqual({ source: "hiringroom", board: "fravega", key: "hiringroom:fravega" });
+        expect(parseAtsBoard("hiringroom:coca-colafemsa")?.board).toBe("coca-colafemsa");
+        for (const name of ["acme.evil.com", "acme_x", "-acme", "acme@eu", "www", "App", "api", "blog", "x".repeat(64)]) {
+            expect(parseAtsBoard(`hiringroom:${name}`), name).toBeNull();
+        }
+    });
+
+    it("pide el portal, la lista como formulario y el detalle, sin salir del subdominio", async () => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
+            // El diseño nuevo redirige dentro del mismo sitio
+            if (url === URL_) return new Response(null, { status: 302, headers: { location: "/portal" } });
+            if (url.includes("/getVacanciesForPortal/")) return new Response(list);
+            return new Response(url.includes("/get_vacancy/") ? fixture("hiringroom-vacancy.html") : "<html></html>");
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("hiringroom", "Fravega");
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+            URL_,
+            "https://fravega.hiringroom.com/portal",
+            `${URL_}/getVacanciesForPortal/1`,
+            `${URL_}/get_vacancy/66708149410915a44e5d9e93`,
+        ]);
+        expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: "POST", body: "selectedPage=1&typePortal=external", redirect: "manual" });
+        expect(listing.openIds).toEqual(["fravega:66708149410915a44e5d9e93"]);
+        expect(listing.jobs).toEqual([expect.objectContaining({ source: "hiringroom", title: "Service Manager", company: "fravega" })]);
+    });
+
+    it("un portal apagado da un 404 como en los demás ATS; uno que manda a otro sitio, no", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 404 })));
+        await expect(fetchAtsBoard("hiringroom", "fravega")).rejects.toMatchObject({ status: 404 });
+
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302, headers: { location: "https://www.hiringroom.com/" } })));
+        await expect(fetchAtsBoard("hiringroom", "fravega")).rejects.toThrow(/otro sitio/);
+    });
+
+    it("todas las empresas cuentan para el mismo tope de pedidos a la vez: es un solo sitio", async () => {
+        let running = 0;
+        let peak = 0;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => {
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return new Response("ok");
+            })
+        );
+
+        await Promise.all(Array.from({ length: HOST_CONCURRENCY * 2 }, (_, index) => getText(`https://empresa${index}.hiringroom.com/jobs`)));
+
+        expect(peak).toBe(HOST_CONCURRENCY);
+    });
+});
+
+describe("empresas de Lever en Europa", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it("el sufijo @eu es parte de la identidad y se normaliza a minúsculas", () => {
+        expect(parseAtsBoard("lever:acme@eu")?.key).toBe("lever:acme@eu");
+        expect(parseAtsBoard(" Lever:Acme@EU ")).toEqual({ source: "lever", board: "Acme@eu", key: "lever:acme@eu" });
+        expect(parseAtsBoard("lever:acme")?.key).toBe("lever:acme");
+    });
+
+    it("el sufijo solo vale en Lever y es el único que se admite", () => {
+        for (const value of ["ashby:acme@eu", "greenhouse:acme@eu", "workable:acme@eu", "smartrecruiters:acme@eu"]) {
+            expect(parseAtsBoard(value)).toBeNull();
+        }
+        for (const value of ["lever:@eu", "lever:acme@us", "lever:acme@eu@eu", "lever:acme@evil.com", "lever:acme@"]) {
+            expect(parseAtsBoard(value)).toBeNull();
+        }
+    });
+
+    it("pide a la API europea sin el sufijo y lo conserva en la identidad, no en el nombre de la empresa", async () => {
+        const posting = { id: "AbC-1", text: "Full Stack Developer", hostedUrl: "https://jobs.eu.lever.co/Acme/AbC-1", descriptionPlain: "React" };
+        const fetchMock = vi.fn<typeof fetch>(async () => Response.json([posting]));
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("lever", "Acme@eu");
+
+        expect(fetchMock.mock.calls[0][0]).toBe("https://api.eu.lever.co/v0/postings/Acme?mode=json");
+        expect(listing.jobs).toEqual([expect.objectContaining({ externalId: "acme@eu:AbC-1", company: "Acme" })]);
+        expect(listing.openIds).toEqual(["acme@eu:AbC-1"]);
+    });
+});
+
+describe("postTo", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const URL_ = "https://www.bumeran.com.ar/api/avisos/searchV2";
+    const stubFetch = (...responses: Response[]) => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => responses.shift()!);
+        vi.stubGlobal("fetch", fetchMock);
+        return fetchMock;
+    };
+    const redirect = (status: number, location: string) => new Response(null, { status, headers: { location } });
+
+    it("manda JSON con las cabeceras pedidas y el User-Agent de siempre", async () => {
+        const fetchMock = stubFetch(Response.json({ ok: 1 }));
+
+        await expect(postTo(URL_, { json: { query: "react" } }, { "x-site-id": "BMAR" })).resolves.toEqual({ ok: 1 });
+
+        const [, init] = fetchMock.mock.calls[0];
+        expect(init).toMatchObject({ method: "POST", body: '{"query":"react"}', redirect: "manual" });
+        expect(init?.headers).toEqual({
+            "User-Agent": "KeyWords job tracker (+https://kwtools.vercel.app)",
+            Accept: "application/json",
+            "Content-Type": "application/json",
+            "x-site-id": "BMAR",
+        });
+    });
+
+    it("manda un formulario codificado", async () => {
+        const fetchMock = stubFetch(Response.json([]));
+
+        await postTo(URL_, { form: { q: "a b&c" } });
+
+        const [, init] = fetchMock.mock.calls[0];
+        expect(init?.body).toBe("q=a+b%26c");
+        expect(init?.headers).toMatchObject({ "Content-Type": "application/x-www-form-urlencoded" });
+    });
+
+    it("una respuesta demasiado grande falla", async () => {
+        stubFetch(new Response("{}", { headers: { "content-length": String(MAX_JSON_BYTES + 1) } }));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/supera/);
+    });
+
+    it("una redirección a otro sitio falla sin pedirlo", async () => {
+        const fetchMock = stubFetch(redirect(307, "https://www.zonajobs.com.ar/api"));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/otro sitio/);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it("dentro del sitio sigue un 307 con el mismo cuerpo, pero no un 302, que lo perdería", async () => {
+        const followed = stubFetch(redirect(307, "/api/v2"), Response.json({ ok: 2 }));
+        await expect(postTo(URL_, { json: { a: 1 } })).resolves.toEqual({ ok: 2 });
+        expect(followed.mock.calls[1][1]).toMatchObject({ method: "POST", body: '{"a":1}' });
+
+        const stopped = stubFetch(redirect(302, "/api/v2"));
+        await expect(postTo(URL_, { json: {} })).rejects.toThrow(/Redirección/);
+        expect(stopped).toHaveBeenCalledTimes(1);
+    });
+
+    it("un estado de error es un HttpError", async () => {
+        stubFetch(new Response("", { status: 403 }));
+
+        await expect(postTo(URL_, { json: {} })).rejects.toMatchObject({ status: 403 });
+    });
+});
+
+describe("Bumeran y ZonaJobs como fuente", () => {
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    });
+
+    it("es una sola fuente que busca por puesto", () => {
+        expect(AGGREGATOR_SOURCES).toContain("bumeran");
+        expect(SEARCH_BY_TERM_SOURCES.has("bumeran")).toBe(true);
+        expect(SOURCE_LABELS.bumeran).toBe("Bumeran y ZonaJobs");
+    });
+
+    it("pide la lista y el detalle y pasa por los mismos recortes que las demás", async () => {
+        vi.useFakeTimers({ now: new Date("2026-10-29T12:00:00.000Z") });
+        const card = { id: 5, titulo: "T".repeat(900), empresa: "Acme", fechaHoraPublicacion: "28-10-2026 10:00:00" };
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) =>
+            Response.json(url.includes("/searchV2") ? { content: [card] } : { aviso: { estado: "activo", descripcion: "<p>React</p>" } })
+        );
+        vi.stubGlobal("fetch", fetchMock);
+
+        const pending = fetchAggregator("bumeran", ["Full Stack Developer"], undefined, { wantsTitle: () => true });
+        await vi.advanceTimersByTimeAsync(5_000);
+        const jobs = await pending;
+
+        expect(jobs).toHaveLength(1);
+        expect(jobs[0].title).toHaveLength(200);
+        expect(jobs[0].description).toBe("React");
+        expect(fetchMock.mock.calls[1][1]?.headers).toEqual({
+            "User-Agent": "KeyWords job tracker (+https://kwtools.vercel.app)",
+            Accept: "application/json",
+            "x-site-id": "BMAR",
+            Referer: "https://www.bumeran.com.ar/empleos.html",
+        });
+    });
+
+    it("sin el filtro de puestos no pide nada", async () => {
+        const fetchMock = vi.fn();
+        vi.stubGlobal("fetch", fetchMock);
+
+        await expect(fetchAggregator("bumeran", ["Full Stack Developer"])).rejects.toThrow(/puestos/);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 });

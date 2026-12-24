@@ -15,6 +15,12 @@ describe("applyModeForUrl", () => {
         expect(applyModeForUrl("https://www.bumeran.com.ar/empleos/dev-1.html")).toBe("UNSUPPORTED");
     });
 
+    it("Bumeran y ZonaJobs los envía el usuario", () => {
+        for (const url of ["https://www.bumeran.com.ar/empleos/dev-1118498914.html", "https://www.zonajobs.com.ar/empleos/dev-1234567.html"]) {
+            expect(applyModeForUrl(url), url).toBe("UNSUPPORTED");
+        }
+    });
+
     it("marca como manuales LinkedIn e Indeed, donde el agente no postula", () => {
         expect(applyModeForUrl("https://www.linkedin.com/jobs/view/1/")).toBe("UNSUPPORTED");
         expect(applyModeForUrl("https://ar.indeed.com/viewjob?jk=1")).toBe("UNSUPPORTED");
@@ -118,5 +124,18 @@ describe("isKnownFormDestination", () => {
     it("no acepta algo que no es un link http(s)", () => {
         expect(isKnownFormDestination("javascript:alert(1)", "https://acme.com/careers/1")).toBe(false);
         expect(isKnownFormDestination("no es un link", null)).toBe(false);
+    });
+});
+
+describe("Europa y Greenhouse embebido", () => {
+    it.each([
+        "https://jobs.eu.lever.co/acme/1",
+        "https://job-boards.eu.greenhouse.io/acme/jobs/1",
+        "https://boards.eu.greenhouse.io/embed/job_app?for=acme&token=1",
+        "https://boards.greenhouse.io/embed/job_board?for=acme",
+    ])("%s se trata como el ATS de siempre", (url) => {
+        expect(applyModeForUrl(url)).toBe("EXTERNAL_FORM");
+        expect(applyDestination(url).knownAts).toBe(true);
+        expect(isKnownFormDestination(url, null)).toBe(true);
     });
 });

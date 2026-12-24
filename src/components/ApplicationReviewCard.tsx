@@ -59,7 +59,7 @@ interface ReviewContentProps {
 }
 
 function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
-    const { setPendingApplication, addApplication } = useApplicationStore();
+    const { setPendingApplication, addApplication, checkCoverage } = useApplicationStore();
     const { logAcceptance, logRejection, logGeneration } = useStatsStore();
     const [isRetrying, setIsRetrying] = useState(false);
     // Los avisos van dentro del modal: un toast quedaría detrás de él
@@ -92,6 +92,8 @@ function ReviewContent({ pending, titleId, onCancel }: ReviewContentProps) {
         setPendingApplication(null);
         // El modal ya se cerró: este sí se ve
         toast.success("Postulación guardada correctamente");
+        // Sin esperar: la oferta ya está guardada y esto solo explica por qué la búsqueda no la trajo
+        void checkCoverage(data);
     };
 
     const handleRetry = async () => {

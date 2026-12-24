@@ -2,7 +2,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 
-const db = vi.hoisted(() => ({ jobApplication: { findFirst: vi.fn(), updateMany: vi.fn() } }));
+const db = vi.hoisted(() => ({
+    jobApplication: { findFirst: vi.fn(), updateMany: vi.fn() },
+    applicationEvent: { create: vi.fn() },
+    $transaction: vi.fn(),
+}));
 vi.mock("@/lib/prisma", () => ({ default: db }));
 
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
@@ -18,6 +22,7 @@ const current = (status: string, appliedAt: Date | null = null) =>
 beforeEach(() => {
     vi.clearAllMocks();
     db.jobApplication.updateMany.mockResolvedValue({ count: 1 });
+    db.$transaction.mockImplementation(async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
     skip.skipApplications.mockResolvedValue({ skipped: ["app-1"], learned: [] });
 });
 
@@ -191,5 +196,50 @@ describe("changeApplicationStatus", () => {
         expect(await changeApplicationStatus("profile-1", "app-1", "CUALQUIERA")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
         expect(await changeApplicationStatus("profile-1", { not: "app-1" }, "APPLIED")).toMatchObject({ ok: false, code: "INVALID_INPUT" });
         expect(db.jobApplication.findFirst).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ["APPROVED", "APPLIED"],
+        ["APPLIED", "INTERVIEW"],
+        ["INTERVIEW", "REJECTED"],
+        ["INTERVIEW", "APPLIED"],
+    ])("de %s a %s anota el paso en el historial", async (from, to) => {
+        current(from, from === "APPROVED" ? null : SENT_AT);
+
+        await changeApplicationStatus("profile-1", "app-1", to);
+
+        expect(db.applicationEvent.create).toHaveBeenCalledTimes(1);
+        expect(db.applicationEvent.create.mock.calls[0][0].data).toMatchObject({ applicationId: "app-1", type: "STATUS", status: to, actor: "USER" });
+    });
+
+    it("el estado y el historial se escriben en la misma transacción: si falla el registro, no cambia el estado", async () => {
+        current("APPLIED", SENT_AT);
+        // Cliente propio de la transacción: lo que se escriba por fuera de él no se deshace
+        const tx = {
+            jobApplication: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+            applicationEvent: { create: vi.fn().mockRejectedValue(new Error("sin base")) },
+        };
+        let rolledBack = false;
+        db.$transaction.mockImplementation(async (fn: (client: typeof tx) => Promise<unknown>) =>
+            fn(tx).catch((error: unknown) => {
+                rolledBack = true;
+                throw error;
+            })
+        );
+
+        await expect(changeApplicationStatus("profile-1", "app-1", "INTERVIEW")).rejects.toThrow("sin base");
+
+        expect(rolledBack).toBe(true);
+        expect(tx.jobApplication.updateMany).toHaveBeenCalled();
+        expect(db.jobApplication.updateMany).not.toHaveBeenCalled();
+    });
+
+    it("si el estado cambió mientras tanto, no anota nada", async () => {
+        current("APPLIED", SENT_AT);
+        db.jobApplication.updateMany.mockResolvedValue({ count: 0 });
+
+        await changeApplicationStatus("profile-1", "app-1", "INTERVIEW");
+
+        expect(db.applicationEvent.create).not.toHaveBeenCalled();
     });
 });

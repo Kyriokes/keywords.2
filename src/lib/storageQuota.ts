@@ -2,7 +2,7 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 
 /**
- * Texto que puede guardar un perfil entre ofertas, respuestas, cartas y versiones de CV.
+ * Texto que puede guardar un perfil entre ofertas, respuestas, cartas, versiones de CV y notas del historial.
  * Los topes de validation.ts cuentan filas, no bytes: sin este, una cuenta (o un agente con su token)
  * podía llenar varios GB de la base compartida. Un uso real queda muy por debajo: miles de ofertas
  * con su descripción y sus respuestas son unas decenas de MB.
@@ -22,8 +22,8 @@ export function textBytes(...values: Array<string | null | undefined>): number {
 }
 
 /**
- * Bytes de texto que ya guarda el perfil: ofertas, respuestas, cartas y versiones de CV (los CV cargados no,
- * ver arriba). octet_length lee el largo sin descomprimir el valor.
+ * Bytes de texto que ya guarda el perfil: ofertas, respuestas, cartas, versiones de CV y notas del historial (los
+ * CV cargados no, ver arriba). octet_length lee el largo sin descomprimir el valor.
  */
 export async function profileStorageBytes(tx: Prisma.TransactionClient, profileId: string): Promise<number> {
     const rows = await tx.$queryRaw<{ bytes: bigint | number | string | null }[]>`
@@ -32,6 +32,9 @@ export async function profileStorageBytes(tx: Prisma.TransactionClient, profileI
                       FROM "JobApplication" WHERE "profileId" = ${profileId}), 0)
           + COALESCE((SELECT SUM(octet_length(a."question") + octet_length(a."answer"))
                       FROM "ApplicationAnswer" a JOIN "JobApplication" j ON j."id" = a."applicationId"
+                      WHERE j."profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length(e."note"))
+                      FROM "ApplicationEvent" e JOIN "JobApplication" j ON j."id" = e."applicationId"
                       WHERE j."profileId" = ${profileId}), 0)
           + COALESCE((SELECT SUM(octet_length("text")) FROM "CoverLetter" WHERE "profileId" = ${profileId}), 0)
           + COALESCE((SELECT SUM(octet_length("text")) FROM "CvVariant" WHERE "profileId" = ${profileId}), 0)

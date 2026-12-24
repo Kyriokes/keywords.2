@@ -4,21 +4,30 @@
  * puede tener más vacantes. Funciones puras.
  */
 
-import { parseAtsBoard, type AtsSource } from "./sources";
+import { parseAtsBoard, SOURCE_LABELS, type AtsSource } from "./sources";
 
-// Solo los dominios que leen las APIs de sources.ts (las variantes .eu usan otra API)
+// Solo los dominios que leen las APIs de sources.ts. Greenhouse en Europa responde en la misma API que el resto;
+// Lever usa otra, que se pide con "@eu" (ver abajo)
 const ATS_HOSTS: [RegExp, AtsSource][] = [
-    [/^(job-boards|boards)\.greenhouse\.io$/, "greenhouse"],
-    [/^jobs\.lever\.co$/, "lever"],
+    [/^(job-boards|boards)(\.eu)?\.greenhouse\.io$/, "greenhouse"],
+    [/^jobs(\.eu)?\.lever\.co$/, "lever"],
     [/^jobs\.ashbyhq\.com$/, "ashby"],
     [/^apply\.workable\.com$/, "workable"],
     [/^jobs\.smartrecruiters\.com$/, "smartrecruiters"],
 ];
 
+/** En HiringRoom la empresa es el subdominio, no la ruta. */
+const HIRINGROOM_HOST = /^([a-z0-9-]+)\.hiringroom\.com$/;
+/** Un micrositio es otra lista de avisos, que no se lee. */
+const HIRINGROOM_MICROSITE = /^\/jobs\/microsite(\/|$)/i;
+
 /** Primeros tramos de ruta que no son el nombre de una empresa ("/embed/job_app", el link corto "/j/..."). */
 const NOT_A_BOARD = new Set(["embed", "j"]);
 
-/** "https://jobs.lever.co/webfx/123" → "lever:webfx"; null si el link no es de una página de empleos conocida. */
+/** Páginas de Greenhouse para incrustar en otro sitio: la empresa va en ?for= ("/embed/job_app?for=acme"). */
+const GREENHOUSE_EMBED = /^\/embed\/job_(app|board)\/?$/;
+
+/** "https://jobs.lever.co/Expana/123" → "lever:Expana" (como está escrita en el link); null si el link no es de una página de empleos conocida. */
 export function atsBoardFromUrl(url: string): string | null {
     let parsed: URL;
     try {
@@ -26,12 +35,55 @@ export function atsBoardFromUrl(url: string): string | null {
     } catch {
         return null;
     }
-    const source = ATS_HOSTS.find(([host]) => host.test(parsed.hostname.toLowerCase()))?.[1];
-    const board = parsed.pathname.split("/").filter(Boolean)[0];
-    if (!source || !board || NOT_A_BOARD.has(board.toLowerCase())) return null;
+    const host = parsed.hostname.toLowerCase();
+    const company = host.match(HIRINGROOM_HOST)?.[1];
+    if (company) return !HIRINGROOM_MICROSITE.test(parsed.pathname) && parseAtsBoard(`hiringroom:${company}`) ? `hiringroom:${company}` : null;
 
-    const valid = parseAtsBoard(`${source}:${board}`);
+    const source = ATS_HOSTS.find(([pattern]) => pattern.test(host))?.[1];
+    if (!source) return null;
+    const embedded = source === "greenhouse" && GREENHOUSE_EMBED.test(parsed.pathname);
+    const board = embedded ? parsed.searchParams.get("for") : parsed.pathname.split("/").filter(Boolean)[0];
+    // La región la decide el dominio: un "@" que venga escrito en el link no es parte del nombre de una empresa
+    if (!board || board.includes("@") || NOT_A_BOARD.has(board.toLowerCase())) return null;
+
+    const region = host === "jobs.eu.lever.co" ? "@eu" : "";
+    const valid = parseAtsBoard(`${source}:${board}${region}`);
     return valid ? `${valid.source}:${valid.board}` : null;
+}
+
+/** Un link sin "https://" delante: "jobs.lever.co/acme". Un nombre con punto ("booking.com") no lleva barra. */
+const BARE_LINK = /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i;
+
+/**
+ * Lo que se pegó en el buscador de empresas, si es un link: la empresa que dice, o null si no es de un portal que
+ * se pueda leer. null a secas: no es un link, es un nombre. El link nunca se pide.
+ */
+export function linkedBoard(text: string): { board: string | null } | null {
+    const link = text.trim();
+    if (/^https?:\/\//i.test(link)) return { board: atsBoardFromUrl(link) };
+    return BARE_LINK.test(link) ? { board: atsBoardFromUrl(`https://${link}`) } : null;
+}
+
+// El cuadro de "Empresas a seguir": una por línea, aunque también se aceptan comas
+const boardLines = (text: string) => text.split(/[\n,]/).map((line) => line.trim()).filter(Boolean);
+
+/** La identidad de una línea: dos que solo cambian en las mayúsculas son la misma empresa. */
+export const boardKey = (line: string) => parseAtsBoard(line)?.key ?? line.trim().toLowerCase();
+
+export const followedKeys = (text: string) => new Set(boardLines(text).map(boardKey));
+
+export const addBoard = (text: string, board: string) => (text.trim() ? `${text.trim()}\n${board}` : board);
+
+export const replaceBoard = (text: string, old: string, board: string) =>
+    boardLines(text)
+        .map((line) => (boardKey(line) === boardKey(old) ? board : line))
+        .join("\n");
+
+/** "lever:acme@eu" → "Lever (Europa)": la de Europa es otra empresa que la de Estados Unidos con el mismo nombre. */
+export function platformLabel(follow: string): string {
+    const parsed = parseAtsBoard(follow);
+    if (!parsed) return follow;
+    return /@eu$/i.test(parsed.board) ? `${SOURCE_LABELS[parsed.source]} (Europa)` : SOURCE_LABELS[parsed.source];
 }
 
 export interface BoardSuggestion {
@@ -46,17 +98,25 @@ export interface BoardSuggestion {
  */
 export function suggestAtsBoards(offers: (string | null | (string | null)[])[], following: string[], max = 10): BoardSuggestion[] {
     const followed = new Set(following.map((board) => board.trim().toLowerCase()));
-    const counts = new Map<string, number>();
+    // Por empresa sin mirar mayúsculas; se sugiere la primera escritura que aparece
+    const counts = new Map<string, BoardSuggestion>();
 
     for (const offer of offers) {
         const links = (Array.isArray(offer) ? offer : [offer]).filter((link): link is string => !!link);
-        const boards = new Set(links.map(atsBoardFromUrl).filter((board): board is string => !!board));
-        for (const board of boards) {
-            if (!followed.has(board)) counts.set(board, (counts.get(board) ?? 0) + 1);
+        const boards = new Map<string, string>();
+        for (const link of links) {
+            const board = atsBoardFromUrl(link);
+            if (board && !boards.has(board.toLowerCase())) boards.set(board.toLowerCase(), board);
+        }
+        for (const [key, board] of boards) {
+            if (followed.has(key)) continue;
+            const suggestion = counts.get(key);
+            if (suggestion) suggestion.offers++;
+            else counts.set(key, { board, offers: 1 });
         }
     }
 
-    return Array.from(counts, ([board, count]) => ({ board, offers: count }))
+    return Array.from(counts.values())
         .sort((a, b) => b.offers - a.offers || a.board.localeCompare(b.board))
         .slice(0, max);
 }

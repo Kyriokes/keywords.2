@@ -98,8 +98,8 @@ export function SearchStatsView({ stats }: { stats: SearchStats }) {
                   <TableCell className="space-y-1">
                     <p className="font-medium">{source.label}</p>
                     {source.lastError && (
-                      <Badge variant="secondary" className="font-normal">
-                        Falló la última vez: {source.lastError}
+                      <Badge variant="secondary" className="min-w-44 rounded-md text-left font-normal">
+                        Problema la última vez: {source.lastError}
                       </Badge>
                     )}
                   </TableCell>

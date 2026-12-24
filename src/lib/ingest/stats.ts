@@ -46,6 +46,16 @@ export interface SourceStats {
     rejected: number;
     error: string | null;
     /**
+     * La fuente contestó, pero a medias: `error` es su aviso. No es un board caído: si la lista de lo que publica vino
+     * entera, sirve igual para cerrar ofertas. Las corridas guardadas sin la marca se toman como caídas.
+     */
+    partial?: boolean;
+    /**
+     * Solo en el board de un ATS: respondió 404, o sea que esa empresa no existe ahí. Ningún otro error lo pone
+     * (timeout, 403, 429 y 5xx son "no se sabe"); con varios seguidos se la marca como muerta (./deadBoards.ts).
+     */
+    notFound?: boolean;
+    /**
      * Solo en el board de un ATS: las ofertas abiertas de la cuenta (su externalId) que el board no publicó en esta
      * búsqueda, con la lista completa. Si en la búsqueda siguiente siguen faltando, se dan por cerradas.
      */

@@ -1,0 +1,55 @@
+{
+  "total": 6,
+  "content": [
+    {
+      "id": 1118498914,
+      "titulo": "Analista Contable",
+      "empresa": "Calsa",
+      "confidencial": false,
+      "fechaHoraPublicacion": "27-10-2026 18:17:45",
+      "localizacion": "Capital Federal, Buenos Aires",
+      "modalidadTrabajo": "Híbrido",
+      "tipoTrabajo": "Full-time"
+    },
+    {
+      "id": 1118468906,
+      "titulo": "Asesor/a de Ventas",
+      "empresa": "Nutrishop ",
+      "confidencial": false,
+      "fechaHoraPublicacion": "07-10-2026 15:37:12",
+      "localizacion": "Capital Federal, Buenos Aires",
+      "modalidadTrabajo": "Presencial",
+      "tipoTrabajo": "Full-time"
+    },
+    {
+      "id": 1118498873,
+      "titulo": "Jefe de Oficina Técnica",
+      "empresa": "Corporación America SA",
+      "confidencial": false,
+      "fechaHoraPublicacion": "27-10-2026 17:59:07",
+      "localizacion": "Capital Federal, Buenos Aires",
+      "modalidadTrabajo": "Presencial",
+      "tipoTrabajo": "Full-time"
+    },
+    {
+      "id": 1118499004,
+      "titulo": "Jefe de Recursos Humanos",
+      "empresa": "Confidencial",
+      "confidencial": true,
+      "fechaHoraPublicacion": "27-10-2026 18:58:58",
+      "localizacion": "Capital Federal, Buenos Aires",
+      "modalidadTrabajo": "Presencial",
+      "tipoTrabajo": "Full-time"
+    },
+    {
+      "id": 1118224980,
+      "titulo": "SENIOR DE IMPUESTOS",
+      "empresa": "Consultora",
+      "confidencial": false,
+      "fechaHoraPublicacion": "27-10-2026 20:02:10",
+      "localizacion": "Capital Federal, Buenos Aires",
+      "modalidadTrabajo": "Híbrido",
+      "tipoTrabajo": "Full-time"
+    }
+  ]
+}

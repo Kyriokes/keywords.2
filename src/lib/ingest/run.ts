@@ -10,9 +10,12 @@ import { skipApplications } from "@/lib/applications/skip";
 import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
+import { OTHER_ROLE } from "@/lib/positions/rules";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
+import type { TitleInterest } from "./ats/hiringroom";
 import { companyKey as companyKeyOf } from "./company";
+import { canonicalBoard, employerName, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
     DEFAULT_WORK_MODES,
@@ -25,6 +28,7 @@ import {
     type WorkMode,
 } from "./eligibility";
 import {
+    HttpError,
     AGGREGATOR_SOURCES,
     ATS_SOURCES,
     SEARCH_BY_TERM_SOURCES,
@@ -32,6 +36,8 @@ import {
     fetchAtsBoard,
     mapLimit,
     parseAtsBoard,
+    type AtsBoard,
+    type AtsBoardOptions,
     type AggregatorSource,
     type AtsListing,
     type AtsSource,
@@ -39,6 +45,7 @@ import {
 } from "./sources";
 import type { ListingStore } from "./listingStore";
 import { saveFailedSearchRun, saveSearchRun } from "./record";
+import { sourceEnd } from "./sourceTime";
 import { requirementsSection } from "./stack";
 import {
     REMEMBERED_DECISIONS,
@@ -207,11 +214,13 @@ export interface SearchRunOptions {
      * (los perfiles del cron), cortar una les cortaría el pedido a las demás.
      */
     abortRequests?: boolean;
+    /** Cuándo se corta la corrida por tiempo (ms desde 1970), si tiene un tope: las fuentes lentas paran antes. */
+    deadline?: number;
     /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
     listings?: Pick<ListingStore, "get" | "set">;
     /**
      * Se llama antes de cada consulta que sí sale, con la fuente ("remotive", "greenhouse") y la clave del pedido
-     * ("greenhouse:acme"; la misma del caché). Si tira, esa fuente no se consulta y queda anotada como caída con ese
+     * ("greenhouse:acme"; la del caché, con la empresa en minúsculas). Si tira, esa fuente no se consulta y queda anotada como caída con ese
      * mensaje; las demás siguen.
      */
     admit?: (source: string, key: string) => Promise<void>;
@@ -262,52 +271,110 @@ export async function runJobSearch(
     const aggregators = settings.sources.filter((source): source is AggregatorSource =>
         (AGGREGATOR_SOURCES as readonly string[]).includes(source)
     );
-    const boards = settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null);
+    // Cada empresa, escrita como la tiene el directorio: la API de algunos ATS distingue mayúsculas y lo guardado
+    // en minúsculas se arregla solo. Va antes de armar la clave del caché, para que dos escrituras compartan pedido
+    const boards = await Promise.all(settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null).map(canonicalBoard));
     const requestSignal = opts.abortRequests ? opts.signal : undefined;
+    // El mismo filtro de puestos de más abajo, para las fuentes que piden un detalle por aviso
+    const titleInterest = async (title: string): Promise<TitleInterest> => {
+        const { roleName } = await classifyJobTitle(title);
+        if (roleName && desired.has(roleName)) return "MINE";
+        // Solo se pueden elegir los puestos del diccionario, menos "Otros" (ver saveDesiredRoles)
+        return roleName && roleName !== OTHER_ROLE ? "OTHERS" : "NONE";
+    };
+    const isDesiredTitle = async (title: string) => (await titleInterest(title)) === "MINE";
+    /** Bumeran puede volver con parte de lo que había: la lista lleva el aviso. */
+    const fetchBumeranListing = async (): Promise<AtsListing> => {
+        let warning: { warning: string; outOfTime: boolean } | undefined;
+        const jobs = await fetchAggregator("bumeran", terms, requestSignal, {
+            wantsTitle: isDesiredTitle,
+            deadline: opts.deadline,
+            warn: (message, outOfTime) => {
+                warning = { warning: message, outOfTime };
+            },
+        });
+        return { jobs, openIds: null, ...warning };
+    };
     /** Una consulta a una fuente: del caché de la corrida, de lo guardado de corridas anteriores o, si no, pedida. */
     const listingOf = (source: string, key: string, fetchListing: () => Promise<AtsListing>) =>
         cached(cache, key, async () => {
             const stored = opts.listings?.get(key);
             if (stored) return stored;
-            await opts.admit?.(source, key);
-            const listing = await fetchListing();
+            // El caché va por la escritura exacta (una empresa mal escrita no le pisa la respuesta a la bien escrita),
+            // pero el tope de consultas es por empresa: cambiar mayúsculas no da otra tanda
+            await opts.admit?.(source, isAtsSource(source) ? key.toLowerCase() : key);
+            // Lo que quedó a medias por falta de tiempo no le sirve a la búsqueda que sigue, que puede tener más
+            const listing = await fetchListing().catch((error: unknown) => {
+                if ((error as { outOfTime?: boolean }).outOfTime) cache.delete(key);
+                throw error;
+            });
             // Si la corrida se cortó mientras llegaba, puede estar incompleta: no se guarda para las siguientes
             requestSignal?.throwIfAborted();
-            opts.listings?.set(key, listing);
+            if (listing.outOfTime) cache.delete(key);
+            else opts.listings?.set(key, listing);
             return listing;
         });
+    // HiringRoom hace muchos pedidos por empresa: entre todas las que siga el perfil tienen el tiempo de una fuente
+    const atsOptions: AtsBoardOptions = {
+        end: sourceEnd(Date.now(), opts.deadline),
+        titleInterest,
+        directoryName: (company) => employerName(`hiringroom:${company}`),
+    };
+    /**
+     * Lo que publica una empresa. Si la escritura guardada da 404 (hay ATS que distinguen mayúsculas) y el directorio
+     * tiene otra, se prueba esa una sola vez. Cada escritura tiene su lugar en el caché.
+     */
+    const boardListing = async (board: AtsBoard) => {
+        const ask = (spelled: string) =>
+            listingOf(board.source, `${board.source}:${spelled}`, () => fetchAtsBoard(board.source, spelled, requestSignal, atsOptions));
+        try {
+            return await ask(board.board);
+        } catch (error) {
+            if (!(error instanceof HttpError && error.status === 404)) throw error;
+            const other = await otherSpelling(board);
+            if (!other) throw error;
+            opts.signal?.throwIfAborted();
+            return ask(other.board);
+        }
+    };
     const requests = [
         ...aggregators.map((source) => ({
             label: source,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
-                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () => ({
-                    jobs: await fetchAggregator(source, terms, requestSignal),
-                    openIds: null,
-                })),
+                listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () =>
+                    source === "bumeran"
+                        ? fetchBumeranListing()
+                        : { jobs: await fetchAggregator(source, terms, requestSignal), openIds: null }
+                ),
         })),
-        ...boards.map(({ source, board }) => ({
-            label: `${source}:${board}`,
-            load: () => listingOf(source, `${source}:${board}`, () => fetchAtsBoard(source, board, requestSignal)),
-        })),
+        ...boards.map((board) => ({ label: board.key, load: () => boardListing(board) })),
     ];
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
     const sourceStats = (label: string) => (result.bySource[label] ??= emptySourceStats());
     // Lo que cada board de ATS publica hoy, cuando su lista vino completa: contra eso se cierran las que ya no están
     const published = new Map<string, string[]>();
+    // Las fuentes que respondieron a medias: sus ofertas entran igual
+    const incomplete: { label: string; message: string }[] = [];
     const loadRequest = async (request: (typeof requests)[number]) => {
         const stats = sourceStats(request.label);
         try {
             // Una corrida cortada no empieza consultas nuevas. Va antes de tocar el caché de la corrida: un pedido
             // rechazado por este corte no tiene que quedarle a los otros perfiles que lo comparten
             opts.signal?.throwIfAborted();
-            const { jobs, openIds } = await request.load();
+            const { jobs, openIds, warning } = await request.load();
+            if (warning) {
+                stats.error = warning;
+                stats.partial = true;
+                incomplete.push({ label: request.label, message: warning });
+            }
             if (openIds) published.set(request.label, openIds);
             return jobs;
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error);
             stats.error = message;
+            if (error instanceof HttpError && error.status === 404) stats.notFound = true;
             result.errors.push(`${request.label}: ${message}`);
             return [];
         }
@@ -525,6 +592,7 @@ export async function runJobSearch(
                 // Con un rango de niveles ("Sr/Ssr") el título no tiene nivel, pero los filtros miran el más alto
                 seniority: titleSeniority ?? highestSeniority,
                 seniorityHint: job.seniorityHint,
+                workModeHint: job.workModeHint,
                 roleName,
                 salaryUsdMonthly: job.salaryUsdMonthly,
                 salaryMaxUsdMonthly: job.salaryMaxUsdMonthly,
@@ -693,7 +761,7 @@ export async function runJobSearch(
 
     // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
     const failedRequests = result.errors.map((error) => error.split(":")[0]);
-    result.errors.push(...saveErrors);
+    result.errors.push(...incomplete.map(({ label, message }) => `${label}: ${message}`), ...saveErrors);
 
     const outcome = opts.dryRun ? `${passed} entrarían a la cola` : `${result.created} nuevas en la cola`;
     const autoApproved = result.autoApproved
@@ -701,7 +769,8 @@ export async function runJobSearch(
         : "";
     return finish(
         `${result.fetched} ofertas revisadas, ${result.matchedRole} de tus puestos, ${result.filtered} descartadas por los filtros, ${outcome}${autoApproved}.` +
-            (failedRequests.length ? ` Fallaron: ${failedRequests.join(", ")}.` : "") +
+            (failedRequests.length ? ` Fallaron: ${Array.from(new Set(failedRequests.map(sourceLabel))).join(", ")}.` : "") +
+            (incomplete.length ? ` Llegaron incompletas: ${Array.from(new Set(incomplete.map(({ label }) => sourceLabel(label.split(":")[0])))).join(", ")}.` : "") +
             (result.deferred === 1 ? " 1 más pasa los filtros y entra en la próxima búsqueda." : "") +
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
             (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +
@@ -727,7 +796,7 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
     if (!bySource || typeof bySource !== "object" || Array.isArray(bySource)) return boards;
     for (const [label, stats] of Object.entries(bySource)) {
         // Si esa vez el board falló, lo que haya anotado no dice nada sobre qué estaba publicado
-        if (!stats || typeof stats !== "object" || Array.isArray(stats) || stats.error) continue;
+        if (!stats || typeof stats !== "object" || Array.isArray(stats) || (stats.error && stats.partial !== true)) continue;
         const missing = Array.isArray(stats.missing) ? stats.missing.filter((id): id is string => typeof id === "string") : [];
         boards.set(label, { fetched: typeof stats.fetched === "number" ? stats.fetched : 0, missing: new Set(missing) });
     }
@@ -737,35 +806,35 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
 /**
  * Descarta (CLOSED) las ofertas READY/APPROVED que su ATS dejó de publicar. Cerrar de más le saca al usuario
  * ofertas que ya aprobó y siguen abiertas, así que solo se cierra con evidencia firme:
- * - el board respondió bien y mandó la lista completa de lo que publica (no alcanza con lo que se llegó a leer);
+ * - el board respondió (aunque sea con algún aviso sin leer) y mandó la lista completa de lo que publica (no alcanza
+ *   con lo que se llegó a leer);
  * - la oferta falta en dos búsquedas seguidas: la primera vez solo queda anotada en las estadísticas del board;
  * - si el board pasó de tener ofertas a ninguna de una búsqueda a la otra, todavía no se cierra nada: es más
  *   probable una respuesta rota que una empresa que cerró todo de golpe.
  */
 async function closeMissingBoardOffers(
     profileId: string,
-    boards: { source: AtsSource; board: string }[],
+    boards: AtsBoard[],
     bySource: Record<string, SourceStats>,
     published: Map<string, string[]>,
     fetched: Map<string, IngestedJob>,
     signal?: AbortSignal
 ): Promise<number> {
-    const complete = boards.filter(({ source, board }) => !bySource[`${source}:${board}`]?.error && published.has(`${source}:${board}`));
+    const complete = boards.filter(({ key }) => !(bySource[key]?.error && !bySource[key].partial) && published.has(key));
     if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({
         where: {
             profileId,
             status: { in: [...OPEN_STATUSES] },
-            OR: complete.map(({ source, board }) => ({ externalId: { startsWith: `${source}:${board}:` } })),
+            OR: complete.map(({ key }) => ({ externalId: { startsWith: `${key}:` } })),
         },
         select: { id: true, externalId: true },
     });
 
     // Lo que hoy falta en cada board queda anotado: es lo que la búsqueda siguiente compara
     const missing = new Map<string, { id: string; externalId: string }[]>();
-    for (const { source, board } of complete) {
-        const label = `${source}:${board}`;
+    for (const { source, key: label } of complete) {
         const listed = new Set(published.get(label)!.map((id) => `${source}:${id}`));
         const gone = open.flatMap((app) =>
             app.externalId?.startsWith(`${label}:`) && !listed.has(app.externalId) && !fetched.has(app.externalId)
@@ -808,10 +877,10 @@ export async function runAndRecord(
     settings: SearchSettingsInput,
     cache?: FetchCache,
     trigger: RunTrigger = "CRON",
-    opts: { signal?: AbortSignal } = {}
+    opts: { signal?: AbortSignal; deadline?: number } = {}
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
-    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal });
+    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal, deadline: opts.deadline });
     // Si el tope venció en el último paso, el cron ya la dio por cortada y lo dejó anotado: no se pisa con el resumen
     opts.signal?.throwIfAborted();
     const durationMs = Date.now() - startedAt;
@@ -873,7 +942,7 @@ export async function runScheduledSearch(
             reject(error);
         }, timeoutMs);
     });
-    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal });
+    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline: startedAt + timeoutMs });
     // Si se la suelta por tiempo, cuando termine (cortada) nadie la espera: que no quede como error sin atender
     run.catch(() => undefined);
     try {

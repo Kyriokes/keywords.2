@@ -32,7 +32,7 @@ export const SENIORITY_POLICY_LABELS: Record<SeniorityPolicy, string> = {
 /** Años pedidos a partir de los cuales se descarta la oferta, según la política. */
 const MAX_YEARS: Record<SeniorityPolicy, number> = { FLEXIBLE: 5, JUNIOR_ONLY: 3, ANY: Infinity };
 /** Match mínimo con el CV para un Senior con la política flexible. */
-const SENIOR_MIN_SCORE = 60;
+export const SENIOR_MIN_SCORE = 60;
 /** Más años que esto no es un requisito sino la antigüedad de la empresa ("25 years of experience in the market"). */
 const MAX_PLAUSIBLE_YEARS = 15;
 
@@ -48,6 +48,8 @@ export interface OfferForEligibility {
     seniority: Seniority | null;
     /** Nivel que informa el portal (Himalayas lo manda), para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
+    /** Modalidad que informa el portal sin ser confiable, para cuando el título, el lugar y el texto no la dicen. */
+    workModeHint?: WorkMode | null;
     /** Puesto según el clasificador ("AI/ML Engineer"), si se conoce. */
     roleName?: string | null;
     /** Sueldo mínimo publicado en USD por mes, si se conoce. */
@@ -101,6 +103,28 @@ const TITLE_REGION =
 const HYBRID = /\b(hybrid|hibrid[oa])\b/;
 const ONSITE = /\b(on-?site|presencial|in-office)\b/;
 const REMOTE = /\b(remote|remot[oa]|teletrabajo|work from home|home office)\b/;
+// Solo con pista del portal (Bumeran marca "Presencial" por defecto): así las demás fuentes no cambian
+const HINTED_HYBRID = /\b(modalidad(?: de trabajo)?:? mixta|(?<!\b(?:equipos?|grupos?) de )(esquema|trabajo|formato) mixto)\b/;
+const HINTED_REMOTE = /\b(home-?office|(trabajo|trabajar|modalidad|puestos?|tareas?) a distancia|100\s?% a distancia)\b/;
+/** Cómo se nombra el trabajo remoto detrás de una negación. */
+const REMOTE_TERM = "(?:home-? ?office|remot[oae]|teletrabajo|a distancia)";
+/** Lo que puede ir entre el "no" y lo negado: "no se ofrece la posibilidad de home office". Cualquier otra palabra corta. */
+const NEGATION_FILLER =
+    "(?:se|es|hay|existe|ofrece|ofrecemos|brinda|brindamos|cuenta|contamos|tiene|tenemos|permite|aplica|" +
+    "realiza|realizamos|contempla|contemplamos|admite|esta|disponible|un|una|el|la|los|las|de|con|en|del|al|" +
+    "posibilidad(?:es)?|opcion(?:es)?|modalidad|esquema|beneficio|dias?|trabajo|trabaja|puesto|posicion|100 ?%|totalmente)";
+/**
+ * "Sin home office", "no es un puesto remoto", "sin home office ni trabajo remoto". No cruza una coma, un punto ni un
+ * salto de línea. También "home office: no" (si no sigue nada más) y "home office no disponible".
+ */
+const NEGATED_REMOTE = new RegExp(
+    `\\b(?:sin|no) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b(?: (?:ni|o) (?:${NEGATION_FILLER} ){0,6}${REMOTE_TERM}\\b){0,3}` +
+        `|\\b${REMOTE_TERM}(?: ?: ?no(?= ?(?:[.,;)\\n]|$))| no (?:esta )?disponible\\b)`,
+    "g"
+);
+/** Lo que se cursa a distancia no dice cómo se trabaja: "capacitación 100% a distancia", "carrera (modalidad a distancia)". */
+const REMOTE_STUDIES =
+    /\b(?:capacitacion(?:es)?|carreras?|cursadas?|cursos?|educacion|estudios?|formacion|tecnicaturas?|licenciaturas?|diplomaturas?|posgrados?)(?: (?:(?:en|de|con) )?(?:modalidad )?(?:100 ?% )?|(?: [a-z]+){0,4} \((?:modalidad )?(?:100 ?% )?)a distancia\b/g;
 const MODE_WORDS = /\b(remote|remot[oa]|fully|hybrid|hibrid[oa]|on-?site|presencial|in-office|office|work from home|wfh)\b/g;
 const US_HOURS =
     /\b(est|edt|pst|pdt|cst|cdt)\b[^.\n]{0,20}\b(hours?|time|timezone|business)\b|\b(eastern|pacific|central|mountain) (standard )?time\b|\bu\.?s\.? (business |working )?(hours|time ?zones?)\b/;
@@ -306,22 +330,33 @@ export function requiredLanguage(text: string): string | null {
     return null;
 }
 
-/** Cómo se trabaja según el título, la ubicación y la descripción; null si no hay pistas. */
-export function detectWorkMode(offer: OfferForEligibility): WorkMode | null {
+/** Cómo se trabaja según el título, la ubicación y la descripción; null si no lo dicen. */
+function statedWorkMode(offer: OfferForEligibility): WorkMode | null {
     // El título y la ubicación mandan: la descripción a veces menciona "remote" como beneficio
-    const head = normalize(`${offer.title} ${offer.location ?? ""}`);
-    const body = normalize(offer.description.slice(0, 4_000));
+    // Con una pista del portal se mira el texto entero antes de creerle, sin lo que parece remoto y no lo es
+    const read = (text: string) =>
+        offer.workModeHint ? normalize(text).replace(NEGATED_REMOTE, " ").replace(REMOTE_STUDIES, " ") : normalize(text);
+    const head = read(`${offer.title} ${offer.location ?? ""}`);
+    const body = read(offer.workModeHint ? offer.description : offer.description.slice(0, 4_000));
+
+    const isHybrid = (text: string) => HYBRID.test(text) || (!!offer.workModeHint && HINTED_HYBRID.test(text));
+    const isRemote = (text: string) => REMOTE.test(text) || (!!offer.workModeHint && HINTED_REMOTE.test(text));
 
     let mode: WorkMode | null = null;
-    if (HYBRID.test(head)) mode = "HYBRID";
+    if (isHybrid(head)) mode = "HYBRID";
     else if (ONSITE.test(head)) mode = "ONSITE";
-    else if (REMOTE.test(head) || REMOTE_ONLY_SOURCES.has(offer.source)) mode = "REMOTE";
-    else if (HYBRID.test(body)) mode = "HYBRID";
-    else if (REMOTE.test(body)) mode = "REMOTE";
+    else if (isRemote(head) || REMOTE_ONLY_SOURCES.has(offer.source)) mode = "REMOTE";
+    else if (isHybrid(body)) mode = "HYBRID";
+    else if (isRemote(body)) mode = "REMOTE";
     else if (ONSITE.test(body)) mode = "ONSITE";
 
     if (mode === "REMOTE" && US_HOURS.test(`${head} ${body}`)) return "REMOTE_US_HOURS";
     return mode;
+}
+
+/** Cómo se trabaja: lo que dice el aviso y, si no lo dice, la pista del portal; null si no hay ninguna de las dos. */
+export function detectWorkMode(offer: OfferForEligibility): WorkMode | null {
+    return statedWorkMode(offer) ?? offer.workModeHint ?? null;
 }
 
 /** "Solo para USA, Canada" si la ubicación nombra lugares y ninguno es de la región. */
@@ -376,7 +411,10 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     const warnings: string[] = [];
     const title = normalize(offer.title);
     const body = normalize(offer.description);
-    const workMode = detectWorkMode(offer);
+    const stated = statedWorkMode(offer);
+    const workMode = stated ?? offer.workModeHint ?? null;
+    // Lo que sale solo de la pista del portal se dice así: el aviso no lo afirma
+    const origin = stated === null && workMode !== null ? " según la publicación" : "";
     const salary = offer.salaryUsdMonthly ?? null;
     const salaryMax = offer.salaryMaxUsdMonthly ?? salary;
     const seniority = offer.seniority ?? offer.seniorityHint ?? inferSeniority(offer.title, offer.description);
@@ -415,10 +453,10 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     // Si la ubicación ya es de afuera, la modalidad no agrega nada al motivo
     const checkMode = !relocationRequired && !outsideLocation;
     if (checkMode && workMode && !rules.workModes.includes(workMode)) {
-        blockers.push(MODE_BLOCKERS[workMode]);
+        blockers.push(`${MODE_BLOCKERS[workMode]}${origin}`);
     } else if (checkMode && (workMode === "HYBRID" || workMode === "ONSITE")) {
         const where = normalize(`${offer.location ?? ""} ${offer.title} ${offer.description.slice(0, 4_000)}`);
-        if (!BUENOS_AIRES.test(where)) blockers.push(`${MODE_SUMMARY[workMode]} fuera de Buenos Aires`);
+        if (!BUENOS_AIRES.test(where)) blockers.push(`${MODE_SUMMARY[workMode]}${origin}${origin && ","} fuera de Buenos Aires`);
     }
 
     const otherLanguage = requiredLanguage(offer.description);
@@ -462,7 +500,7 @@ export function checkEligibility(offer: OfferForEligibility, rules: EligibilityR
     if (TRAVEL.test(body)) warnings.push("menciona viajes");
 
     const summary = [
-        workMode && MODE_SUMMARY[workMode],
+        workMode && `${MODE_SUMMARY[workMode]}${origin}`,
         seniority && SENIORITY_LABELS[seniority],
         yearsRequired !== null && `pide ${yearsRequired} ${yearsRequired === 1 ? "año" : "años"}`,
         relocationAccepted && "pide mudanza",

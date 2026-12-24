@@ -14,11 +14,16 @@ const db = vi.hoisted(() => ({
 const create = vi.hoisted(() => vi.fn());
 const fetchAggregator = vi.hoisted(() => vi.fn());
 const fetchAtsBoard = vi.hoisted(() => vi.fn());
+// Por defecto devuelve la empresa como está: las pruebas no dependen del directorio real
+const canonicalBoard = vi.hoisted(() => vi.fn());
+// Por defecto no hay otra escritura para reintentar
+const otherSpelling = vi.hoisted(() => vi.fn());
+const employerName = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
 // El puesto que devuelve el clasificador; cada test puede cambiarlo
-const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" }));
+const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" as string | null }));
 
 vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("@/lib/applications/create", () => ({ createApplicationForProfile: create }));
@@ -46,7 +51,9 @@ vi.mock("@/lib/positions/dictionary", () => ({
 }));
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
+vi.mock("./employers", () => ({ canonicalBoard, otherSpelling, employerName }));
 
+import { HttpError } from "./sources";
 import { runAndRecord, runJobSearch, runSavedSearch, runScheduledSearch, type SearchSettingsInput } from "./run";
 
 const NO_PREFERENCES = { avoidTechNames: [], avoidTechKeywordIds: new Set<string>(), avoidCompanyKeys: new Set<string>(), avoidPhrases: [] };
@@ -76,6 +83,8 @@ const job = (id: string, fields: Record<string, unknown>) => ({
 
 beforeEach(() => {
     vi.clearAllMocks();
+    canonicalBoard.mockImplementation(async (board) => board);
+    otherSpelling.mockResolvedValue(null);
     classified.roleName = "Full Stack Developer";
     db.position.findMany.mockResolvedValue([{ title: "Full Stack Developer" }]);
     db.cV.findFirst.mockResolvedValue({ id: "cv-1" });
@@ -928,6 +937,44 @@ describe("runJobSearch", () => {
         });
     });
 
+    describe("lecturas a medias y cierre de ofertas", () => {
+        const search = { ...settings, sources: [], atsBoards: ["hiringroom:acme"] };
+        const posting = job("acme:1", { source: "hiringroom", url: "https://acme.hiringroom.com/jobs/get_vacancy/1", location: "Remoto" });
+        /** Corre `runs` búsquedas seguidas, cada una leyendo lo que anotó la anterior. La 999 sigue abierta y no se lista. */
+        const closedByRun = async (runs: number) => {
+            db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown } }) =>
+                where.status ? [{ id: "app-999", externalId: "hiringroom:acme:999" }] : []
+            );
+            const closed: number[] = [];
+            for (let run = 0; run < runs; run++) {
+                const result = await runJobSearch("profile-1", search);
+                closed.push(result.closed);
+                // Como queda en la base: una columna JSON
+                db.searchRun.findFirst.mockResolvedValue({ bySource: JSON.parse(JSON.stringify(result.bySource)) });
+            }
+            return closed;
+        };
+
+        it("con un aviso y la lista completa, cierra igual lo que falta dos veces seguidas", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: ["acme:1"], warning: "no se pudo leer 1 aviso", outOfTime: false });
+
+            expect(await closedByRun(5)).toEqual([0, 1, 1, 1, 1]);
+        });
+
+        it("con un aviso y la lista incompleta no cierra nada", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "no se pudo leer entera la lista de avisos", outOfTime: false });
+
+            expect(await closedByRun(3)).toEqual([0, 0, 0]);
+        });
+
+        it("con un error de verdad no cierra nada", async () => {
+            fetchAtsBoard.mockRejectedValue(new Error("500"));
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "hiringroom:acme": { fetched: 1, error: null, missing: ["hiringroom:acme:999"] } } });
+
+            expect(await closedByRun(3)).toEqual([0, 0, 0]);
+        });
+    });
+
     it("si el ATS falló, no da por cerrada ninguna oferta", async () => {
         fetchAggregator.mockResolvedValue([]);
         fetchAtsBoard.mockRejectedValue(new Error("500"));
@@ -936,6 +983,177 @@ describe("runJobSearch", () => {
 
         expect(skip.skipApplications).not.toHaveBeenCalled();
         expect(result.closed).toBe(0);
+    });
+
+    describe("mayúsculas de la empresa", () => {
+        afterEach(() => vi.unstubAllGlobals());
+
+        const ats = { ...settings, sources: [], atsBoards: ["ashby:DeepL"] };
+        const posting = (id: string) => ({ id, title: "Full Stack Developer", jobUrl: `https://jobs.ashbyhq.com/DeepL/${id}`, descriptionPlain: "REACT NODE" });
+        /** El pedido y el parser de verdad: solo se simula la respuesta de Ashby. */
+        const ashbyPublishes = async (...ids: string[]) => {
+            const actual = await vi.importActual<typeof import("./sources")>("./sources");
+            fetchAtsBoard.mockImplementation(actual.fetchAtsBoard);
+            vi.stubGlobal("fetch", vi.fn(async () => Response.json({ jobs: ids.map(posting) })));
+        };
+        const saved = { id: "app-1", externalId: "ashby:deepl:1", link: "https://jobs.ashbyhq.com/deepl/1", applyUrl: null };
+        /** La oferta 1, guardada antes en minúsculas, está en la cuenta y sigue abierta. */
+        const savedInAccount = () =>
+            db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown; OR?: unknown } }) =>
+                where.status || !where.OR ? [saved] : []
+            );
+
+        it("pide la empresa como la escribe el directorio, y dos escrituras comparten el pedido", async () => {
+            canonicalBoard.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: null });
+            const cache = new Map();
+
+            const first = await runJobSearch("profile-1", { ...ats, atsBoards: ["ashby:deepl"] }, cache);
+            await runJobSearch("profile-2", { ...ats, atsBoards: ["ashby:DEEPL"] }, cache);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+            expect(fetchAtsBoard).toHaveBeenCalledWith("ashby", "DeepL", undefined, expect.anything());
+            expect(Object.keys(first.bySource)).toEqual(["ashby:deepl"]);
+        });
+
+        it("no vuelve a crear ni cierra la oferta que ya estaba guardada en minúsculas", async () => {
+            savedInAccount();
+            await ashbyPublishes("1", "2");
+
+            const result = await runJobSearch("profile-1", ats);
+
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(create).toHaveBeenCalledWith("profile-1", expect.objectContaining({ externalId: "ashby:deepl:2", company: "DeepL" }));
+            expect(Object.keys(result.bySource)).toEqual(["ashby:deepl"]);
+            expect(result.bySource["ashby:deepl"]).toMatchObject({ fetched: 2, fresh: 1 });
+            expect(result.bySource["ashby:deepl"].missing).toBeUndefined();
+            expect(result.offers.map((offer) => offer.board)).toEqual(["deepl", "deepl"]);
+            expect(skip.skipApplications).not.toHaveBeenCalled();
+        });
+
+        it("la cierra si falta en dos búsquedas seguidas", async () => {
+            savedInAccount();
+            await ashbyPublishes("2");
+
+            const first = await runJobSearch("profile-1", ats);
+            expect(first.closed).toBe(0);
+            expect(first.bySource["ashby:deepl"].missing).toEqual(["ashby:deepl:1"]);
+
+            db.searchRun.findFirst.mockResolvedValue({ bySource: first.bySource });
+            const second = await runJobSearch("profile-1", ats);
+
+            expect(second.closed).toBe(1);
+            expect(skip.skipApplications).toHaveBeenCalledWith(
+                "profile-1",
+                [{ id: "app-1", reason: "CLOSED", detail: "Ya no está publicada en Ashby" }],
+                ["READY", "APPROVED"]
+            );
+        });
+
+        it("el caché compartido no mezcla dos escrituras de la misma empresa", async () => {
+            // El portal distingue mayúsculas: la mal escrita falla y no tiene que arrastrar a la bien escrita
+            fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+                if (board !== "DeepL") throw new Error("404 Not Found");
+                return { jobs: [], openIds: [] };
+            });
+            const cache = new Map();
+
+            const wrong = await runJobSearch("profile-1", { ...ats, atsBoards: ["ashby:deepl"] }, cache);
+            const right = await runJobSearch("profile-2", ats, cache);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["deepl", "DeepL"]);
+            expect(wrong.bySource["ashby:deepl"].error).toBe("404 Not Found");
+            expect(right.bySource["ashby:deepl"].error).toBeNull();
+        });
+
+        /** El directorio tiene "DeepL" y el portal solo responde con esa escritura. */
+        const onlyDeepLAnswers = (error: Error = new HttpError(404, "404 Not Found")) => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+                if (board !== "DeepL") throw error;
+                return { jobs: [], openIds: ["deepl:1"] };
+            });
+        };
+        const mistyped = { ...ats, atsBoards: ["ashby:Deepl"] };
+
+        it("ante un 404 reintenta una vez con la escritura del directorio, y no queda como caída", async () => {
+            onlyDeepLAnswers();
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["Deepl", "DeepL"]);
+            expect(result.errors).toEqual([]);
+            expect(Object.keys(result.bySource)).toEqual(["ashby:deepl"]);
+            expect(result.bySource["ashby:deepl"].error).toBeNull();
+            expect(result.bySource["ashby:deepl"].notFound).toBeUndefined();
+        });
+
+        it("si el reintento también da 404, queda como no encontrada y no insiste más", async () => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "DeepL" }));
+            fetchAtsBoard.mockRejectedValue(new HttpError(404, "404 Not Found"));
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
+            expect(result.bySource["ashby:deepl"].notFound).toBe(true);
+        });
+
+        it.each([403, 429, 500])("ante un %i no prueba otra escritura", async (status) => {
+            onlyDeepLAnswers(new HttpError(status, `${status}`));
+
+            const result = await runJobSearch("profile-1", mistyped);
+
+            expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+            expect(result.bySource["ashby:deepl"].error).toBe(`${status}`);
+        });
+
+        it("una escritura que responde se respeta", async () => {
+            otherSpelling.mockImplementation(async (board) => ({ ...board, board: "deepl" }));
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+            await runJobSearch("profile-1", ats);
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["DeepL"]);
+        });
+
+        it("con el caché compartido, cada escritura se pide una sola vez", async () => {
+            onlyDeepLAnswers();
+            const cache = new Map();
+            const listings = { get: vi.fn(() => undefined), set: vi.fn() };
+
+            const first = await runJobSearch("profile-1", mistyped, cache, { listings });
+            const second = await runJobSearch("profile-2", mistyped, cache, { listings });
+            const right = await runJobSearch("profile-3", ats, cache, { listings });
+
+            expect(fetchAtsBoard.mock.calls.map(([, board]) => board)).toEqual(["Deepl", "DeepL"]);
+            for (const result of [first, second, right]) expect(result.errors).toEqual([]);
+            // Lo guardado queda bajo la escritura que respondió
+            expect(listings.set.mock.calls.map(([key]) => key)).toEqual(["ashby:DeepL"]);
+        });
+
+        it("anota 'no encontrada' solo ante un 404 del ATS, no ante otros errores", async () => {
+            const noteFor = async (error: Error) => {
+                fetchAtsBoard.mockRejectedValue(error);
+                return (await runJobSearch("profile-1", ats)).bySource["ashby:deepl"].notFound;
+            };
+
+            expect(await noteFor(new HttpError(404, "404 Not Found"))).toBe(true);
+            for (const status of [403, 429, 500, 503]) expect(await noteFor(new HttpError(status, "error"))).toBeUndefined();
+            expect(await noteFor(new Error("404 Not Found"))).toBeUndefined();
+        });
+
+        it("las pruebas guardan la respuesta por escritura exacta y cuentan el tope por empresa", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+            const listings = { get: vi.fn(() => undefined), set: vi.fn() };
+            const admit = vi.fn(async () => undefined);
+
+            await runJobSearch("profile-1", ats, new Map(), { dryRun: true, listings, admit });
+
+            expect(listings.get).toHaveBeenCalledWith("ashby:DeepL");
+            expect(listings.set).toHaveBeenCalledWith("ashby:DeepL", expect.anything());
+            // Cambiar mayúsculas no tiene que dar otra tanda de pedidos a la misma empresa
+            expect(admit).toHaveBeenCalledWith("ashby", "ashby:deepl");
+        });
     });
 
     it("consulta los ATS de a pocos, no todas las empresas a la vez", async () => {
@@ -1058,7 +1276,7 @@ describe("runJobSearch en \"Probar filtros\"", () => {
         await runJobSearch("profile-1", withBoard, new Map(), { dryRun: true, signal: controller.signal, abortRequests: true });
 
         expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], controller.signal);
-        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", controller.signal, expect.anything());
     });
 
     it("con el caché compartido entre perfiles (el cron), cortar un perfil no les corta el pedido a los demás", async () => {
@@ -1067,7 +1285,7 @@ describe("runJobSearch en \"Probar filtros\"", () => {
         await runJobSearch("profile-1", withBoard, new Map(), { signal: controller.signal });
 
         expect(fetchAggregator).toHaveBeenCalledWith("remotive", ["Full Stack Developer"], undefined);
-        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined);
+        expect(fetchAtsBoard).toHaveBeenCalledWith("greenhouse", "acme", undefined, expect.anything());
     });
 
     it("lo que llegó mientras la prueba se cortaba puede estar incompleto: no se guarda", async () => {
@@ -1272,5 +1490,279 @@ describe("runScheduledSearch", () => {
         // La reserva no se devuelve: el que falla va al final de la fila, no al principio
         expect(db.jobSearchSettings.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: { lastRunAt } }));
         log.mockRestore();
+    });
+});
+
+describe("Bumeran y ZonaJobs", () => {
+    const bumeran = { ...settings, sources: ["bumeran"] };
+    const offer = (id: string, fields: Record<string, unknown> = {}) =>
+        job(id, { source: "bumeran", url: `https://www.bumeran.com.ar/empleos/dev-${id}.html`, location: "Remoto", ...fields });
+
+    it("le pasa el filtro de puestos, para no pedir detalles de avisos de otra cosa", async () => {
+        fetchAggregator.mockResolvedValue([]);
+
+        await runJobSearch("profile-1", bumeran);
+
+        const [source, terms, , options] = fetchAggregator.mock.calls[0];
+        expect([source, terms]).toEqual(["bumeran", ["Full Stack Developer"]]);
+        await expect(options.wantsTitle("Desarrollador Full Stack")).resolves.toBe(true);
+        classified.roleName = "Accountant";
+        await expect(options.wantsTitle("Analista Contable")).resolves.toBe(false);
+    });
+
+    it("el cron le dice cuándo se le corta el tiempo al perfil", async () => {
+        vi.useFakeTimers({ now: new Date("2026-10-29T12:00:00.000Z") });
+        fetchAggregator.mockResolvedValue([]);
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 1 });
+
+        await runScheduledSearch({ ...bumeran, profileId: "profile-1", lastRunAt: null }, new Map(), 60_000);
+
+        expect(fetchAggregator.mock.calls[0][3].deadline).toBe(Date.parse("2026-10-29T12:01:00.000Z"));
+        vi.useRealTimers();
+    });
+
+    it("varias ofertas confidenciales no son la misma empresa: ni repetidas ni topeadas", async () => {
+        fetchAggregator.mockResolvedValue(["1", "2", "3"].map((id) => offer(id, { company: null })));
+
+        const result = await runJobSearch("profile-1", { ...bumeran, maxPerCompanyPerMonth: 1 });
+
+        expect(result.created).toBe(3);
+        for (const call of create.mock.calls) expect(call[1]).toMatchObject({ company: undefined, applyMode: "UNSUPPORTED" });
+    });
+
+    /** La fuente avisa que no leyó todo: por el portal (false) o porque no alcanzó el tiempo (true). */
+    const partial = (message: string, outOfTime: boolean) =>
+        fetchAggregator.mockImplementation(async (_source, _terms, _abort, options) => {
+            options.warn(message, outOfTime);
+            return [offer("1")];
+        });
+
+    it("una lectura parcial deja las ofertas y queda anotada como problema de la fuente", async () => {
+        partial("el sitio respondió 429 y no se pidió más", false);
+
+        const result = await runJobSearch("profile-1", bumeran);
+
+        expect(result.created).toBe(1);
+        expect(result.bySource.bumeran).toMatchObject({ error: "el sitio respondió 429 y no se pidió más", partial: true });
+        expect(result.errors).toEqual(["bumeran: el sitio respondió 429 y no se pidió más"]);
+        expect(result.summary).toContain("Llegaron incompletas: Bumeran y ZonaJobs.");
+        expect(result.summary).not.toContain("Fallaron");
+    });
+
+    it("si la fuente falla, el resumen la nombra como la ve el usuario", async () => {
+        fetchAggregator.mockRejectedValue(new Error("caída"));
+
+        const result = await runJobSearch("profile-1", bumeran);
+
+        expect(result.summary).toContain("Fallaron: Bumeran y ZonaJobs.");
+    });
+
+    it("lo cortado por tiempo no se comparte ni se guarda: el perfil que sigue lo vuelve a pedir", async () => {
+        partial("no alcanzó el tiempo para leer todo", true);
+        const cache = new Map();
+        const listings = { get: vi.fn(), set: vi.fn() };
+
+        await runJobSearch("profile-1", bumeran, cache, { dryRun: true, listings });
+        await runJobSearch("profile-2", bumeran, cache, { dryRun: true, listings });
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+        expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    it("un error por falta de tiempo tampoco se comparte", async () => {
+        fetchAggregator.mockRejectedValue(Object.assign(new Error("No alcanzó el tiempo"), { outOfTime: true }));
+        const cache = new Map();
+
+        await runJobSearch("profile-1", bumeran, cache);
+        await runJobSearch("profile-2", bumeran, cache);
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(2);
+    });
+
+    it("lo que frenó el portal sí se comparte, con su aviso: no se insiste", async () => {
+        partial("el sitio respondió 403 y no se pidió más", false);
+        const cache = new Map();
+
+        await runJobSearch("profile-1", bumeran, cache);
+        const second = await runJobSearch("profile-2", bumeran, cache);
+
+        expect(fetchAggregator).toHaveBeenCalledTimes(1);
+        expect(second.bySource.bumeran.error).toContain("403");
+    });
+});
+
+describe("la misma vacante en Bumeran y en el HiringRoom de la empresa", () => {
+    const search = { ...settings, sources: ["bumeran"], atsBoards: ["hiringroom:kpmg"] };
+    const publish = (bumeranCompany: string) => {
+        const ad = { title: "Desarrollador Full Stack", location: "Remoto desde Buenos Aires, Argentina" };
+        fetchAggregator.mockResolvedValue([
+            job("1118709552", { ...ad, source: "bumeran", company: bumeranCompany, url: "https://www.bumeran.com.ar/empleos/dev-1118709552.html" }),
+        ]);
+        const id = "kpmg:66708149410915a44e5d9e93";
+        fetchAtsBoard.mockResolvedValue({
+            jobs: [job(id, { ...ad, source: "hiringroom", company: "kpmg", url: "https://kpmg.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93" })],
+            openIds: [id],
+        });
+    };
+
+    it("con el mismo nombre de empresa entra una sola vez, y la envía el usuario", async () => {
+        publish("KPMG");
+
+        const result = await runJobSearch("profile-1", search);
+
+        expect(result.created).toBe(1);
+        expect(create.mock.calls[0][1]).toMatchObject({ source: "bumeran", applyMode: "UNSUPPORTED" });
+        expect(result.offers.find((offer) => offer.source === "hiringroom")).toMatchObject({
+            board: "kpmg",
+            decision: "IN_ACCOUNT",
+            reason: "Repetida: ya está desde Bumeran y ZonaJobs",
+        });
+    });
+
+    // No es lo ideal, es lo que pasa: el dedupe compara el nombre entero y "Argentina" es parte del nombre
+    it('si Bumeran la llama "KPMG Argentina", hoy entran las dos', async () => {
+        publish("KPMG Argentina");
+
+        const result = await runJobSearch("profile-1", search);
+
+        expect(create.mock.calls.map(([, input]) => [input.source, input.applyMode])).toEqual([
+            ["bumeran", "UNSUPPORTED"],
+            ["hiringroom", "UNSUPPORTED"],
+        ]);
+        expect(result.created).toBe(2);
+    });
+});
+
+describe("HiringRoom: tiempo y lecturas a medias", () => {
+    const START = Date.parse("2026-12-24T12:00:00Z");
+    const search = { ...settings, sources: [], atsBoards: ["hiringroom:acme"] };
+    const posting = job("acme:1", { source: "hiringroom", url: "https://acme.hiringroom.com/jobs/get_vacancy/1", location: "Remoto" });
+    const endOf = (call = 0) => fetchAtsBoard.mock.calls[call][3].end - START;
+
+    afterEach(() => vi.useRealTimers());
+
+    it("en el cron para antes de que se le corte el tiempo al perfil", async () => {
+        vi.useFakeTimers({ now: START });
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+        db.jobSearchSettings.updateMany.mockResolvedValue({ count: 1 });
+
+        await runScheduledSearch({ ...search, profileId: "profile-1", lastRunAt: null }, new Map(), 40_000);
+
+        expect(endOf()).toBe(25_000);
+    });
+
+    it('en "Buscar ahora" y en la prueba de filtros, que no pasan un tope, tiene el mismo que Bumeran, entre todas las empresas', async () => {
+        vi.useFakeTimers({ now: START });
+        fetchAtsBoard.mockImplementation(async () => {
+            await new Promise((resolve) => setTimeout(resolve, 10_000));
+            return { jobs: [], openIds: [] };
+        });
+
+        const pending = runJobSearch("profile-1", { ...search, atsBoards: Array.from({ length: 6 }, (_, n) => `hiringroom:acme${n}`) });
+        await vi.advanceTimersByTimeAsync(20_000);
+        await pending;
+
+        // La sexta empezó 10 segundos después y para a la misma hora
+        expect([endOf(0), endOf(5)]).toEqual([50_000, 50_000]);
+    });
+
+    it("le dice de quién puede ser cada título, para no pedir detalles que no le sirven a nadie", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+        await runJobSearch("profile-1", search);
+
+        const { titleInterest } = fetchAtsBoard.mock.calls[0][3];
+        const interests: string[] = [];
+        // "Otros" es donde el admin manda lo que no es un puesto del diccionario: nadie lo puede elegir
+        for (const role of ["Full Stack Developer", "Accountant", null, "Otros"]) {
+            classified.roleName = role;
+            interests.push(await titleInterest("Título"));
+        }
+        expect(interests).toEqual(["MINE", "OTHERS", "NONE", "NONE"]);
+    });
+
+    it("lo cortado por tiempo deja las ofertas con su aviso y el perfil que sigue lo vuelve a pedir", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "no alcanzó el tiempo para leer todo", outOfTime: true });
+        const cache = new Map();
+        const listings = { get: vi.fn(), set: vi.fn() };
+
+        const result = await runJobSearch("profile-1", search, cache, { listings });
+        await runJobSearch("profile-2", search, cache, { listings });
+
+        expect(result.created).toBe(1);
+        expect(result.bySource["hiringroom:acme"].error).toBe("no alcanzó el tiempo para leer todo");
+        expect(result.summary).toContain("Llegaron incompletas: HiringRoom.");
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(2);
+        expect(listings.set).not.toHaveBeenCalled();
+    });
+
+    /** El conector de verdad contra un sitio en el que los avisos (o todo) no contestan hasta que se los corta. */
+    async function hangingSite(hangs: (url: string) => boolean) {
+        vi.useFakeTimers({ now: START });
+        const actual = await vi.importActual<typeof import("./sources")>("./sources");
+        fetchAtsBoard.mockImplementation(actual.fetchAtsBoard);
+        const card =
+            '<a href="/jobs/get_vacancy/66708149410915a44e5d9e93"><h4 class="name__vacancy">Full Stack Developer</h4></a>';
+        const site = vi.fn((url: string, init: RequestInit) => {
+            if (hangs(url)) return new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(init.signal!.reason)));
+            const list = { result: "success", data: { htmlContent: card, total_vacancies: 1 } };
+            return Promise.resolve(new Response(url.includes("/getVacanciesForPortal/") ? JSON.stringify(list) : "<html></html>"));
+        });
+        vi.stubGlobal("fetch", site);
+        return site;
+    }
+
+    it.each([
+        ["los avisos", (url: string) => url.includes("/get_vacancy/")],
+        ["el portal", () => true],
+    ])("una empresa en la que cuelgan %s se pide una sola vez para todos los perfiles", async (_, hangs) => {
+        const site = await hangingSite(hangs);
+        // Más corto que el tope de cada pedido no hay: la suelta el de la empresa recién a los 25 s
+        const cache = new Map();
+        const profile = async (profileId: string) => {
+            const started = Date.now();
+            const pending = runJobSearch(profileId, search, cache);
+            await vi.advanceTimersByTimeAsync(60_000);
+            const result = await pending;
+            return { error: result.bySource["hiringroom:acme"].error, requests: site.mock.calls.length, started };
+        };
+
+        const first = await profile("profile-1");
+        const second = await profile("profile-2");
+
+        expect(first.error).toBeTruthy();
+        expect(second.error).toBe(first.error);
+        expect(second.requests).toBe(first.requests);
+        vi.unstubAllGlobals();
+    });
+
+    it("el nombre del directorio llega al conector", async () => {
+        employerName.mockResolvedValue("Acme SA");
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+        await runJobSearch("profile-1", search);
+
+        await expect(fetchAtsBoard.mock.calls[0][3].directoryName("acme")).resolves.toBe("Acme SA");
+        expect(employerName).toHaveBeenCalledWith("hiringroom:acme");
+    });
+
+    it("con varias empresas caídas, el resumen nombra a HiringRoom una sola vez", async () => {
+        fetchAtsBoard.mockRejectedValue(new Error("caída"));
+
+        const result = await runJobSearch("profile-1", { ...search, atsBoards: ["hiringroom:acme", "hiringroom:otra"] });
+
+        expect(result.summary).toContain("Fallaron: HiringRoom.");
+        expect(result.errors).toHaveLength(2);
+    });
+
+    it("lo que frenó el sitio se comparte, con su aviso: no se insiste", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [posting], openIds: null, warning: "el sitio respondió 429 y no se pidió más", outOfTime: false });
+        const cache = new Map();
+
+        await runJobSearch("profile-1", search, cache);
+        const second = await runJobSearch("profile-2", search, cache);
+
+        expect(fetchAtsBoard).toHaveBeenCalledTimes(1);
+        expect(second.bySource["hiringroom:acme"].error).toContain("429");
     });
 });

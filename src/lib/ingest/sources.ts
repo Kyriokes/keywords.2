@@ -1,14 +1,20 @@
 /**
  * Fuentes de ofertas con API pública. Cada una convierte su respuesta a `IngestedJob`.
  * Los parsers son puros (se testean con respuestas reales); `fetchSource` hace los pedidos.
- * Se usan las APIs abiertas que los portales ofrecen para esto. La excepción es Computrabajo, que no
- * tiene API: se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts).
+ * Se usan las APIs abiertas que los portales ofrecen para esto. Las excepciones: Computrabajo, que no tiene API y
+ * del que se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts), y dos de los que se
+ * usa lo que consulta su propio sitio, que no es una API publicada: Bumeran y ZonaJobs (ver ./bumeran.ts) y
+ * HiringRoom (ver ./ats/hiringroom.ts).
  */
 
 import type { Seniority } from "@/lib/positions/rules";
+import type { WorkMode } from "./eligibility";
 import { LIMITS } from "@/lib/validation";
+import { fetchHiringRoom, isHiringRoomCompany, type HiringRoomRequest } from "./ats/hiringroom";
+import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
+import { mapLimit } from "./mapLimit";
 
 export interface IngestedJob {
     source: string;
@@ -29,14 +35,16 @@ export interface IngestedJob {
     publishedAt?: string;
     /** Nivel que informa el portal, para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
+    /** Modalidad que informa el portal sin ser confiable (hoy, solo Bumeran): cuenta solo si el aviso no la dice. */
+    workModeHint?: WorkMode | null;
 }
 
 /** Portales que agregan ofertas de muchas empresas: se consultan una vez por búsqueda. */
-export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbrd", "jobicy", "computrabajo"] as const;
+export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbrd", "jobicy", "computrabajo", "bumeran"] as const;
 /** Portales que se consultan por cada puesto deseado, no una sola vez para todos. */
-export const SEARCH_BY_TERM_SOURCES = new Set<string>(["himalayas", "getonbrd", "computrabajo"]);
+export const SEARCH_BY_TERM_SOURCES = new Set<string>(["himalayas", "getonbrd", "computrabajo", "bumeran"]);
 /** ATS de empresas: se consultan por cada empresa que siga el usuario ("greenhouse:stripe"). */
-export const ATS_SOURCES = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters"] as const;
+export const ATS_SOURCES = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "hiringroom"] as const;
 
 export type AggregatorSource = typeof AGGREGATOR_SOURCES[number];
 export type AtsSource = typeof ATS_SOURCES[number];
@@ -48,14 +56,17 @@ export const SOURCE_LABELS: Record<AggregatorSource | AtsSource, string> = {
     getonbrd: "Get on Board (LatAm)",
     jobicy: "Jobicy (remoto, LatAm)",
     computrabajo: "Computrabajo (Argentina)",
+    bumeran: "Bumeran y ZonaJobs",
     greenhouse: "Greenhouse",
     lever: "Lever",
     ashby: "Ashby",
     workable: "Workable",
     smartrecruiters: "SmartRecruiters",
+    hiringroom: "HiringRoom",
 };
 
 export { htmlToText } from "./html";
+export { mapLimit } from "./mapLimit";
 
 type Json = Record<string, unknown>;
 
@@ -382,7 +393,7 @@ export function parseGreenhouse(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "greenhouse",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.title,
                 company: str(item.company_name) ?? board,
                 url: item.absolute_url,
@@ -405,9 +416,9 @@ export function parseLever(data: unknown, board: string): IngestedJob[] {
             const description = [str(item.descriptionPlain), ...lists].filter(Boolean).join("\n\n");
             return job({
                 source: "lever",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.text,
-                company: board,
+                company: leverAccount(board),
                 url: item.hostedUrl,
                 applyUrl: str(item.applyUrl),
                 description: description || null,
@@ -428,7 +439,7 @@ export function parseAshby(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "ashby",
-                externalId: `${board}:${item.id}`,
+                externalId: atsId(board, item.id),
                 title: item.title,
                 company: board,
                 url: item.jobUrl,
@@ -458,7 +469,7 @@ export function parseWorkable(data: unknown, board: string): IngestedJob[] {
         jobs.filter(isObject).map((item) =>
             job({
                 source: "workable",
-                externalId: item.shortcode === undefined ? undefined : `${board}:${item.shortcode}`,
+                externalId: item.shortcode === undefined ? undefined : atsId(board, item.shortcode),
                 title: item.title,
                 company: company ?? board,
                 url: item.url,
@@ -489,7 +500,7 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
         .filter(Boolean);
     return job({
         source: "smartrecruiters",
-        externalId: data.id === undefined ? undefined : `${board}:${data.id}`,
+        externalId: data.id === undefined ? undefined : atsId(board, data.id),
         title: data.name,
         company: isObject(data.company) ? str(data.company.name) ?? board : board,
         url: data.postingUrl,
@@ -500,14 +511,39 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
     });
 }
 
-/** "greenhouse:stripe" → { source: "greenhouse", board: "stripe" }; null si no es válido. */
-export function parseAtsBoard(value: string): { source: AtsSource; board: string } | null {
-    const match = value
-        .trim()
-        .toLowerCase()
-        .match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})$/);
-    return match ? { source: match[1] as AtsSource, board: match[2] } : null;
+export interface AtsBoard {
+    source: AtsSource;
+    board: string; // como lo escribió el usuario o el directorio: es lo que se le pide a la API (sin el "@eu")
+    key: string; // `${source}:${board.toLowerCase()}`: identidad para comparar y guardar
 }
+
+/**
+ * Marca de las empresas que Lever aloja en Europa ("lever:acme@eu"): decide a qué host se le pide. Es parte de la
+ * identidad (acme y acme@eu son empresas distintas), pero no del nombre de la empresa.
+ */
+const LEVER_EU = /@eu$/i;
+const leverAccount = (board: string) => board.replace(LEVER_EU, "");
+
+/** "Ashby:DeepL" → { source: "ashby", board: "DeepL", key: "ashby:deepl" }; null si no es válido. */
+export function parseAtsBoard(value: string): AtsBoard | null {
+    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters|hiringroom):([a-z0-9][a-z0-9._-]{0,99})(@eu)?$/i);
+    if (!match) return null;
+    const source = match[1].toLowerCase() as AtsSource;
+    if (match[3] && source !== "lever") return null;
+    if (source === "hiringroom") {
+        // La empresa es el subdominio del pedido, que no distingue mayúsculas: queda siempre en minúsculas
+        const company = match[2].toLowerCase();
+        return isHiringRoomCompany(company) ? { source, board: company, key: `${source}:${company}` } : null;
+    }
+    const board = match[3] ? `${match[2]}@eu` : match[2];
+    return { source, board, key: `${source}:${board.toLowerCase()}` };
+}
+
+/**
+ * "empresa:id", como va en el externalId de las ofertas. La empresa, en minúsculas: la identidad no cambia si se
+ * corrige cómo está escrita y lo ya guardado se sigue reconociendo. El id de la publicación queda como viene.
+ */
+const atsId = (board: string, id: unknown) => `${board.toLowerCase()}:${id}`;
 
 const USER_AGENT = "KeyWords job tracker (+https://kwtools.vercel.app)";
 // Las páginas públicas de Computrabajo responden a un navegador, no a un cliente genérico
@@ -527,21 +563,6 @@ const TIMEOUT_MS = 15_000;
 export const MAX_JSON_BYTES = 16_000_000;
 /** Una página de resultados o de detalle de Computrabajo pesa unos cientos de KB. */
 export const MAX_TEXT_BYTES = 3_000_000;
-
-/** Corre `task` sobre cada elemento con `limit` a la vez como mucho; los resultados salen en el orden de `items`. */
-export async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
-    const results: R[] = new Array(items.length);
-    let next = 0;
-    await Promise.all(
-        Array.from({ length: Math.min(limit, items.length) }, async () => {
-            while (next < items.length) {
-                const index = next++;
-                results[index] = await task(items[index]);
-            }
-        })
-    );
-    return results;
-}
 
 /** El cuerpo de la respuesta como texto, leído de a partes: si pasa de `maxBytes` se corta y falla el pedido. */
 async function readBody(response: Response, maxBytes: number, url: string): Promise<string> {
@@ -590,25 +611,40 @@ function redirectTarget(from: string, location: string | null): string {
     return target.href;
 }
 
+/** El portal contestó, pero con un error: `status` dice cuál sin tener que leer el mensaje. */
+export class HttpError extends Error {
+    constructor(
+        readonly status: number,
+        message: string
+    ) {
+        super(message);
+    }
+}
+
 /**
  * Un GET que no sigue redirecciones a ciegas. El pedido sale del servidor y lo comparten todos los perfiles: si un
  * portal (comprometido, con un redirect abierto o mudado de dominio) lo manda a otro lado, se corta en vez de pedir
  * la dirección que el portal indique. Un salto dentro del mismo sitio sí se sigue, hasta MAX_REDIRECTS.
  */
-async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal): Promise<Response> {
+async function fetchSameSite(url: string, headers: Record<string, string>, abort?: AbortSignal, body?: string): Promise<Response> {
     // Un solo tope de tiempo para todos los saltos y la lectura del cuerpo; `abort` lo corta antes si la búsqueda
     // que hizo el pedido se cortó
     const timeout = AbortSignal.timeout(TIMEOUT_MS);
     const signal = abort ? AbortSignal.any([timeout, abort]) : timeout;
     let current = url;
     for (let hops = 0; ; hops++) {
-        const response = await fetch(current, { headers, signal, cache: "no-store", redirect: "manual" });
+        const post = body === undefined ? {} : { method: "POST", body };
+        const response = await fetch(current, { ...post, headers, signal, cache: "no-store", redirect: "manual" });
         if (!REDIRECT_STATUSES.has(response.status)) {
-            if (!response.ok) throw new Error(`${response.status} ${response.statusText} (${url})`);
+            if (!response.ok) throw new HttpError(response.status, `${response.status} ${response.statusText} (${url})`);
             return response;
         }
         await response.body?.cancel().catch(() => undefined);
         if (hops >= MAX_REDIRECTS) throw new Error(`Demasiadas redirecciones (${url})`);
+        // Un POST solo se repite si la redirección lo pide así (307, 308): con las otras se perdería el cuerpo
+        if (body !== undefined && response.status !== 307 && response.status !== 308) {
+            throw new Error(`Redirección que no conserva el pedido (${url})`);
+        }
         current = redirectTarget(current, response.headers.get("location"));
     }
 }
@@ -621,12 +657,14 @@ async function fetchSameSite(url: string, headers: Record<string, string>, abort
  */
 export const HOST_CONCURRENCY = 16;
 const hostSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
+/** En HiringRoom cada empresa tiene su subdominio, pero es un solo sitio: comparten el tope. */
+const slotKey = (hostname: string) => (hostname.endsWith(".hiringroom.com") ? "hiringroom.com" : hostname);
 
 /** Corre `task` cuando hay lugar para un pedido más a ese sitio; los que esperan pasan en orden de llegada. */
 async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> {
-    const { hostname } = new URL(url);
-    let slots = hostSlots.get(hostname);
-    if (!slots) hostSlots.set(hostname, (slots = { active: 0, waiting: [] }));
+    const site = slotKey(new URL(url).hostname);
+    let slots = hostSlots.get(site);
+    if (!slots) hostSlots.set(site, (slots = { active: 0, waiting: [] }));
     const queue = slots;
     if (queue.active >= HOST_CONCURRENCY) await new Promise<void>((resolve) => queue.waiting.push(resolve));
     else queue.active++;
@@ -636,17 +674,34 @@ async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> 
         // El lugar pasa directo al que sigue; si no espera nadie, se libera
         const next = queue.waiting.shift();
         if (next) next();
-        else if (--queue.active === 0) hostSlots.delete(hostname);
+        else if (--queue.active === 0) hostSlots.delete(site);
     }
 }
 
 // El tope de tiempo de cada pedido corre desde que le toca salir, no mientras espera su lugar
 
-async function getJsonFrom(url: string, abort?: AbortSignal): Promise<unknown> {
+/** Un pedido que responde JSON, con los topes de tamaño, tiempo, redirecciones y pedidos a la vez por sitio. */
+async function requestJson(url: string, headers: Record<string, string>, abort?: AbortSignal, body?: string): Promise<unknown> {
     return withHostSlot(url, async () => {
-        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json" }, abort);
+        const response = await fetchSameSite(url, { "User-Agent": USER_AGENT, Accept: "application/json", ...headers }, abort, body);
         return JSON.parse(await readBody(response, MAX_JSON_BYTES, url));
     });
+}
+
+const getJsonFrom = (url: string, abort?: AbortSignal, headers: Record<string, string> = {}) => requestJson(url, headers, abort);
+
+/** Como getJsonFrom, con un POST de JSON o de formulario. */
+export async function postTo(
+    url: string,
+    body: { json: unknown } | { form: Record<string, string> },
+    headers: Record<string, string> = {},
+    abort?: AbortSignal
+): Promise<unknown> {
+    const [type, payload] =
+        "json" in body
+            ? ["application/json", JSON.stringify(body.json)]
+            : ["application/x-www-form-urlencoded", new URLSearchParams(body.form).toString()];
+    return requestJson(url, { "Content-Type": type, ...headers }, abort, payload);
 }
 
 /** Una página HTML pública, pedida como la pediría un navegador en Argentina. */
@@ -693,11 +748,20 @@ export async function fetchGetOnBoard(terms: string[], get: GetJson): Promise<In
     return [...searches, ...categories.flat()].flatMap(parseGetOnBoard);
 }
 
+export type AggregatorOptions = Partial<Pick<BumeranRequest, "wantsTitle" | "deadline" | "warn">>;
+
 /**
  * Ofertas recientes de un portal agregador. `terms` son los puestos buscados. Con `abort`, los pedidos se cortan
  * (y no sale ninguno más) cuando se corta la búsqueda que los pidió; pasarlo solo si nadie más espera estos pedidos.
+ * `options` es lo que necesita Bumeran: su filtro de puestos, cuándo se le corta el tiempo a la búsqueda y dónde
+ * avisar si no leyó todo.
  */
-export async function fetchAggregator(source: AggregatorSource, terms: string[], abort?: AbortSignal): Promise<IngestedJob[]> {
+export async function fetchAggregator(
+    source: AggregatorSource,
+    terms: string[],
+    abort?: AbortSignal,
+    options: AggregatorOptions = {}
+): Promise<IngestedJob[]> {
     const getJson: GetJson = (url) => getJsonFrom(url, abort);
     switch (source) {
         case "remotive":
@@ -734,6 +798,20 @@ export async function fetchAggregator(source: AggregatorSource, terms: string[],
             abort?.throwIfAborted();
             return compact(jobs.map(job));
         }
+        case "bumeran": {
+            const { wantsTitle, deadline, warn } = options;
+            // Pide un detalle por aviso: sin saber cuáles son de los puestos buscados no se pide ninguno
+            if (!wantsTitle) throw new Error("Bumeran necesita el filtro de puestos");
+            const jobs = await fetchBumeran(terms, {
+                post: postTo,
+                get: (url, headers, signal) => getJsonFrom(url, signal, headers),
+                wantsTitle,
+                signal: abort,
+                deadline,
+                warn,
+            });
+            return compact(jobs.map(job));
+        }
     }
 }
 
@@ -746,10 +824,16 @@ export interface AtsListing {
      * podido leer o no. null si la lista no vino completa: con eso no se puede decir que una oferta ya no está.
      */
     openIds: string[] | null;
+    /** La fuente no pudo leer todo: las ofertas que trae valen, y esto se anota como su problema. */
+    warning?: string;
+    /** Lo que faltó fue solo por tiempo: no se comparte con otras búsquedas ni se guarda. */
+    outOfTime?: boolean;
 }
 
+/** Los ATS que contestan la lista en JSON; HiringRoom la manda en HTML y se lee en ./ats/hiringroom.ts. */
+type JsonAts = Exclude<AtsSource, "hiringroom">;
 /** Dónde viene la lista de publicaciones en la respuesta de cada ATS (null: la respuesta es la lista) y cuál es su id. */
-const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
+const ATS_LIST: Record<JsonAts, { list: string | null; id: string }> = {
     greenhouse: { list: "jobs", id: "id" },
     lever: { list: null, id: "id" },
     ashby: { list: "jobs", id: "id" },
@@ -761,7 +845,7 @@ const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
  * La lista de publicaciones dentro de la respuesta de un ATS. Si no está donde tiene que estar, el pedido falló:
  * leerla como una lista vacía hacía pasar por cerradas todas las ofertas de esa empresa.
  */
-function atsPostings(source: AtsSource, data: unknown): unknown[] {
+function atsPostings(source: JsonAts, data: unknown): unknown[] {
     const { list } = ATS_LIST[source];
     const postings = list === null ? data : isObject(data) ? data[list] : undefined;
     if (!Array.isArray(postings)) throw new Error(`Respuesta inesperada de ${SOURCE_LABELS[source]}`);
@@ -772,19 +856,32 @@ function atsPostings(source: AtsSource, data: unknown): unknown[] {
  * Los ids de todo lo publicado, tomados de la lista y no de las ofertas que se armaron con ella: una publicación sin
  * descripción no sirve como oferta, pero sigue abierta. null si el ATS avisa que hay más (`total`) o si alguna no trae id.
  */
-function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?: unknown): string[] | null {
+function openIdsOf(source: JsonAts, board: string, postings: unknown[], total?: unknown): string[] | null {
     if (typeof total === "number" && total > postings.length) return null;
     const ids: string[] = [];
     for (const posting of postings) {
         const id = isObject(posting) ? posting[ATS_LIST[source].id] : undefined;
         if (typeof id !== "number" && !(typeof id === "string" && id)) return null;
-        ids.push(`${board}:${id}`);
+        ids.push(atsId(board, id));
     }
     return ids;
 }
 
+/** Lo que necesita HiringRoom, que pide un detalle por aviso; los demás ATS no lo miran. */
+export type AtsBoardOptions = Pick<HiringRoomRequest, "end" | "titleInterest" | "directoryName">;
+
 /** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
-export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal): Promise<AtsListing> {
+export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal, options: AtsBoardOptions = {}): Promise<AtsListing> {
+    if (source === "hiringroom") {
+        const listing = await fetchHiringRoom(board, {
+            get: getText,
+            post: (url, form, signal) => postTo(url, { form }, {}, signal),
+            signal: abort,
+            ...options,
+        });
+        // Pasan por job() como las demás: mismos recortes y la misma comprobación del link
+        return { ...listing, jobs: compact(listing.jobs.map(job)) };
+    }
     const name = encodeURIComponent(board);
     const getJson: GetJson = (url) => getJsonFrom(url, abort);
     const get = async (url: string) => {
@@ -798,7 +895,8 @@ export async function fetchAtsBoard(source: AtsSource, board: string, abort?: Ab
             return { jobs: parseGreenhouse(data, board), openIds: openIdsOf(source, board, postings, total) };
         }
         case "lever": {
-            const { data, postings } = await get(`https://api.lever.co/v0/postings/${name}?mode=json`);
+            const host = LEVER_EU.test(board) ? "api.eu.lever.co" : "api.lever.co";
+            const { data, postings } = await get(`https://${host}/v0/postings/${encodeURIComponent(leverAccount(board))}?mode=json`);
             return { jobs: parseLever(data, board), openIds: openIdsOf(source, board, postings) };
         }
         case "ashby": {

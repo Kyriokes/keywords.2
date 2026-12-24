@@ -1,0 +1,31 @@
+{
+  "aviso": {
+    "estado": "activo",
+    "titulo": "Asesor/a de Ventas",
+    "descripcion": "<p><strong>Asesor/a de Ventas</strong></p><p><strong>Resumen del Puesto</strong></p><p>Estamos en la búsqueda de un/a <strong>Asesor/a de Ventas</strong> con conocimiento en el área de salud y/o deporte (EXCLUYENTE)</p><p><strong>Requisitos</strong></p><ul> <li>Experiencia previa en roles de ventas.</li> <li>Conocimiento y/o experiencia en el área de salud y/o deporte.</li> <li>Excelentes habilidades de comunicación, negociación y persuasión.</li> <li>Orientación a resultados y al logro de objetivos.</li> <li>Disponibilidad para trabajar a tiempo completo.</li></ul>",
+    "empresa": {
+      "denominacion": "Nutrishop ",
+      "confidencial": false
+    },
+    "requisitos": {
+      "salario": {
+        "excluyente": false,
+        "salarioMinimo": 1200000,
+        "salarioMaximo": 1300000,
+        "frecuenciaPago": {
+          "id": 4,
+          "nombre": "por Mes"
+        },
+        "tipo": "BRUTO",
+        "solicitarCandidato": false
+      }
+    },
+    "modalidadTrabajo": {
+      "nombre": "Presencial"
+    },
+    "localizacion": {
+      "detalle": "Capital Federal, Buenos Aires, Argentina",
+      "paisDetalle": "Argentina"
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { useState } from 'react'
 import { FlaskConical, Loader2, Plus, Search, X } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { toast } from 'sonner'
+import { EmployerSearch } from '@/components/EmployerSearch'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -219,7 +220,7 @@ function PreviewResults({ preview }: { preview: Preview }) {
         <div className="space-y-3 rounded-md border p-3 text-sm">
             <p className="font-medium">{preview.summary}</p>
             {preview.errors.length > 0 && (
-                <p className="text-xs text-muted-foreground">No respondieron: {preview.errors.join(' · ')}</p>
+                <p className="text-xs text-muted-foreground">Problemas: {preview.errors.join(' · ')}</p>
             )}
             {[
                 { title: `Entrarían (${passes.length})`, items: passes },
@@ -277,7 +278,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
 
     // Las sugeridas que ya se escribieron en la caja dejan de ofrecerse
     const typedBoards = new Set(boards.split(/[\n,]/).map((board) => board.trim().toLowerCase()))
-    const suggestions = initial.suggestedBoards.filter((suggestion) => !typedBoards.has(suggestion.board))
+    const suggestions = initial.suggestedBoards.filter((suggestion) => !typedBoards.has(suggestion.board.toLowerCase()))
 
     const toggle = (setter: typeof setSources) => (value: string) =>
         setter((current) => (current.includes(value) ? current.filter((item) => item !== value) : [...current, value]))
@@ -350,7 +351,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
             </summary>
             <div className="space-y-5 border-t p-4">
                 <p className="text-sm text-muted-foreground">
-                    Todos los días se revisan portales con API pública. Las ofertas de tus puestos deseados que encajan con tu CV
+                    Todos los días se revisan los portales que marques y las empresas que sigas. Las ofertas de tus puestos deseados que encajan con tu CV
                     y pasan los filtros entran a &quot;Por aprobar&quot;. No usa tokens de Claude.
                 </p>
 
@@ -372,6 +373,7 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                 </fieldset>
 
                 <div className="space-y-2">
+                    <EmployerSearch boards={boards} onBoardsChange={setBoards} dead={initial.deadBoards} />
                     <Label htmlFor="atsBoards">Empresas a seguir (una por línea)</Label>
                     <Textarea
                         id="atsBoards"
@@ -381,9 +383,10 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                         className="min-h-24 font-mono text-sm"
                     />
                     <p className="text-xs text-muted-foreground">
-                        El nombre sale del link de empleos de la empresa: boards.greenhouse.io/<strong>stripe</strong>, jobs.lever.co/
-                        <strong>netflix</strong>, jobs.ashbyhq.com/<strong>notion</strong>, apply.workable.com/<strong>workstate</strong>,
-                        jobs.smartrecruiters.com/<strong>Endava</strong> (de SmartRecruiters se toman las publicadas en Argentina).
+                        También podés escribirla a mano, como ats:nombre, con el nombre de su link de empleos: jobs.lever.co/
+                        <strong>netflix</strong> es lever:netflix (si es de jobs.eu.lever.co, lever:nombre@eu) y{' '}
+                        <strong>fravega</strong>.hiringroom.com es hiringroom:fravega. De SmartRecruiters se toman las publicadas en Argentina;
+                        de HiringRoom, hasta 40 por empresa, de los últimos 90 días y de puestos que KeyWords conoce.
                     </p>
                     {suggestions.length > 0 && (
                         <div className="space-y-2 rounded-md bg-muted px-3 py-2">

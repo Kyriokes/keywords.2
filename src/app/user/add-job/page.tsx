@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useApplicationStore } from "@/store/applicationStore";
 import { useStatsStore } from "@/store/statsStore";
 import { useCvStore } from "@/store/cvStore";
+import { CoverageNotice } from "@/components/CoverageNotice";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -34,7 +35,7 @@ interface QuotaStatus {
 }
 
 export default function AddJobPage() {
-    const { setPendingApplication, applications, fetchApplications } = useApplicationStore();
+    const { setPendingApplication, applications, fetchApplications, coverage, clearCoverage } = useApplicationStore();
     const { cvs, fetchCVs } = useCvStore();
     const { logGeneration } = useStatsStore();
 
@@ -63,6 +64,9 @@ export default function AddJobPage() {
 
         return () => { cancelled = true; };
     }, [fetchApplications, fetchCVs]);
+
+    // El aviso es de la oferta recién cargada: al salir de la pantalla se descarta
+    useEffect(() => clearCoverage, [clearCoverage]);
 
     const activeCv = useMemo(() =>
         cvs.find(c => c.isPrimary) || cvs[0] || null,
@@ -99,6 +103,7 @@ export default function AddJobPage() {
             return;
         }
 
+        clearCoverage();
         setIsProcessing(true);
         try {
             const result = await processJobApplication(
@@ -294,6 +299,10 @@ export default function AddJobPage() {
                             "Procesar y guardar"
                         )}
                     </Button>
+
+                    {coverage && (
+                        <CoverageNotice key={coverage.result.message} title={coverage.title} coverage={coverage.result} onClose={clearCoverage} />
+                    )}
                 </div>
 
                 <aside className="w-full max-w-sm mt-2 lg:mt-5 lg:ml-auto lg:sticky lg:top-6">

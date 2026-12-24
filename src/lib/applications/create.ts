@@ -8,6 +8,7 @@ import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { isManualOffer } from "./applyMode";
 import { linkKey } from "./linkKey";
+import { recordStatusEvent } from "./events";
 import { computeMatchScore } from "./prepare";
 import { isSentStatus } from "./transitions";
 import type { ApprovalOrigin } from "./status";
@@ -135,7 +136,12 @@ export async function createApplicationForProfile(
         if (await alreadyInProfile(tx, profileId, input)) return duplicateLink;
         if (!(await hasStorageFor(tx, profileId, textBytes(input.jobDescription, input.notes)))) return storageFull;
 
-        return tx.jobApplication.create({
+        // Sin estado, la base la deja enviada
+        const status = input.status ?? "APPLIED";
+        // Una que entra enviada se envió en su fecha o ahora
+        const now = new Date();
+        const appliedAt = isSentStatus(status) ? (input.date ?? now) : undefined;
+        const created = await tx.jobApplication.create({
             data: {
                 profileId,
                 jobTitle: input.jobTitle,
@@ -146,9 +152,8 @@ export async function createApplicationForProfile(
                 date: input.date,
                 status: input.status,
                 approvedBy: input.status === "APPROVED" ? (opts.approvedBy ?? null) : null,
-                // Una que entra enviada (sin estado, la base la deja enviada) se envió en su fecha o ahora: así
-                // figura entre las enviadas igual que las que se marcan después
-                ...(isSentStatus(input.status ?? "APPLIED") ? { appliedAt: input.date ?? new Date() } : {}),
+                // Con fecha de envío figura entre las enviadas igual que las que se marcan después
+                ...(appliedAt ? { appliedAt } : {}),
 
                 company: input.company,
                 source: input.source,
@@ -173,6 +178,22 @@ export async function createApplicationForProfile(
             },
             include: applicationInclude,
         });
+
+        // El historial de una que entra ya enviada. Solo la app las carga así (a mano o desde un respaldo). Si ya
+        // tiene respuesta de la empresa, no se sabe cuándo se envió ni cuándo respondió: las dos fechas son aproximadas
+        if (appliedAt) {
+            const answered = status !== "APPLIED";
+            // La fecha de envío puede estar adelantada (la de hoy se guarda a las 12:00 UTC). En el historial no:
+            // quedaría después de lo que se anote desde ahora, y un APPLIED al final borra la entrevista
+            const sentAt = new Date(Math.min(appliedAt.getTime(), now.getTime()));
+            await recordStatusEvent(tx, created.id, "APPLIED", "USER", sentAt, { approximate: answered });
+            if (answered) {
+                // Siempre después del envío, aunque sea por un milisegundo: el orden no depende de desempates
+                const answeredAt = new Date(Math.max(now.getTime(), sentAt.getTime() + 1));
+                await recordStatusEvent(tx, created.id, status, "USER", answeredAt, { approximate: true });
+            }
+        }
+        return created;
     });
     if ("ok" in application) return application;
 

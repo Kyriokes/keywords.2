@@ -76,3 +76,66 @@ describe("linkKey", () => {
         expect(linkKey("")).toBe("");
     });
 });
+
+describe("linkKey con empresas europeas", () => {
+    it("el link del formulario de Lever EU es la misma oferta que la publicación que trae la API", () => {
+        expect(linkKey("https://jobs.eu.lever.co/acme/abc/apply?lever-source=LinkedIn")).toBe(linkKey("https://jobs.eu.lever.co/acme/abc"));
+    });
+
+    it("la misma ruta en Europa y fuera de Europa son ofertas distintas", () => {
+        expect(linkKey("https://jobs.eu.lever.co/acme/abc")).not.toBe(linkKey("https://jobs.lever.co/acme/abc"));
+    });
+});
+
+describe("linkKey de Bumeran y ZonaJobs", () => {
+    const key = linkKey("https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html");
+
+    it("los dos sitios y cualquier slug con el mismo id son la misma oferta", () => {
+        for (const link of [
+            "https://www.zonajobs.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html",
+            "http://bumeran.com.ar/empleos/otro-titulo-1118709552.html?utm_source=x",
+            "zonajobs.com.ar/empleos/1118709552.html",
+            "https://www.bumeran.com.ar/empleos/dev-1118709552.html?recommended=true#top",
+        ]) {
+            expect(linkKey(link), link).toBe(key);
+        }
+    });
+
+    it("otro id, otra ruta u otro dominio no", () => {
+        for (const link of [
+            "https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709553.html",
+            "https://www.bumeran.com.ar/empleos/dev1118709552.html",
+            "https://www.bumeran.com.ar/empresas/acme-1118709552.html",
+            "https://www.bumeran.com.ar/empleos/area/dev-1118709552.html",
+            "https://www.bumeran.com.ar/empleos/dev-1118709552.html/postular",
+            "https://bumeran.com.ar.otro.com/empleos/dev-1118709552.html",
+            "https://otrobumeran.com.ar/empleos/dev-1118709552.html",
+            "https://www.bumeran.com.pe/empleos/dev-1118709552.html",
+        ]) {
+            expect(linkKey(link), link).not.toBe(key);
+        }
+    });
+});
+
+describe("linkKey de HiringRoom", () => {
+    const AD = "hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93";
+    const key = linkKey(`https://fravega.${AD}`);
+
+    it("el mismo aviso con parámetros, o su formulario, que va sin la empresa", () => {
+        for (const link of [`https://fravega.${AD}?source=linkedin`, `http://fravega.${AD}/#top`, `https://${AD}/candidates/new`, `https://www.${AD}`]) {
+            expect(linkKey(link), link).toBe(key);
+        }
+    });
+
+    it("otro id, otra ruta u otro dominio no", () => {
+        for (const link of [
+            "https://fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e94",
+            "https://fravega.hiringroom.com/jobs",
+            "https://fravega.hiringroom.com/jobs/microsite/66708149410915a44e5d9e93",
+            `https://fravega.${AD}`.replace("hiringroom.com", "otrohiringroom.com"),
+            `https://fravega.${AD}`.replace("hiringroom.com", "hiringroom.com.evil.com"),
+        ]) {
+            expect(linkKey(link), link).not.toBe(key);
+        }
+    });
+});
