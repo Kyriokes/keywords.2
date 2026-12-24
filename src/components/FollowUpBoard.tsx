@@ -83,8 +83,24 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
             }
         })
 
-    const changeStatus = (status: ApplicationStatusValue, done: string, description?: string) =>
-        run(() => updateApplicationStatus(item.id, status), done, description)
+    // Cualquiera de estos cambios saca la tarjeta de la lista, y con ella el borrador
+    const changeStatus = async (status: ApplicationStatusValue, done: string, description?: string) => {
+        const confirmed = await draft.confirmLoss({
+            title: '¿Seguir sin copiar lo que editaste?',
+            description: 'La postulación sale de esta lista y el borrador no se guarda: tus cambios se pierden.',
+            confirmLabel: 'Seguir igual',
+        })
+        if (confirmed) run(() => updateApplicationStatus(item.id, status), done, description)
+    }
+
+    const saveNote = async (note: string) => {
+        const confirmed = await draft.confirmLoss({
+            title: '¿Anotarlo sin copiar lo que editaste?',
+            description: 'Queda anotado que escribiste, pero KeyWords no guarda el texto del mensaje: tus cambios se pierden.',
+            confirmLabel: 'Anotar igual',
+        })
+        if (confirmed) run(() => recordFollowUp(item.id, note), 'Anotado')
+    }
 
     // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
     const focusOpener = (name: string) => openerRef.current?.querySelector<HTMLButtonElement>(`[data-panel="${name}"]`)?.focus()
@@ -186,7 +202,7 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
             </div>
 
             {draft.isOpen && <FollowUpDraftPanel item={item} draft={draft} onClose={closeDraft} />}
-            {panel === 'note' && <NoteForm busy={busy} onSave={(note) => run(() => recordFollowUp(item.id, note), 'Anotado')} onCancel={closePanel} />}
+            {panel === 'note' && <NoteForm busy={busy} onSave={saveNote} onCancel={closePanel} />}
             {panel === 'reply' && (
                 <div role="group" aria-label="Qué te respondieron" className="flex flex-wrap gap-2 rounded-md border p-3">
                     {REPLIES.filter((reply) => canTransition('USER', item.status, reply.status)).map((reply) => (
