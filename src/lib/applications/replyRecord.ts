@@ -29,6 +29,13 @@ export interface SavedReply {
     canUndo: boolean;
 }
 
+interface LoadedInterview {
+    createdAt: Date;
+}
+
+/** Si el usuario cargó una entrevista después de esa respuesta: las que ya estaban no cambian nada. */
+const hasLaterInterview = (interviews: LoadedInterview[], reply: SavedEvent) => interviews.some(({ createdAt }) => createdAt >= reply.createdAt);
+
 const EVENT_FIELDS = { id: true, type: true, status: true, note: true, occurredAt: true, createdAt: true } as const;
 interface SavedEvent {
     id: string;
@@ -73,12 +80,17 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
     return withProfileLock<ActionResult<SavedReply>>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id, profileId },
-            select: { status: true, appliedAt: true, events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS } },
+            select: {
+                status: true,
+                appliedAt: true,
+                events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS },
+                interviews: { select: { createdAt: true } },
+            },
         });
         if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
 
         const now = new Date();
-        const { status, events, appliedAt } = application;
+        const { status, events, interviews, appliedAt } = application;
         const to = replyTarget(reply, application);
         if (!to) {
             const isRecent = ({ createdAt }: SavedEvent) => now.getTime() - createdAt.getTime() < REPEATED_CLICK_MS;
@@ -90,7 +102,8 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
                 .reduce<{ event: SavedEvent; types: RecordedReply[] } | null>((best, other) => (best && best.types.length < other.types.length ? best : other), null);
             if (repeated) {
                 const { event, types } = repeated;
-                return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo: undoneBy(application, event) !== null } };
+                const canUndo = undoneBy(application, event) !== null && !hasLaterInterview(interviews, event);
+                return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo } };
             }
         }
         if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
@@ -131,18 +144,18 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
 
 /**
  * Borra una respuesta recién anotada, con el cambio de estado que trajo, y deja la postulación como estaba. Solo antes
- * de los 10 minutos y si después no pasó nada más. `replyId` es la que devolvió `saveReply`: así un segundo clic no se
- * lleva la respuesta anterior.
+ * de los 10 minutos y si después no pasó nada más, tampoco cargar una entrevista. `replyId` es la que devolvió
+ * `saveReply`: así un segundo clic no se lleva la respuesta anterior.
  */
 export async function undoSavedReply(profileId: string, id: string, replyId: string): Promise<ActionResult> {
     return withProfileLock<ActionResult>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id, profileId },
-            select: { status: true, events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS } },
+            select: { status: true, events: { orderBy: EVENT_ORDER, select: EVENT_FIELDS }, interviews: { select: { createdAt: true } } },
         });
         if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
 
-        const { status, events } = application;
+        const { status, events, interviews } = application;
         const saved = events.find((event) => event.id === replyId && event.type === TYPE);
         const changed: ActionResult = {
             ok: false,
@@ -157,6 +170,14 @@ export async function undoSavedReply(profileId: string, id: string, replyId: str
         const step = stepOf(events, saved)?.event;
         const undone = undoneBy(application, saved);
         if (!undone) return changed;
+        // No se borra sola ni queda en una postulación que ya no está en entrevista: la carga el usuario y la borra él
+        if (hasLaterInterview(interviews, saved)) {
+            return {
+                ok: false,
+                code: "CONFLICT",
+                message: "Cargaste una entrevista después de esa respuesta. Si querés deshacerla, primero borrala en \"Enviadas\".",
+            };
+        }
 
         // `saveReply` deja anotado el estado anterior antes de cambiarlo
         const previous = step ? events.slice(0, -undone.length).findLast((event) => event.type === "STATUS")?.status : status;

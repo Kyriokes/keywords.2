@@ -43,6 +43,7 @@ const ago = (days: number) => new Date(NOW.getTime() - days * DAY_MS);
 
 let apps: AppRow[];
 let events: EventRow[];
+let interviews: { applicationId: string; createdAt: Date }[];
 
 /** Los filtros de Prisma que usan estas acciones: igualdad, `in` y `gt`. Cualquier otro falla el test. */
 function matches(row: Row, where: Row): boolean {
@@ -60,7 +61,7 @@ const tx = {
     jobApplication: {
         findFirst: async ({ where }: { where: Row }) => {
             const app = apps.find((row) => matches(row, where));
-            return app ? { ...app, events: historyOf(app.id) } : null;
+            return app ? { ...app, events: historyOf(app.id), interviews: interviews.filter(({ applicationId }) => applicationId === app.id) } : null;
         },
         findMany: async ({ where }: { where: Row }) =>
             apps.filter((app) => matches(app, where)).map((app) => ({ ...app, events: events.filter((event) => event.applicationId === app.id) })),
@@ -103,6 +104,7 @@ beforeEach(() => {
     vi.useFakeTimers({ now: NOW, toFake: ["Date"] });
     apps = [];
     events = [];
+    interviews = [];
     mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
     mocks.findProfile.mockResolvedValue({ id: "profile-1" });
     mocks.hasStorageFor.mockResolvedValue(true);
@@ -824,6 +826,55 @@ describe("undoReply", () => {
         // Guardada: no deja paso en el historial
         apps[0].status = "SAVED";
         await refuses(replyId, /cambió/);
+    });
+
+    describe("con una entrevista cargada", () => {
+        const load = (createdAt = new Date()) => void interviews.push({ applicationId: "a", createdAt });
+
+        it.each(["APPLIED", "NO_RESPONSE", "INTERVIEW"])("después de la respuesta, no vuelve a %s sin que el usuario lo sepa: dice qué hacer", async (status) => {
+            addApp("a", status, 9);
+            step(status, 9);
+            const replyId = await record("INTERVIEW");
+            later(60_000);
+            load();
+            await refuses(replyId, /Cargaste una entrevista después.*borrala/);
+            expect(statusOf("a")).toBe("INTERVIEW");
+        });
+
+        it("si la borra, se puede deshacer", async () => {
+            addApp("a", "APPLIED", 9);
+            step("APPLIED", 9);
+            const replyId = await record("INTERVIEW");
+            load();
+            await refuses(replyId, /borrala/);
+            interviews = [];
+            expect(await undoReply("a", replyId)).toEqual({ ok: true, data: undefined });
+            expect(statusOf("a")).toBe("APPLIED");
+        });
+
+        it("una de antes de la respuesta no molesta: queda como estaba", async () => {
+            addApp("a", "NO_RESPONSE", 90);
+            step("INTERVIEW", 60);
+            step("NO_RESPONSE", 5);
+            load(ago(59));
+            expect(await undoReply("a", await record("OFFER"))).toMatchObject({ ok: true });
+            expect([statusOf("a"), interviews.length]).toEqual(["NO_RESPONSE", 1]);
+        });
+
+        it("pasados los 10 minutos dice eso: borrar la entrevista no serviría", async () => {
+            addApp("a", "APPLIED", 9);
+            const replyId = await record("INTERVIEW");
+            load();
+            later(10 * 60_000);
+            await refuses(replyId, /10 minutos/);
+        });
+
+        it("repetir la misma respuesta no ofrece \"Deshacer\"", async () => {
+            addApp("a", "APPLIED", 9);
+            await record("INTERVIEW", "Hola");
+            load();
+            expect(await recordReply("a", "INTERVIEW", "Hola")).toMatchObject({ ok: true, data: { canUndo: false } });
+        });
     });
 
     it("dos clics en Deshacer no se llevan la respuesta anterior", async () => {
