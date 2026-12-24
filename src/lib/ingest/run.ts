@@ -10,8 +10,10 @@ import { skipApplications } from "@/lib/applications/skip";
 import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
+import { OTHER_ROLE } from "@/lib/positions/rules";
 import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/preferences";
 import { LIMITS, type ActionResult } from "@/lib/validation";
+import type { TitleInterest } from "./ats/hiringroom";
 import { companyKey as companyKeyOf } from "./company";
 import { canonicalBoard, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
@@ -274,10 +276,13 @@ export async function runJobSearch(
     const boards = await Promise.all(settings.atsBoards.map(parseAtsBoard).filter((board) => board !== null).map(canonicalBoard));
     const requestSignal = opts.abortRequests ? opts.signal : undefined;
     // El mismo filtro de puestos de más abajo, para las fuentes que piden un detalle por aviso
-    const isDesiredTitle = async (title: string) => {
+    const titleInterest = async (title: string): Promise<TitleInterest> => {
         const { roleName } = await classifyJobTitle(title);
-        return !!roleName && desired.has(roleName);
+        if (roleName && desired.has(roleName)) return "MINE";
+        // Solo se pueden elegir los puestos del diccionario, menos "Otros" (ver saveDesiredRoles)
+        return roleName && roleName !== OTHER_ROLE ? "OTHERS" : "NONE";
     };
+    const isDesiredTitle = async (title: string) => (await titleInterest(title)) === "MINE";
     /** Bumeran puede volver con parte de lo que había: la lista lleva el aviso. */
     const fetchBumeranListing = async (): Promise<AtsListing> => {
         let warning: { warning: string; outOfTime: boolean } | undefined;
@@ -310,7 +315,7 @@ export async function runJobSearch(
             return listing;
         });
     // HiringRoom hace muchos pedidos por empresa: entre todas las que siga el perfil tienen el tiempo de una fuente
-    const atsOptions: AtsBoardOptions = { end: sourceEnd(Date.now(), opts.deadline) };
+    const atsOptions: AtsBoardOptions = { end: sourceEnd(Date.now(), opts.deadline), titleInterest };
     /**
      * Lo que publica una empresa. Si la escritura guardada da 404 (hay ATS que distinguen mayúsculas) y el directorio
      * tiene otra, se prueba esa una sola vez. Cada escritura tiene su lugar en el caché.

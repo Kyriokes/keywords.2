@@ -868,7 +868,7 @@ function openIdsOf(source: JsonAts, board: string, postings: unknown[], total?: 
 }
 
 /** Lo que necesita HiringRoom, que pide un detalle por aviso; los demás ATS no lo miran. */
-export type AtsBoardOptions = Pick<HiringRoomRequest, "end">;
+export type AtsBoardOptions = Pick<HiringRoomRequest, "end" | "titleInterest">;
 
 /** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
 export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal, options: AtsBoardOptions = {}): Promise<AtsListing> {

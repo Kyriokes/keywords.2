@@ -22,7 +22,7 @@ const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: 
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
 // El puesto que devuelve el clasificador; cada test puede cambiarlo
-const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" }));
+const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" as string | null }));
 
 vi.mock("@/lib/prisma", () => ({ default: db }));
 vi.mock("@/lib/applications/create", () => ({ createApplicationForProfile: create }));
@@ -1625,6 +1625,21 @@ describe("HiringRoom: tiempo y lecturas a medias", () => {
 
         // La sexta empezó 10 segundos después y para a la misma hora
         expect([endOf(0), endOf(5)]).toEqual([50_000, 50_000]);
+    });
+
+    it("le dice de quién puede ser cada título, para no pedir detalles que no le sirven a nadie", async () => {
+        fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: [] });
+
+        await runJobSearch("profile-1", search);
+
+        const { titleInterest } = fetchAtsBoard.mock.calls[0][3];
+        const interests: string[] = [];
+        // "Otros" es donde el admin manda lo que no es un puesto del diccionario: nadie lo puede elegir
+        for (const role of ["Full Stack Developer", "Accountant", null, "Otros"]) {
+            classified.roleName = role;
+            interests.push(await titleInterest("Título"));
+        }
+        expect(interests).toEqual(["MINE", "OTHERS", "NONE", "NONE"]);
     });
 
     it("lo cortado por tiempo deja las ofertas con su aviso y el perfil que sigue lo vuelve a pedir", async () => {

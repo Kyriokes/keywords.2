@@ -114,7 +114,7 @@ const ATS_PARAMS = ["gh_jid", "ashby_jid"];
 /** Lo que no se lee de un ATS aunque se siga a la empresa. */
 const ATS_LIMITS: Record<string, string> = {
     smartrecruiters: " De SmartRecruiters solo se toman las publicadas en Argentina.",
-    hiringroom: " De HiringRoom solo se leen las de los últimos 90 días, y hasta 40 por empresa: las más nuevas.",
+    hiringroom: " De HiringRoom solo se leen las de los últimos 90 días que, por el título, son de un puesto que KeyWords conoce, y hasta 40 por empresa.",
 };
 
 const isUnder = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));

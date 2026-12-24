@@ -309,6 +309,34 @@ describe("fetchHiringRoom", () => {
         expect(listing.openIds).toHaveLength(6);
     });
 
+    it("primero los de los puestos del perfil, después los que puede querer otro, y los de ningún puesto no se piden", async () => {
+        const { request, details } = portal([
+            page([
+                card(1, { title: "Cajero", age: "Hoy" }),
+                card(2, { title: "QA Tester", age: "Hoy" }),
+                card(3, { title: "Full Stack", age: "Hace 1 mes" }),
+                card(4, { title: "Full Stack", age: "Hace 8 días" }),
+            ]),
+        ]);
+        const titleInterest = async (title: string) => (title === "Full Stack" ? "MINE" : title === "Cajero" ? "NONE" : "OTHERS");
+
+        const listing = await fetchHiringRoom("acme", { ...request, titleInterest });
+
+        expect(details()).toEqual([4, 3, 2]);
+        expect(listing.openIds).toHaveLength(4);
+        expect(listing).not.toHaveProperty("warning");
+    });
+
+    it("en una empresa grande, un aviso del puesto de hace un mes entra en los 40", async () => {
+        const cards = Array.from({ length: 60 }, (_, n) => card(n, n === 59 ? { title: "Full Stack", age: "Hace 1 mes" } : { title: "QA", age: "Hoy" }));
+        const { request, details } = portal([page(cards)]);
+
+        await fetchHiringRoom("acme", { ...request, titleInterest: async (title) => (title === "Full Stack" ? "MINE" : "OTHERS") });
+
+        expect(details()).toHaveLength(40);
+        expect(details()[0]).toBe(59);
+    });
+
     it("pide los detalles de a pocos", async () => {
         let running = 0;
         let peak = 0;

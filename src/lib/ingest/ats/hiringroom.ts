@@ -137,6 +137,9 @@ export function parseHiringRoomVacancy(html: string): string | null {
     return sections.join("\n\n");
 }
 
+/** De quién puede ser un aviso según su título: de los puestos de este perfil, de los que puede elegir otro, o de nadie. */
+export type TitleInterest = "MINE" | "OTHERS" | "NONE";
+
 export interface HiringRoomRequest {
     get(url: string, abort: AbortSignal): Promise<string>;
     post(url: string, form: Record<string, string>, abort: AbortSignal): Promise<unknown>;
@@ -144,6 +147,8 @@ export interface HiringRoomRequest {
     signal?: AbortSignal;
     /** Hasta cuándo se puede pedir (ms desde 1970), si la búsqueda tiene un tope: después se usa lo leído. */
     end?: number;
+    /** Se mira antes de pedir el detalle; sin esto se piden todos. La lectura la comparten varios perfiles. */
+    titleInterest?(title: string): Promise<TitleInterest>;
 }
 
 const statusOf = (error: unknown) => (error instanceof Error ? (error as { status?: unknown }).status : undefined);
@@ -206,8 +211,8 @@ function placeOf({ workMode, location }: HiringRoomCard): string | null {
 
 /**
  * Los avisos de una empresa. El 404 de su portal se propaga: el paginador sigue listando aunque la empresa lo haya
- * apagado. De los demás se lee el detalle de los más nuevos; los que no se leen (viejos, por el tope o porque
- * fallaron) igual cuentan como publicados. Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se
+ * apagado. De los demás se lee el detalle de los que le pueden servir a alguien, primero los del perfil y los más
+ * nuevos; los que no se leen (viejos, de otra cosa, por el tope o porque fallaron) igual cuentan como publicados. Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se
  * devuelve lo leído con `warning`. Es un error solo si no se leyó ninguno.
  */
 export async function fetchHiringRoom(board: string, request: HiringRoomRequest): Promise<AtsListing> {
@@ -257,10 +262,12 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
     const listFailed = errors.length > 0;
 
     const age = (card: HiringRoomCard) => card.ageDays ?? Infinity;
-    const wanted = cards
+    const recent = cards
         .filter((card) => card.ageDays === null || card.ageDays <= MAX_AGE_DAYS)
-        .sort((a, b) => (age(a) === age(b) ? 0 : age(a) - age(b)))
-        .slice(0, MAX_DETAILS);
+        .sort((a, b) => (age(a) === age(b) ? 0 : age(a) - age(b)));
+    const interests = await Promise.all(recent.map((card) => request.titleInterest?.(card.title) ?? "MINE"));
+    const recentOf = (interest: TitleInterest) => recent.filter((_, index) => interests[index] === interest);
+    const wanted = [...recentOf("MINE"), ...recentOf("OTHERS")].slice(0, MAX_DETAILS);
 
     const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
         if (blocked) return null;

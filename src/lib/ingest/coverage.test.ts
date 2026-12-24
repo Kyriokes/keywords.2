@@ -174,6 +174,8 @@ describe("explainMiss: la búsqueda nunca la vio", () => {
             const result = miss(AD, null, ["hiringroom:fravega"]);
             expect(result?.gap).toBe("FOLLOWED_NOT_SEEN");
             expect(result?.message).toMatch(/últimos 90 días.*40/);
+            // Los de otros títulos no se llegan a leer
+            expect(result?.message).toContain("puesto que KeyWords conoce");
         });
 
         it.each([
