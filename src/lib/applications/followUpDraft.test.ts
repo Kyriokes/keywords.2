@@ -274,7 +274,7 @@ describe("reviewFollowUp", () => {
     it("el aviso para el lector de pantalla cambia cuando aparece o se va uno, no con cada palabra", () => {
         const about = (body: string) => editableWarnings({ subject: "", body }, "Dev").map((warning) => warning.about);
         const words = (count: number) => Array(count).fill("de").join(" ");
-        expect(about(words(151))).toEqual(about(words(152)));
+        for (const count of [151, 152]) expect(about(words(count))).toEqual(["es largo"]);
         expect(about(words(150))).toEqual([]);
         expect(about(`${words(151)} [Nombre]`)).toHaveLength(2);
     });
