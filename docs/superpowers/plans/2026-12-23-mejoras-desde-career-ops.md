@@ -59,7 +59,7 @@ Si el clon trae otro commit, los nombres de archivo pueden haber cambiado: busc�
 | El RSS de Teamtailor trae la descripción | `jr:docs/PLATFORMS.md` dice que sí | 3.2 | |
 | La página de una oferta de Breezy trae la descripción en JSON-LD | `fh:internal/ingest/sources/ats/breezy.go` y `jr:` la leen de ahí | 3.3 | |
 | Bumeran y ZonaJobs responden a su búsqueda sin sesión | `fh:internal/ingest/sources/bumeran.go`, probado por ellos el 2026-10-27 | 3.6 | **Sí**, y `query` filtra (8 resultados para "full stack", 56 para "enfermero"). Sin probar desde Vercel |
-| HiringRoom responde a su paginador sin sesión | `fh:internal/ingest/sources/hiringroom.go`, probado por ellos el 2026-10-15 | 3.7 | |
+| HiringRoom responde a su paginador sin sesión | `fh:internal/ingest/sources/hiringroom.go`, probado por ellos el 2026-10-15 | 3.7 | **Sí** (2026-12-24): `fravega` y `bancopatagonia` responden. Un portal apagado (`kpmg`) da 404 en `/jobs`, aunque el paginador siga listando. Sin probar desde Vercel |
 | El `robots.txt` de `api.smartrecruiters.com` solo permite a LinkedIn | `ja:README.md` | 3.5 | **Sí**: `User-agent: *` / `Disallow: /`, y solo permite a `LinkedInBot`. Falta la decisión del usuario |
 
 ### Errores actuales de KeyWords encontrados en el análisis
@@ -526,8 +526,9 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - Lista: `POST https://{empresa}.hiringroom.com/jobs/getVacanciesForPortal/{página}` como formulario (con `postTo`, de la 3.6; si la 3.6 no se hizo, se crea acá), `selectedPage={página}&typePortal=external`. Devuelve `data.htmlContent` y `data.total_vacancies`. La página `/jobs` muestra solo las primeras 20.
 - Detalle: `/jobs/get_vacancy/{id}`; el texto está en los `div.job-description-content`, cada uno después de un `h6`.
 - Sin fecha exacta: la tarjeta dice "Hace 7 meses". Descartar las de más de 90 días, porque hay avisos listados desde hace años.
-- Empresas de arranque: las 23 de `pe:README.md`, entre ellas Banco Patagonia, KPMG, Frávega, La Nación y Flybondi. Agregarlas al directorio con su nombre. El usuario puede sumar otras pegando el link.
-- [ ] Verificar con 3 de esas empresas, y leer sus términos de uso.
+- Empresas de arranque: las 23 de `pe:README.md`, entre ellas Banco Patagonia, Frávega, La Nación y Flybondi. Agregarlas al directorio con su nombre. El usuario puede sumar otras pegando el link.
+- [x] Verificar con 3 de esas empresas (2026-12-24): `fravega`, 1 aviso y 1 oferta en 0,8 s; `bancopatagonia`, 10 avisos y 8 ofertas (2 viejos) en 1,6 s; `kpmg`, portal apagado (`/jobs` y cada aviso dan 404): no va en el directorio. "Presencial" lo elige la empresa, no es un valor por defecto. No hay `robots.txt` (404).
+- [ ] Leer sus términos de uso.
 - [x] Tests con fixture: las etiquetas vienen dos veces por tarjeta (escritorio y celular) y se leen una; si lo leído no llega a `total_vacancies`, `openIds: null`, para que no se cierre nada; `data.total_vacancies` nulo → error; "Postulación en base" sin texto → se salta.
 - [x] Aviso repetido con Bumeran: parte de las ofertas de HiringRoom también se publica ahí. Comprobar que el dedupe por empresa y título deje una sola.
 - [x] `applyMode.ts` ya la marca como "la enviás vos": no cambiarlo.
