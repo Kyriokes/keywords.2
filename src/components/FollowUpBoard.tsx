@@ -1,9 +1,11 @@
 'use client'
 
-import { startTransition as inTransition, useEffect, useId, useRef, useState, useSyncExternalStore, useTransition, type FormEvent, type ReactNode, type RefObject } from 'react'
-import { ClipboardPaste, ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, Undo2, X } from 'lucide-react'
+import { startTransition as inTransition, useEffect, useId, useRef, useState, useTransition, type FormEvent, type ReactNode, type RefObject } from 'react'
+import { CalendarPlus, ClipboardPaste, ExternalLink, Loader2, MailCheck, MailX, MessageSquare, PenLine, PhoneCall, Undo2, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { FollowUpDraftPanel, useFollowUpDraft } from '@/components/FollowUpDraftPanel'
+import { confirmUnsavedLoss, InterviewCard, markUnsaved, type UnsavedForms } from '@/components/InterviewCard'
+import { InterviewForm } from '@/components/InterviewForm'
 import { ReplyPanel, usePastedReply, type JustSaved } from '@/components/ReplyPanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -14,7 +16,10 @@ import { closeWithoutReply, recordFollowUp, undoReply } from '@/actions/follow-u
 import { CLOSE_AFTER_DAYS } from '@/lib/applications/followUp'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
 import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
+import type { PeopleData } from '@/lib/applications/interviewQuery'
+import { savedReplyText } from '@/lib/applications/replyView'
 import { canTransition, needsRefresh } from '@/lib/applications/transitions'
+import { useClock, useHydrated } from '@/lib/useClock'
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from '@/lib/validation'
 
 /** Cuántas tarjetas se ven de entrada y cuántas suma cada "Ver más". */
@@ -27,22 +32,29 @@ const REPLIES: { status: ApplicationStatusValue; label: string; icon: typeof X; 
 ]
 
 const dayFormatter = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'long' })
-const noSubscription = () => () => {}
-
-/** false en el servidor y al hidratar: lo que depende de la zona horaria del usuario se dibuja recién después. */
-const useHydrated = () => useSyncExternalStore(noSubscription, () => true, () => false)
 
 /** Corre un cambio en el servidor. Las listas llegan con la página ya actualizada: acá no se guarda ninguna copia. */
-type RunAction = (action: () => Promise<ActionResult<unknown>>, done: string, description?: string) => void
+type RunAction = (action: () => Promise<ActionResult<unknown>>, onSaved: () => void) => void
 
 /** Lo que se perdería al sacar una tarjeta de la lista. Cada pregunta devuelve true si se puede seguir. */
 interface LossGuard {
-    draft: () => Promise<boolean>
+    /** El borrador del mensaje, y una entrevista o un contacto a medio cargar. */
+    drafts: () => Promise<boolean>
+    /** El resumen de una respuesta pegada. */
     reply: () => Promise<boolean>
 }
 
 /** Los resguardos de las tarjetas en pantalla: una respuesta pegada en otro lado también puede sacarlas de la lista. */
 type LossGuards = RefObject<Map<string, LossGuard>>
+
+/** El resguardo del aviso de lo último que se anotó: otra respuesta lo reemplaza, con la entrevista que se esté cargando. */
+const NOTICE = 'notice'
+
+/** Pregunta por lo que haya sin guardar en esa tarjeta, si está en pantalla. true si se puede seguir. */
+async function confirmLossIn(guards: LossGuards, id: string, { keepsReply = false } = {}): Promise<boolean> {
+    const guard = guards.current.get(id)
+    return !guard || ((await guard.drafts()) && (keepsReply || (await guard.reply())))
+}
 
 /** Con una nota opcional para acordarse de qué se escribió. */
 function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: string) => void; onCancel: () => void }) {
@@ -75,23 +87,21 @@ function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: st
 
 interface FollowUpCardProps {
     item: FollowUpItem
+    people: PeopleData['byApplication']
     guards: LossGuards
     onDone: () => void
     onReplySaved: (saved: JustSaved) => void
     select?: { checked: boolean; onChange: () => void }
 }
 
-function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCardProps) {
+function FollowUpCard({ item, people, guards, onDone, onReplySaved, select }: FollowUpCardProps) {
     const [panel, setPanel] = useState<'note' | 'reply' | null>(null)
     const [busy, startTransition] = useTransition()
     const draft = useFollowUpDraft(item, onDone)
     const reply = usePastedReply({
         fixed: item,
         // Guardar el resumen de esta tarjeta no lo pierde; el de otra, sí
-        confirmLossOf: async (id) => {
-            const guard = guards.current.get(id)
-            return !guard || ((await guard.draft()) && (id === item.id || (await guard.reply())))
-        },
+        confirmLossOf: async (id) => (await confirmLossIn(guards, id, { keepsReply: id === item.id })) && confirmLossIn(guards, NOTICE),
         onDone: (saved) => {
             if (saved) {
                 setPanel(null)
@@ -102,6 +112,10 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
     })
     const titleId = useId()
     const openerRef = useRef<HTMLDivElement>(null)
+    const clock = useClock()
+    const unsavedForms: UnsavedForms = useRef(new Set())
+    // Con la entrevista por delante no hay a quién escribirle todavía
+    const isWaiting = item.state.urgency === 'WAITING'
 
     const confirmDraftLoss = () =>
         draft.confirmLoss({
@@ -113,15 +127,15 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
     // Sin dependencias: las preguntas miran lo que hay escrito en este momento
     useEffect(() => {
         const all = guards.current
-        all.set(item.id, { draft: confirmDraftLoss, reply: reply.confirmLoss })
+        all.set(item.id, { drafts: async () => (await confirmDraftLoss()) && confirmUnsavedLoss(unsavedForms), reply: reply.confirmLoss })
         return () => void all.delete(item.id)
     })
 
-    const run: RunAction = (action, done, description) =>
+    const run: RunAction = (action, onSaved) =>
         startTransition(async () => {
             try {
                 const result = await action()
-                if (result.ok) toast.success(done, { description })
+                if (result.ok) onSaved()
                 else toast.error(result.message)
                 // Con un rechazo porque ya había cambiado, la tarjeta también se va de la lista
                 if (needsRefresh(result)) onDone()
@@ -131,8 +145,17 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
         })
 
     // Cualquiera de estos cambios saca la tarjeta de la lista, y con ella el borrador
-    const changeStatus = async (status: ApplicationStatusValue, done: string, description?: string) => {
-        if ((await confirmDraftLoss()) && (await reply.confirmLoss())) run(() => updateApplicationStatus(item.id, status), done, description)
+    const changeStatus = async (status: ApplicationStatusValue, onSaved: () => void) => {
+        if (await confirmLossIn(guards, item.id)) run(() => updateApplicationStatus(item.id, status), onSaved)
+    }
+
+    /** Lo que contestó la empresa, sin pegar el mail. Una entrevista lo dice en el aviso, que ofrece cargar la fecha. */
+    const markReply = async ({ status, done }: (typeof REPLIES)[number]) => {
+        if (status !== 'INTERVIEW') return changeStatus(status, () => toast.success(done))
+        if (!(await confirmLossIn(guards, NOTICE))) return
+        await changeStatus(status, () =>
+            onReplySaved({ applicationId: item.id, replyId: null, canUndo: false, isInterview: true, text: savedReplyText('INTERVIEW', item, false) })
+        )
     }
 
     const saveNote = async (note: string) => {
@@ -141,7 +164,7 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
             description: 'Queda anotado que escribiste, pero KeyWords no guarda el texto del mensaje: tus cambios se pierden.',
             confirmLabel: 'Anotar igual',
         })
-        if (confirmed && (await reply.confirmLoss())) run(() => recordFollowUp(item.id, note), 'Anotado')
+        if (confirmed && (await confirmUnsavedLoss(unsavedForms)) && (await reply.confirmLoss())) run(() => recordFollowUp(item.id, note), () => toast.success('Anotado'))
     }
 
     // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
@@ -183,7 +206,7 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
                 {item.state.urgency === 'URGENT' && <Badge>Urgente</Badge>}
             </div>
 
-            <p className="text-sm">{followUpText(item.state)}</p>
+            <p className="text-sm">{followUpText(item.state, clock)}</p>
 
             {item.link && (
                 <a
@@ -211,18 +234,20 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
                         Preparar mensaje
                     </Button>
                 )}
-                <Button
-                    size="sm"
-                    variant={draft.plan || item.state.urgency === 'COLD' ? 'outline' : 'default'}
-                    data-panel="note"
-                    aria-describedby={titleId}
-                    aria-expanded={panel === 'note'}
-                    onClick={() => setPanel(panel === 'note' ? null : 'note')}
-                    disabled={busy}
-                >
-                    <MailCheck className="size-4" />
-                    Ya escribí
-                </Button>
+                {!isWaiting && (
+                    <Button
+                        size="sm"
+                        variant={draft.plan || item.state.urgency === 'COLD' ? 'outline' : 'default'}
+                        data-panel="note"
+                        aria-describedby={titleId}
+                        aria-expanded={panel === 'note'}
+                        onClick={() => setPanel(panel === 'note' ? null : 'note')}
+                        disabled={busy}
+                    >
+                        <MailCheck className="size-4" />
+                        Ya escribí
+                    </Button>
+                )}
                 <Button
                     size="sm"
                     variant="outline"
@@ -235,16 +260,22 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
                     <MessageSquare className="size-4" />
                     Me respondieron
                 </Button>
-                <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-describedby={titleId}
-                    onClick={() => changeStatus('NO_RESPONSE', 'Quedó como "Sin respuesta"', 'Si te contestan más adelante, la encontrás en "Mis postulaciones".')}
-                    disabled={busy}
-                >
-                    <MailX className="size-4" />
-                    Dar por cerrada
-                </Button>
+                {!isWaiting && (
+                    <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-describedby={titleId}
+                        onClick={() =>
+                            changeStatus('NO_RESPONSE', () =>
+                                toast.success('Quedó como "Sin respuesta"', { description: 'Si te contestan más adelante, la encontrás en "Mis postulaciones".' })
+                            )
+                        }
+                        disabled={busy}
+                    >
+                        <MailX className="size-4" />
+                        Dar por cerrada
+                    </Button>
+                )}
             </div>
 
             {draft.isOpen && <FollowUpDraftPanel item={item} draft={draft} onClose={closeDraft} />}
@@ -258,7 +289,7 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
                                     key={option.status}
                                     size="sm"
                                     variant="outline"
-                                    onClick={() => changeStatus(option.status, option.done)}
+                                    onClick={() => markReply(option)}
                                     disabled={busy || reply.busy}
                                 >
                                     <option.icon className="size-4" />
@@ -270,6 +301,16 @@ function FollowUpCard({ item, guards, onDone, onReplySaved, select }: FollowUpCa
                     <ReplyPanel reply={reply} onClose={closeReply} />
                 </div>
             )}
+
+            <InterviewCard
+                application={item}
+                people={people[item.id]}
+                titleId={titleId}
+                unsaved={unsavedForms}
+                confirmMove={async () => (await confirmDraftLoss()) && reply.confirmLoss()}
+                onMoved={onDone}
+                onReject={() => changeStatus('REJECTED', () => toast.success('Anotado como rechazada'))}
+            />
         </li>
     )
 }
@@ -295,7 +336,7 @@ function CardList({ list, children }: { list: FollowUpList; children: (item: Fol
 }
 
 /** Las que ya no conviene escribir, plegadas. Las que llevan mucho sin movimiento se pueden cerrar juntas. */
-function ColdList({ list, guards, onDone, onReplySaved }: { list: FollowUpList } & Pick<FollowUpCardProps, 'guards' | 'onDone' | 'onReplySaved'>) {
+function ColdList({ list, people, guards, onDone, onReplySaved }: { list: FollowUpList } & Pick<FollowUpCardProps, 'people' | 'guards' | 'onDone' | 'onReplySaved'>) {
     const [checked, setChecked] = useState<ReadonlySet<string>>(new Set())
     const [busy, startTransition] = useTransition()
     // Solo cuenta lo que sigue en la lista: lo que se fue por otro cambio no se manda a cerrar
@@ -318,8 +359,7 @@ function ColdList({ list, guards, onDone, onReplySaved }: { list: FollowUpList }
         })
         if (!confirmed) return
         for (const id of ids) {
-            const guard = guards.current.get(id)
-            if (guard && !((await guard.draft()) && (await guard.reply()))) return
+            if (!(await confirmLossIn(guards, id))) return
         }
         startTransition(async () => {
             try {
@@ -363,6 +403,7 @@ function ColdList({ list, guards, onDone, onReplySaved }: { list: FollowUpList }
                         <FollowUpCard
                             key={item.id}
                             item={item}
+                            people={people}
                             guards={guards}
                             onDone={onDone}
                             onReplySaved={onReplySaved}
@@ -381,10 +422,7 @@ function PasteReply({ guards, onDone, onReplySaved, children }: { children: Reac
     const openerRef = useRef<HTMLButtonElement>(null)
     const reply = usePastedReply({
         fixed: null,
-        confirmLossOf: async (id) => {
-            const guard = guards.current.get(id)
-            return !guard || ((await guard.draft()) && (await guard.reply()))
-        },
+        confirmLossOf: async (id) => (await confirmLossIn(guards, id)) && confirmLossIn(guards, NOTICE),
         onDone: (saved) => {
             if (saved) {
                 setIsOpen(false)
@@ -418,44 +456,100 @@ function PasteReply({ guards, onDone, onReplySaved, children }: { children: Reac
     )
 }
 
-/**
- * Lo último que se anotó, con "Deshacer". Va acá y no en la tarjeta porque la tarjeta se va de la lista. Se queda hasta
- * que se cierra, se recarga la página o se anota otra respuesta; hasta cuándo se puede deshacer lo decide el servidor.
- */
-function SavedReplyNotice({ saved, guards, onUndone, onClose }: { saved: JustSaved; guards: LossGuards; onUndone: () => void; onClose: () => void }) {
-    const [busy, startTransition] = useTransition()
+interface SavedReplyNoticeProps {
+    saved: JustSaved | null
+    people: PeopleData['byApplication']
+    guards: LossGuards
+    onClose: () => void
+}
 
-    const undo = async () => {
+/**
+ * Lo último que se anotó, con "Deshacer" y, si es una entrevista, con la opción de cargar la fecha. Va acá y no en la
+ * tarjeta porque la tarjeta se va de la lista. Se queda hasta que se cierra, se recarga la página o se anota otra
+ * respuesta; hasta cuándo se puede deshacer lo decide el servidor. Al cargar la entrevista se va, y con él "Deshacer":
+ * si no, la entrevista quedaría en una postulación que volvió a enviada.
+ */
+function SavedReplyNotice({ saved, people, guards, onClose }: SavedReplyNoticeProps) {
+    const [busy, startTransition] = useTransition()
+    const clock = useClock()
+    // Con cuál se abrió: otra respuesta llega con el formulario cerrado
+    const [loadingFor, setLoadingFor] = useState<JustSaved | null>(null)
+    const openerRef = useRef<HTMLButtonElement>(null)
+    const unsavedForms: UnsavedForms = useRef(new Set())
+    const isLoading = saved !== null && loadingFor === saved
+
+    useEffect(() => {
+        const all = guards.current
+        all.set(NOTICE, { drafts: () => confirmUnsavedLoss(unsavedForms), reply: async () => true })
+        return () => void all.delete(NOTICE)
+    }, [guards])
+
+    const close = async () => {
+        if (await confirmUnsavedLoss(unsavedForms)) onClose()
+    }
+
+    const undo = async ({ applicationId, replyId }: JustSaved) => {
         // Si la tarjeta sigue en la lista, deshacer la puede sacar con lo que tenga escrito
-        const guard = guards.current.get(saved.applicationId)
-        if (guard && !((await guard.draft()) && (await guard.reply()))) return
+        if (!replyId || !(await confirmUnsavedLoss(unsavedForms)) || !(await confirmLossIn(guards, applicationId))) return
         startTransition(async () => {
             try {
-                const result = await undoReply(saved.applicationId, saved.replyId)
+                const result = await undoReply(applicationId, replyId)
                 if (result.ok) toast.success('Deshecho: quedó como estaba')
                 else toast.error(result.message)
-                onUndone()
+                // Después de borrar la entrevista se puede deshacer: el aviso la espera
+                if (result.ok || result.code !== 'INTERVIEW_LOADED') onClose()
             } catch {
                 toast.error('No se pudo deshacer. Probá de nuevo.')
             }
         })
     }
 
+    const cancelLoading = () => {
+        setLoadingFor(null)
+        openerRef.current?.focus()
+    }
+
     return (
-        <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground">
-            <p className="min-w-0 flex-1 basis-48 break-words">{saved.text}</p>
-            <div className="flex gap-2">
-                {saved.canUndo && (
-                    <Button size="sm" variant="outline" onClick={undo} disabled={busy}>
-                        {busy ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
-                        Deshacer
-                    </Button>
+        <>
+            {/* La región está siempre: un lector de pantalla solo lee lo que cambia adentro */}
+            <div role="status" className="empty:sr-only">
+                {saved && (
+                    <div className="flex flex-wrap items-center gap-2 rounded-lg border bg-card p-3 text-sm text-card-foreground">
+                        <p className="min-w-0 flex-1 basis-48 break-words">{saved.text}</p>
+                        <div className="flex flex-wrap gap-2">
+                            {saved.isInterview && clock && (
+                                <Button ref={openerRef} size="sm" aria-expanded={isLoading} onClick={() => setLoadingFor(saved)} disabled={busy || isLoading}>
+                                    <CalendarPlus className="size-4" />
+                                    Cargar la fecha
+                                </Button>
+                            )}
+                            {saved.canUndo && (
+                                <Button size="sm" variant="outline" onClick={() => undo(saved)} disabled={busy}>
+                                    {busy ? <Loader2 className="size-4 animate-spin" /> : <Undo2 className="size-4" />}
+                                    Deshacer
+                                </Button>
+                            )}
+                            <Button size="sm" variant="ghost" aria-label="Cerrar el aviso" onClick={close} disabled={busy}>
+                                <X className="size-4" />
+                            </Button>
+                        </div>
+                    </div>
                 )}
-                <Button size="sm" variant="ghost" aria-label="Cerrar el aviso" onClick={onClose} disabled={busy}>
-                    <X className="size-4" />
-                </Button>
             </div>
-        </div>
+            {isLoading && clock && (
+                <InterviewForm
+                    applicationId={saved.applicationId}
+                    interviews={people[saved.applicationId]?.interviews ?? []}
+                    edited={null}
+                    clock={clock}
+                    onDirtyChange={(isDirty) => markUnsaved(unsavedForms, 'interview', isDirty)}
+                    confirmMove={() => confirmLossIn(guards, saved.applicationId)}
+                    onSaved={onClose}
+                    onStale={onClose}
+                    onCancel={cancelLoading}
+                />
+            )}
+        </>
     )
 }
 
@@ -463,9 +557,10 @@ function SavedReplyNotice({ saved, guards, onUndone, onClose }: { saved: JustSav
  * "Para seguir": las enviadas a las que hoy conviene escribirles. Muestra lo que manda la página, sin copia propia:
  * cada acción la vuelve a pedir, y así esta sección y la cola de abajo siempre dicen lo mismo.
  */
-export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; canPasteReply: boolean }) {
-    const { today, waiting, cold } = view
+export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpView; people: PeopleData['byApplication']; canPasteReply: boolean }) {
+    const { today, interviews, waiting, cold } = view
     const hydrated = useHydrated()
+    const agendaId = useId()
     const headingId = useId()
     const headingRef = useRef<HTMLHeadingElement>(null)
     const guards: LossGuards = useRef(new Map())
@@ -504,17 +599,23 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
                 header
             )}
 
-            {/* La región está siempre: un lector de pantalla solo lee lo que cambia adentro */}
-            <div role="status" className="empty:sr-only">
-                {saved && <SavedReplyNotice key={saved.replyId} saved={saved} guards={guards} onUndone={closeNotice} onClose={closeNotice} />}
-            </div>
+            <SavedReplyNotice saved={saved} people={people} guards={guards} onClose={closeNotice} />
 
             {today.total === 0 ? (
                 <p className="text-sm">Nada para seguir hoy.</p>
             ) : (
                 <CardList list={today}>
-                    {(item) => <FollowUpCard key={item.id} item={item} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+                    {(item) => <FollowUpCard key={item.id} item={item} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
                 </CardList>
+            )}
+
+            {interviews.total > 0 && (
+                <section aria-labelledby={agendaId} className="space-y-3">
+                    <h3 id={agendaId} className="font-semibold">Entrevistas en agenda ({interviews.total})</h3>
+                    <CardList list={interviews}>
+                        {(item) => <FollowUpCard key={item.id} item={item} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+                    </CardList>
+                </section>
             )}
 
             {waiting.count > 0 && (
@@ -524,7 +625,7 @@ export function FollowUpBoard({ view, canPasteReply }: { view: FollowUpView; can
                 </p>
             )}
 
-            {cold.total > 0 && <ColdList list={cold} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
+            {cold.total > 0 && <ColdList list={cold} people={people} guards={guards} onDone={focusHeading} onReplySaved={setSaved} />}
         </section>
     )
 }

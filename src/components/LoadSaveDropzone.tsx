@@ -171,8 +171,9 @@ export function LoadSaveDropzone({ onFileSelected }: LoadSaveDropzoneProps) {
         las notas, el motivo de descarte, las respuestas y cartas enviadas ni el archivo y el idioma de cada CV. Una
         oferta de la cola vuelve a la cola solo si su formulario lo completa el agente; si no, vuelve como guardada.
         Las aprobadas vuelven pendientes de aprobación: el agente no las envía hasta que las apruebes de nuevo.
-        Tampoco guarda el historial de cada postulación: al cargarlo arranca de nuevo desde el estado que tenía, así
-        que una rechazada después de una entrevista deja de contar como entrevista.
+        Tampoco guarda las entrevistas y los contactos que cargaste, ni el historial de cada postulación: al cargarlo
+        arranca de nuevo desde el estado que tenía, así que una rechazada después de una entrevista deja de contar como
+        entrevista.
       </p>
 
       <input 

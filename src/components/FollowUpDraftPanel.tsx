@@ -153,7 +153,8 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
             <div className="space-y-1">
                 <p className="font-medium">{TITLES[kind]}</p>
                 <p className="text-muted-foreground">
-                    {kind === 'THANKS' && 'Usalo recién cuando hayas tenido la entrevista. '}
+                    {/* Con la fecha cargada ya se sabe que fue */}
+                    {kind === 'THANKS' && item.state.interviewAt === null && 'Usalo recién cuando hayas tenido la entrevista. '}
                     Es un borrador: revisalo y mandalo vos. KeyWords no lo envía ni lo guarda.
                 </p>
             </div>
@@ -223,6 +224,7 @@ export function FollowUpDraftPanel({ item, draft, onClose }: { item: FollowUpIte
                             readOnly={busy}
                             className="min-h-56"
                         />
+                        {item.contactEmail && <p className="break-words text-muted-foreground">&quot;Abrir en mi mail&quot; lo dirige a {item.contactEmail}.</p>}
                         <div className="flex flex-wrap gap-2">
                             <Button size="sm" onClick={() => draft.copy('body')} disabled={busy || !text.body.trim()} aria-label="Copiar mensaje">
                                 <Copy className="size-4" />

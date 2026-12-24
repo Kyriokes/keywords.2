@@ -1,8 +1,9 @@
 'use client'
 
-import { useRef, useState } from 'react'
+import { useId, useRef, useState } from 'react'
 import { Check, CheckCheck, ExternalLink, Loader2, MailX, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { InterviewCard, type UnsavedForms } from '@/components/InterviewCard'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
@@ -24,7 +25,8 @@ import {
 import { bulkApprovalDescription, selectBulkApproval } from '@/lib/applications/bulkSelection'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
 import { approvalNote } from '@/lib/applications/status'
-import { canTransition } from '@/lib/applications/transitions'
+import type { PeopleData } from '@/lib/applications/interviewQuery'
+import { canTransition, isSentStatus } from '@/lib/applications/transitions'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
 import type { ApplicationStatusValue } from '@/lib/validation'
 
@@ -247,8 +249,19 @@ function CoverLetterEditor({ item }: { item: QueueItem }) {
     )
 }
 
-function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; variant: QueueCardVariant; onStatus: OnStatus; onSkip?: OnSkip }) {
+interface QueueCardProps {
+    item: QueueItem
+    variant: QueueCardVariant
+    people?: PeopleData['byApplication']
+    onStatus: OnStatus
+    onSkip?: OnSkip
+}
+
+function QueueCard({ item, variant, people, onStatus, onSkip }: QueueCardProps) {
     const [skipping, setSkipping] = useState(false)
+    const titleId = useId()
+    // Acá la tarjeta no cambia de lista: lo que está a medio cargar no se pierde
+    const unsavedForms: UnsavedForms = useRef(new Set())
     const formUrl = item.applyUrl ?? item.link
     // En las pendientes la carta se edita aparte; en las enviadas es parte de lo que se envió
     const isPending = variant === 'pending'
@@ -267,7 +280,7 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
         <li className="space-y-3 rounded-lg border bg-card p-4 text-card-foreground shadow-sm">
             <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0 space-y-1">
-                    <p className="font-medium">{item.jobTitle}</p>
+                    <p id={titleId} className="font-medium">{item.jobTitle}</p>
                     <p className="text-sm text-muted-foreground">
                         {item.company ?? 'Empresa sin cargar'} ·{' '}
                         {item.appliedAt ? `enviada ${dateTimeFormatter.format(new Date(item.appliedAt))}` : `cargada ${item.date}`}
@@ -326,6 +339,16 @@ function QueueCard({ item, variant, onStatus, onSkip }: { item: QueueItem; varia
             )}
 
             {isPending && <CoverLetterEditor item={item} />}
+
+            {!isPending && isSentStatus(item.status) && (
+                <InterviewCard
+                    application={item}
+                    people={people?.[item.id]}
+                    titleId={titleId}
+                    unsaved={unsavedForms}
+                    onReject={canTransition('USER', item.status, 'REJECTED') ? () => onStatus(item, 'REJECTED') : undefined}
+                />
+            )}
 
             {skipping && onSkip ? (
                 <SkipForm onSkip={(reason, detail) => onSkip(item, reason, detail)} onCancel={() => setSkipping(false)} />
@@ -403,12 +426,14 @@ function QueueList({
     items,
     empty,
     variant = 'pending',
+    people,
     onStatus,
     onSkip,
 }: {
     items: QueueItem[]
     empty: string
     variant?: QueueCardVariant
+    people?: PeopleData['byApplication']
     onStatus: OnStatus
     onSkip?: OnSkip
 }) {
@@ -416,13 +441,14 @@ function QueueList({
     return (
         <ul className="space-y-3">
             {items.map((item) => (
-                <QueueCard key={item.id} item={item} variant={variant} onStatus={onStatus} onSkip={onSkip} />
+                <QueueCard key={item.id} item={item} variant={variant} people={people} onStatus={onStatus} onSkip={onSkip} />
             ))}
         </ul>
     )
 }
 
-export function QueueBoard({ initial }: { initial: QueueData }) {
+/** `people` se muestra como llega de la página, sin copia propia. */
+export function QueueBoard({ initial, people }: { initial: QueueData; people: PeopleData['byApplication'] }) {
     const [pending, setPending] = useState(initial.pending)
     const [submitted, setSubmitted] = useState(initial.submitted)
     // La página vuelve a mandar la cola después de cada cambio, también de los que se hacen en "Para seguir":
@@ -533,6 +559,7 @@ export function QueueBoard({ initial }: { initial: QueueData }) {
                 <QueueList
                     items={submitted}
                     variant="submitted"
+                    people={people}
                     onStatus={changeSubmittedStatus}
                     empty="Todavía no hay postulaciones enviadas."
                 />

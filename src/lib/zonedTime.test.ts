@@ -47,6 +47,8 @@ describe("wallToInstant", () => {
         ["2027-01-12T25:00", BUENOS_AIRES],
         ["2027-01-12", BUENOS_AIRES],
         ["", BUENOS_AIRES],
+        // El campo de fecha mientras se escribe el año
+        ["0202-01-12T15:00", BUENOS_AIRES],
         ["2027-01-12T15:00", "Marte/Olimpo"],
     ])("%j en %s no es una fecha", (wall, zone) => expect(wallToInstant(wall, zone)).toBeNull());
 

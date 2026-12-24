@@ -2,6 +2,8 @@
 // las reglas de cada zona, con sus cambios de horario, las trae Intl.
 
 const MAX_ZONE_CHARS = 64;
+// Un campo de fecha a medio escribir manda años como "0202"
+const MIN_YEAR = 1900;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Desde cuántos días de distancia una fecha se muestra con el año. */
 const YEAR_AFTER_DAYS = 180;
@@ -19,6 +21,12 @@ export function isTimeZone(value: unknown): value is string {
         return false;
     }
 }
+
+/** Las que se ofrecen primero al elegir una. */
+export const COMMON_ZONES = [
+    "America/Argentina/Buenos_Aires", "America/Montevideo", "America/Santiago", "America/Sao_Paulo", "America/Bogota", "America/Lima",
+    "America/Mexico_City", "America/New_York", "America/Chicago", "America/Los_Angeles", "Europe/Madrid", "Europe/London", "Europe/Berlin", "UTC",
+];
 
 /** La zona del navegador (o del servidor, si corre ahí). */
 export const localTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -50,7 +58,7 @@ function wallAsUtc(wall: string): number | null {
     if (!WALL.test(wall)) return null;
     const at = Date.parse(`${wall}Z`);
     // Date acepta "2027-02-30" y lo corre a marzo: si no vuelve igual, no existía
-    return !Number.isNaN(at) && new Date(at).toISOString().startsWith(wall) ? at : null;
+    return !Number.isNaN(at) && new Date(at).toISOString().startsWith(wall) && new Date(at).getUTCFullYear() >= MIN_YEAR ? at : null;
 }
 
 /** EXACT: pasa una sola vez. REPEATED: el reloj se atrasa y pasa dos veces. MISSING: se adelanta y la saltea. */
