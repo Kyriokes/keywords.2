@@ -4,28 +4,56 @@ const db = vi.hoisted(() => ({
     profile: { findUnique: vi.fn() },
     jobApplication: { findMany: vi.fn(), findUnique: vi.fn(), delete: vi.fn(), deleteMany: vi.fn() },
 }));
-const mocks = vi.hoisted(() => ({ auth: vi.fn() }));
+const mocks = vi.hoisted(() => ({ auth: vi.fn(), revalidatePath: vi.fn(), changeApplicationStatus: vi.fn() }));
 const remember = vi.hoisted(() => ({ rememberDeletedApplications: vi.fn() }));
 
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
 vi.mock("@/lib/prisma", () => ({ default: db }));
-vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
+vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/ia/providerManager", () => ({ providerManager: { recordFeedback: vi.fn() } }));
 vi.mock("@/lib/keywords/dictionary", () => ({ deleteOrphanKeywords: vi.fn(), keywordName: vi.fn() }));
 vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: vi.fn() }));
-vi.mock("@/lib/applications/changeStatus", () => ({ changeApplicationStatus: vi.fn() }));
+vi.mock("@/lib/applications/changeStatus", () => ({ changeApplicationStatus: mocks.changeApplicationStatus }));
 vi.mock("@/lib/applications/create", () => ({ createApplicationFromWeb: vi.fn() }));
 vi.mock("@/lib/ingest/remember", () => remember);
 
 import { DESCRIPTIONS_BATCH_SIZE } from "@/lib/applications/descriptions";
 import { LIMITS } from "@/lib/validation";
-import { clearApplications, deleteApplication, getApplicationDescriptions, getApplications } from "./application-actions";
+import { clearApplications, deleteApplication, getApplicationDescriptions, getApplications, updateApplicationStatus } from "./application-actions";
 
 beforeEach(() => {
     vi.resetAllMocks();
     mocks.auth.mockResolvedValue({ user: { id: "user-1" } });
     db.profile.findUnique.mockResolvedValue({ id: "profile-1" });
     db.jobApplication.findMany.mockResolvedValue([]);
+});
+
+describe("updateApplicationStatus", () => {
+    const revalidated = () => mocks.revalidatePath.mock.calls.map(([path]) => path).sort();
+
+    it("al cambiar el estado actualiza el panel y la cola", async () => {
+        mocks.changeApplicationStatus.mockResolvedValue({ ok: true, data: { id: "a", status: "INTERVIEW" } });
+
+        await updateApplicationStatus("a", "INTERVIEW");
+
+        expect(mocks.changeApplicationStatus).toHaveBeenCalledWith("profile-1", "a", "INTERVIEW");
+        expect(revalidated()).toEqual(["/user/dashboard", "/user/queue"]);
+    });
+
+    it.each(["NOT_FOUND", "INVALID_TRANSITION", "CONFLICT"])("un %s también, porque la lista que veía el usuario estaba vieja", async (code) => {
+        const refused = { ok: false, code, message: "Cambió mientras tanto" };
+        mocks.changeApplicationStatus.mockResolvedValue(refused);
+
+        expect(await updateApplicationStatus("a", "INTERVIEW")).toEqual(refused);
+        expect(revalidated()).toEqual(["/user/dashboard", "/user/queue"]);
+    });
+
+    it("un pedido inválido no actualiza nada", async () => {
+        mocks.changeApplicationStatus.mockResolvedValue({ ok: false, code: "INVALID_INPUT", message: "No es válido" });
+
+        await updateApplicationStatus("a", "CUALQUIERA");
+        expect(mocks.revalidatePath).not.toHaveBeenCalled();
+    });
 });
 
 describe("getApplicationDescriptions", () => {

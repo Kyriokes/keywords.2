@@ -5,7 +5,8 @@ import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
 import { parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
 import { findFollowUps, type FollowUpItem } from "@/lib/applications/followUpQuery"
-import { closeStaleApplications, saveFollowUp } from "@/lib/applications/followUpRecord"
+import { closeStaleApplications, saveFollowUp, type CloseResult } from "@/lib/applications/followUpRecord"
+import { needsRefresh } from "@/lib/applications/transitions"
 import { firstIssueMessage, followUpNoteSchema, isRecordId, type ActionResult } from "@/lib/validation"
 
 async function findProfileId(): Promise<string | null> {
@@ -35,22 +36,22 @@ export async function recordFollowUp(id: string, note?: string): Promise<ActionR
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
 
   const result = await saveFollowUp(profileId, id, parsed.data)
-  // Con la nota sin guardar el seguimiento igual existe: la lista que tenía el usuario estaba vieja
-  if (result.ok || result.code === "NOTE_NOT_SAVED") revalidatePath("/user/queue")
+  if (needsRefresh(result)) revalidatePath("/user/queue")
   return result
 }
 
 /**
  * Da por cerradas ("Sin respuesta") las que el usuario tildó. Solo cierra las enviadas con más de 60 días sin
- * movimiento; `closed` es cuántas se cerraron de verdad, y las demás quedan como estaban.
+ * movimiento; `closed` es cuántas se cerraron de verdad, y las demás quedan como estaban. Con `interrupted`, algo
+ * falló a mitad de camino y el resto no se llegó a mirar.
  */
-export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ closed: number }>> {
+export async function closeWithoutReply(ids: string[]): Promise<ActionResult<CloseResult>> {
   const profileId = await requireProfileId()
   const selected = parseBulkApprovalIds(ids)
   if (!selected) return { ok: false, code: "INVALID_INPUT", message: "La lista de postulaciones para cerrar no es válida." }
 
-  const closed = await closeStaleApplications(profileId, selected)
+  const result = await closeStaleApplications(profileId, selected)
   revalidatePath("/user/queue")
   revalidatePath("/user/dashboard")
-  return { ok: true, data: { closed } }
+  return { ok: true, data: result }
 }

@@ -10,6 +10,7 @@ import { isRateLimitedShared } from "@/lib/rateLimit"
 import { changeApplicationStatus } from "@/lib/applications/changeStatus"
 import { createApplicationFromWeb } from "@/lib/applications/create"
 import { parseDescriptionIds } from "@/lib/applications/descriptions"
+import { needsRefresh } from "@/lib/applications/transitions"
 import { rememberDeletedApplications } from "@/lib/ingest/remember"
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from "@/lib/validation"
 
@@ -233,7 +234,7 @@ export async function updateApplicationStatus(
     const profileId = await requireProfileId()
 
     const result = await changeApplicationStatus(profileId, id, status)
-    if (result.ok) {
+    if (needsRefresh(result)) {
       revalidatePath('/user/dashboard')
       revalidatePath('/user/queue')
     }

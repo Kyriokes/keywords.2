@@ -206,6 +206,16 @@ describe("recordFollowUp", () => {
         expect(events).toEqual([]);
     });
 
+    it("si la postulación cambió en otra pestaña, el rechazo también actualiza la página", async () => {
+        addApp("a", "REJECTED", 9);
+
+        for (const id of ["borrada", "a"]) {
+            mocks.revalidatePath.mockClear();
+            expect((await recordFollowUp(id)).ok).toBe(false);
+            expect(mocks.revalidatePath, id).toHaveBeenCalledWith("/user/queue");
+        }
+    });
+
     it("rechaza un id o una nota inválidos sin tocar la base", async () => {
         for (const id of [undefined, null, "", 7, { not: "" }, "x".repeat(65)]) {
             expect(await recordFollowUp(id as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
@@ -278,6 +288,67 @@ describe("closeWithoutReply", () => {
 
         expect(apps.map(({ status }) => status)).toEqual(before);
         expect(events).toEqual([]);
+    });
+
+    it("si pasa a entrevista entre la lectura y la escritura, no la cierra ni anota nada", async () => {
+        addApp("a", "APPLIED", 90);
+        const read = tx.jobApplication.findMany;
+        vi.spyOn(tx.jobApplication, "findMany").mockImplementationOnce(async (args) => {
+            const found = await read(args);
+            apps[0].status = "INTERVIEW";
+            return found;
+        });
+
+        expect(await closeWithoutReply(["a"])).toEqual({ ok: true, data: { closed: 0 } });
+
+        expect(statusOf("a")).toBe("INTERVIEW");
+        expect(events).toEqual([]);
+    });
+
+    describe("con muchas", () => {
+        const ids = Array.from({ length: 60 }, (_, index) => `id-${index}`);
+        const closedIds = () => apps.filter(({ status }) => status === "NO_RESPONSE").map(({ id }) => id);
+        /** El candado de verdad, salvo en la tanda `failing` (desde 1), que no llega a escribir. */
+        const failBatch = (failing: number) => {
+            const lock = mocks.withProfileLock.getMockImplementation()!;
+            let batch = 0;
+            mocks.withProfileLock.mockImplementation((...args: unknown[]) => (++batch === failing ? Promise.reject(new Error("tiempo agotado")) : lock(...args)));
+        };
+        beforeEach(() => {
+            ids.forEach((id) => addApp(id, "APPLIED", 90));
+            const silenced = vi.spyOn(console, "error").mockImplementation(() => {});
+            return () => silenced.mockRestore();
+        });
+
+        it("cierra en tandas de 25, cada una con su candado", async () => {
+            const read = vi.spyOn(tx.jobApplication, "findMany");
+
+            expect(await closeWithoutReply(ids)).toEqual({ ok: true, data: { closed: 60 } });
+
+            expect(mocks.withProfileLock).toHaveBeenCalledTimes(3);
+            expect(read.mock.calls.map(([{ where }]) => (where.id as { in: string[] }).in.length)).toEqual([25, 25, 10]);
+            expect(closedIds()).toEqual(ids);
+            read.mockRestore();
+        });
+
+        it("si falla una del medio, las anteriores quedan cerradas y dice cuántas fueron", async () => {
+            failBatch(2);
+
+            expect(await closeWithoutReply(ids)).toEqual({ ok: true, data: { closed: 25, interrupted: true } });
+
+            expect(closedIds()).toEqual(ids.slice(0, 25));
+            expect(events.map(({ applicationId }) => applicationId)).toEqual(ids.slice(0, 25));
+            // No insiste con las que faltan, y la página muestra lo que sí se cerró
+            expect(mocks.withProfileLock).toHaveBeenCalledTimes(2);
+            expect(mocks.revalidatePath).toHaveBeenCalledWith("/user/queue");
+        });
+
+        it("si no se cerró ninguna, falla", async () => {
+            failBatch(1);
+
+            await expect(closeWithoutReply(ids)).rejects.toThrow("tiempo agotado");
+            expect(closedIds()).toEqual([]);
+        });
     });
 
     it("rechaza una lista inválida o más larga que lo que se muestra", async () => {

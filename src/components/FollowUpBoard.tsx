@@ -12,7 +12,7 @@ import { closeWithoutReply, recordFollowUp } from '@/actions/follow-up-actions'
 import { CLOSE_AFTER_DAYS } from '@/lib/applications/followUp'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
 import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
-import { canTransition } from '@/lib/applications/transitions'
+import { canTransition, needsRefresh } from '@/lib/applications/transitions'
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from '@/lib/validation'
 
 /** Cuántas tarjetas se ven de entrada y cuántas suma cada "Ver más". */
@@ -74,8 +74,8 @@ function FollowUpCard({ item, onDone, select }: { item: FollowUpItem; onDone: ()
                 const result = await action()
                 if (result.ok) toast.success(done, { description })
                 else toast.error(result.message)
-                // Si ya estaba anotado, la tarjeta también se va de la lista
-                if (result.ok || result.code === 'NOTE_NOT_SAVED') onDone()
+                // Con un rechazo porque ya había cambiado, la tarjeta también se va de la lista
+                if (needsRefresh(result)) onDone()
             } catch {
                 toast.error('No se pudo guardar el cambio')
             }
@@ -229,13 +229,19 @@ function ColdList({ list, onDone }: { list: FollowUpList; onDone: () => void }) 
             try {
                 const result = await closeWithoutReply(ids)
                 if (!result.ok) return void toast.error(result.message)
-                const { closed } = result.data
+                const { closed, interrupted } = result.data
+                if (interrupted) {
+                    // Las que faltan siguen tildadas para volver a probar; las cerradas ya no están en la lista
+                    toast.error(`Cerraste ${closed} de ${count}.`, { description: 'Algo falló y no se llegó a cerrar el resto. Probá de nuevo.' })
+                    return onDone()
+                }
                 if (closed === count) toast.success(`Cerraste ${closed}.`)
                 else
                     toast.message(`Cerraste ${closed} de ${count}.`, {
                         description: `Quedaron afuera ${count - closed}: cambiaron de estado o tuvieron movimiento en los últimos ${CLOSE_AFTER_DAYS} días.`,
                     })
-                setChecked(new Set())
+                // Solo las que se mandaron: mientras tanto el usuario pudo tildar otras
+                setChecked((current) => new Set([...current].filter((id) => !ids.includes(id))))
                 onDone()
             } catch {
                 toast.error('No se pudieron cerrar')

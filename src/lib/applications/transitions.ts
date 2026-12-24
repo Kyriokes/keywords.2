@@ -1,7 +1,15 @@
 // Qué cambios de estado de una postulación se permiten y qué más se escribe con cada uno.
 // Sin Prisma ni "server-only": el servidor lo aplica y los componentes lo usan para ofrecer solo lo permitido.
-import type { ApplicationStatusValue } from "@/lib/validation";
+import type { ActionResult, ApplicationStatusValue } from "@/lib/validation";
 import type { ApprovalOrigin } from "./status";
+
+/** Rechazos que significan que la postulación ya no está como la veía el usuario. */
+const STALE_CODES: readonly string[] = ["NOT_FOUND", "INVALID_STATUS", "INVALID_TRANSITION", "CONFLICT", "NOTE_NOT_SAVED"];
+
+/** Si hay que volver a pedir las listas después de una acción: porque cambió algo, o porque ya había cambiado antes. */
+export function needsRefresh(result: ActionResult<unknown>): boolean {
+    return result.ok || STALE_CODES.includes(result.code);
+}
 
 type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatusValue[]>;
 

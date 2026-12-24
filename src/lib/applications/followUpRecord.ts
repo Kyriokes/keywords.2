@@ -12,6 +12,9 @@ import { transitionPatch } from "./transitions";
 /** Un segundo aviso antes de esto es el mismo clic repetido, no otro mensaje. */
 const REPEATED_CLICK_MS = 10 * 60 * 1000;
 
+/** Cuántas se cierran por transacción: son dos escrituras por cada una, y todas juntas no entran en su límite de tiempo. */
+const CLOSE_BATCH_SIZE = 25;
+
 const ACTOR: EventActor = "USER";
 
 /**
@@ -51,11 +54,33 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
     });
 }
 
+export interface CloseResult {
+    /** Cuántas se cerraron de verdad. */
+    closed: number;
+    /** Está solo si una tanda falló: las anteriores quedaron cerradas y el resto no se llegó a cerrar. */
+    interrupted?: true;
+}
+
 /**
  * Pasa a "Sin respuesta", de las pedidas, las del perfil que cumplen `canCloseWithoutReply` en este momento: lo que
- * se movió desde que el usuario las vio no se toca. Devuelve cuántas cerró de verdad.
+ * se movió desde que el usuario las vio no se toca. Va de a tandas, cada una con su candado y su transacción. Si una
+ * falla no sigue con las demás; si todavía no se había cerrado ninguna, el error sale tal cual.
  */
-export async function closeStaleApplications(profileId: string, ids: string[]): Promise<number> {
+export async function closeStaleApplications(profileId: string, ids: string[]): Promise<CloseResult> {
+    let closed = 0;
+    for (let start = 0; start < ids.length; start += CLOSE_BATCH_SIZE) {
+        try {
+            closed += await closeBatch(profileId, ids.slice(start, start + CLOSE_BATCH_SIZE));
+        } catch (error) {
+            if (closed === 0) throw error;
+            console.error("Se cortó el cierre de varias postulaciones:", error);
+            return { closed, interrupted: true };
+        }
+    }
+    return { closed };
+}
+
+async function closeBatch(profileId: string, ids: string[]): Promise<number> {
     return withProfileLock(profileId, async (tx) => {
         const found = await tx.jobApplication.findMany({
             where: { id: { in: ids }, profileId, status: "APPLIED" },
