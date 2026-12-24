@@ -230,8 +230,9 @@ function placeOf({ workMode, location }: HiringRoomCard): string | null {
 /**
  * Los avisos de una empresa. El 404 de su portal se propaga: el paginador sigue listando aunque la empresa lo haya
  * apagado. De los demás se lee el detalle de los que le pueden servir a alguien, primero los del perfil y los más
- * nuevos; los que no se leen (viejos, de otra cosa, por el tope o porque fallaron) igual cuentan como publicados. Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se
- * devuelve lo leído con `warning`. Es un error solo si no se leyó ninguno.
+ * nuevos; los que no se leen (viejos, de otra cosa, por el tope o porque fallaron) igual cuentan como publicados.
+ * Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se devuelve lo leído con `warning`. Si algo
+ * falló y no quedó ninguna oferta, es un error.
  */
 export async function fetchHiringRoom(board: string, request: HiringRoomRequest): Promise<AtsListing> {
     const company = board.toLowerCase();
