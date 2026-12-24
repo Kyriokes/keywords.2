@@ -103,6 +103,9 @@ const TITLE_REGION =
 const HYBRID = /\b(hybrid|hibrid[oa])\b/;
 const ONSITE = /\b(on-?site|presencial|in-office)\b/;
 const REMOTE = /\b(remote|remot[oa]|teletrabajo|work from home|home office)\b/;
+// Solo con pista del portal (Bumeran marca "Presencial" por defecto): así las demás fuentes no cambian
+const HINTED_HYBRID = /\b(modalidad mixta|(esquema|trabajo|formato) mixto)\b/;
+const HINTED_REMOTE = /\b(home-?office|(trabajo|trabajar|modalidad|puestos?|tareas?) a distancia|100\s?% a distancia)\b/;
 const MODE_WORDS = /\b(remote|remot[oa]|fully|hybrid|hibrid[oa]|on-?site|presencial|in-office|office|work from home|wfh)\b/g;
 const US_HOURS =
     /\b(est|edt|pst|pdt|cst|cdt)\b[^.\n]{0,20}\b(hours?|time|timezone|business)\b|\b(eastern|pacific|central|mountain) (standard )?time\b|\bu\.?s\.? (business |working )?(hours|time ?zones?)\b/;
@@ -315,12 +318,15 @@ function statedWorkMode(offer: OfferForEligibility): WorkMode | null {
     // Con una pista del portal se mira el texto entero antes de creerle
     const body = normalize(offer.workModeHint ? offer.description : offer.description.slice(0, 4_000));
 
+    const isHybrid = (text: string) => HYBRID.test(text) || (!!offer.workModeHint && HINTED_HYBRID.test(text));
+    const isRemote = (text: string) => REMOTE.test(text) || (!!offer.workModeHint && HINTED_REMOTE.test(text));
+
     let mode: WorkMode | null = null;
-    if (HYBRID.test(head)) mode = "HYBRID";
+    if (isHybrid(head)) mode = "HYBRID";
     else if (ONSITE.test(head)) mode = "ONSITE";
-    else if (REMOTE.test(head) || REMOTE_ONLY_SOURCES.has(offer.source)) mode = "REMOTE";
-    else if (HYBRID.test(body)) mode = "HYBRID";
-    else if (REMOTE.test(body)) mode = "REMOTE";
+    else if (isRemote(head) || REMOTE_ONLY_SOURCES.has(offer.source)) mode = "REMOTE";
+    else if (isHybrid(body)) mode = "HYBRID";
+    else if (isRemote(body)) mode = "REMOTE";
     else if (ONSITE.test(body)) mode = "ONSITE";
 
     if (mode === "REMOTE" && US_HOURS.test(`${head} ${body}`)) return "REMOTE_US_HOURS";

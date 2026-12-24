@@ -82,6 +82,73 @@ describe("detectWorkMode", () => {
     });
 });
 
+describe("modalidad que solo se lee cuando el portal manda una pista (Bumeran)", () => {
+    const hinted = (fields: Partial<OfferForEligibility>) =>
+        offer({ source: "bumeran", location: "Palermo, Buenos Aires", workModeHint: "ONSITE", ...fields });
+    const mode = (description: string) => detectWorkMode(hinted({ description }));
+
+    it('"home-office" y "homeoffice" cuentan como "home office"', () => {
+        for (const text of ["100% home-office", "Homeoffice full time", "Modalidad HOME-OFFICE."]) {
+            expect(mode(text), text).toBe("REMOTE");
+        }
+        expect(detectWorkMode(hinted({ title: "Desarrollador React (Home-Office)" }))).toBe("REMOTE");
+        expect(detectWorkMode(hinted({ location: "Homeoffice, Buenos Aires" }))).toBe("REMOTE");
+    });
+
+    it("el trabajo a distancia es remoto", () => {
+        const texts = [
+            "Trabajo a distancia",
+            "Modalidad a distancia.",
+            "Puesto a distancia.",
+            "Tarea a distancia.",
+            "Las tareas a distancia se coordinan por chat.",
+            "Vas a trabajar a distancia.",
+            "100% a distancia",
+        ];
+        for (const text of texts) expect(mode(text), text).toBe("REMOTE");
+        expect(detectWorkMode(hinted({ title: "Desarrollador - Trabajo a Distancia" }))).toBe("REMOTE");
+    });
+
+    it('"a distancia" no cuenta si no habla del puesto', () => {
+        for (const text of ["Educación a distancia.", "Capacitación a distancia.", "Ventas a distancia.", "Universidad a distancia."]) {
+            expect(mode(text), text).toBe("ONSITE");
+        }
+    });
+
+    it("la modalidad mixta es híbrida", () => {
+        for (const text of ["Modalidad mixta", "Esquema mixto.", "Trabajo mixto.", "Formato mixto."]) {
+            expect(mode(text), text).toBe("HYBRID");
+        }
+        expect(detectWorkMode(hinted({ title: "Desarrollador - Modalidad Mixta" }))).toBe("HYBRID");
+    });
+
+    it('"mixto" no cuenta si no habla de la modalidad', () => {
+        for (const text of ["Equipo mixto.", "Atención a público mixto.", "Manejo de cartera mixta."]) {
+            expect(mode(text), text).toBe("ONSITE");
+        }
+    });
+
+    it("mantiene la precedencia: título y ubicación antes que el texto; híbrido, remoto y presencial en el texto", () => {
+        expect(detectWorkMode(hinted({ title: "Desarrollador Presencial", description: "100% home-office" }))).toBe("ONSITE");
+        expect(detectWorkMode(hinted({ title: "Desarrollador (Homeoffice)", description: "Modalidad mixta" }))).toBe("REMOTE");
+        expect(mode("Home-office con esquema mixto.")).toBe("HYBRID");
+        expect(mode("Entrevista presencial, después trabajo a distancia.")).toBe("REMOTE");
+    });
+
+    it("no bloquea como presencial a quien solo acepta remoto o híbrido", () => {
+        for (const description of ["100% home-office", "Trabajo a distancia", "Modalidad mixta"]) {
+            expect(checkEligibility(hinted({ description }), rules).blockers, description).toEqual([]);
+        }
+    });
+
+    it("sin pista del portal todo sigue como antes", () => {
+        for (const description of ["100% home-office", "Homeoffice full time", "Trabajo a distancia", "Modalidad mixta"]) {
+            expect(detectWorkMode(offer({ description })), description).toBeNull();
+            expect(checkEligibility(offer({ description }), rules).warnings, description).toEqual(["modalidad sin indicar"]);
+        }
+    });
+});
+
 describe("checkEligibility", () => {
     it("acepta un remoto para LatAm sin bloqueos", () => {
         const result = checkEligibility(offer({ source: "remotive", location: "LATAM" }), rules);
