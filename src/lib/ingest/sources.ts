@@ -35,7 +35,7 @@ export interface IngestedJob {
     publishedAt?: string;
     /** Nivel que informa el portal, para cuando el título no lo dice. */
     seniorityHint?: Seniority | null;
-    /** Modalidad que informa el portal sin ser confiable: cuenta solo si el aviso no la dice. */
+    /** Modalidad que informa el portal sin ser confiable (hoy, solo Bumeran): cuenta solo si el aviso no la dice. */
     workModeHint?: WorkMode | null;
 }
 

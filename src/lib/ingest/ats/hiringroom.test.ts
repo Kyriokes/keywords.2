@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { DEFAULT_WORK_MODES, checkEligibility, type WorkMode } from "../eligibility";
 import { requirementsSection } from "../stack";
 import { fetchHiringRoom, hiringRoomAgeDays, parseHiringRoomPage, parseHiringRoomVacancy, type HiringRoomRequest } from "./hiringroom";
 
@@ -193,23 +194,38 @@ describe("fetchHiringRoom", () => {
             url: `${BASE}/get_vacancy/${id(1)}`,
             applyUrl: null,
             description: expect.stringContaining("metodologías de venta consultiva"),
-            location: "Miraflores, Lima, Peru",
+            location: "Presencial · Miraflores, Lima, Peru",
             seniorityHint: "SEMI_SENIOR",
-            workModeHint: "ONSITE",
         });
     });
 
-    it("la modalidad va en el lugar y presencial es solo una pista", async () => {
+    it("la modalidad va en el lugar: la elige la empresa, no es una pista", async () => {
         const { request } = portal([page([card(1, { mode: "Remoto" }), card(2, { mode: "Híbrido" }), card(3, { mode: "Presencial" }), card(4, { mode: "Otra" })])]);
 
         const { jobs } = await fetchHiringRoom("acme", request);
 
-        expect(jobs.map(({ location, workModeHint }) => [location, workModeHint])).toEqual([
-            ["Remoto desde Miraflores, Lima, Peru", undefined],
-            ["Híbrido · Miraflores, Lima, Peru", undefined],
-            ["Miraflores, Lima, Peru", "ONSITE"],
-            ["Miraflores, Lima, Peru", undefined],
+        expect(jobs.map((job) => job.location)).toEqual([
+            "Remoto desde Miraflores, Lima, Peru",
+            "Híbrido · Miraflores, Lima, Peru",
+            "Presencial · Miraflores, Lima, Peru",
+            "Miraflores, Lima, Peru",
         ]);
+        for (const job of jobs) expect(job).not.toHaveProperty("workModeHint");
+    });
+
+    it('un aviso presencial con "Home Office" en los beneficios se descarta por presencial, no pasa por remoto', async () => {
+        const reasons = async (place: string, workModes: WorkMode[]) => {
+            const { request } = portal([page([card(1).replaceAll("Miraflores, Lima, Peru", place)])]);
+            const [job] = (await fetchHiringRoom("acme", request)).jobs;
+            expect(job.description).toContain("FlexTime y Home Office");
+            const rules = { workModes, seniorityPolicy: "ANY", minScore: 0, minRelocationSalaryUsd: null } as const;
+            return checkEligibility({ ...job, seniority: null }, rules).blockers.filter((reason) => !/italiano/.test(reason));
+        };
+
+        expect(await reasons("CABA, Buenos Aires, Argentina", DEFAULT_WORK_MODES)).toEqual(["Presencial"]);
+        expect(await reasons("CABA, Buenos Aires, Argentina", ["ONSITE"])).toEqual([]);
+        expect(await reasons("Rosario, Santa Fe, Argentina", ["ONSITE"])).toEqual(["Presencial fuera de Buenos Aires"]);
+        expect(await reasons("Miraflores, Lima, Peru", ["ONSITE"])).toEqual(["Solo para Miraflores, Lima, Peru"]);
     });
 
     it("toma el nivel solo si es un nivel; las jefaturas no", async () => {

@@ -190,17 +190,17 @@ const SENIORITY = new Map<string, Seniority>([
     ["senior", "SENIOR"],
 ]);
 
-/** El lugar con la modalidad adelante, como lo leen los filtros. "Presencial" va aparte, como pista. */
-function placeOf({ workMode, location }: HiringRoomCard): Pick<IngestedJob, "location" | "workModeHint"> {
+/** El lugar con la modalidad adelante, como lo leen los filtros. La elige la empresa: manda sobre el texto del aviso. */
+function placeOf({ workMode, location }: HiringRoomCard): string | null {
     switch (plain(workMode ?? "")) {
         case "remoto":
-            return { location: location ? `Remoto desde ${location}` : "Remoto" };
+            return location ? `Remoto desde ${location}` : "Remoto";
         case "hibrido":
-            return { location: location ? `Híbrido · ${location}` : "Híbrido" };
+            return location ? `Híbrido · ${location}` : "Híbrido";
         case "presencial":
-            return { location, workModeHint: "ONSITE" };
+            return location ? `Presencial · ${location}` : "Presencial";
         default:
-            return { location };
+            return location;
     }
 }
 
@@ -280,7 +280,7 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
                 applyUrl: null,
                 description,
                 // La antigüedad es aproximada y publishedAt se muestra como exacta: queda sin fecha
-                ...placeOf(card),
+                location: placeOf(card),
                 ...(seniorityHint && { seniorityHint }),
             };
         } catch (error) {
