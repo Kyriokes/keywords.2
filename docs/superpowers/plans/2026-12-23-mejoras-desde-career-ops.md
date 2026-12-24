@@ -528,10 +528,10 @@ No construirlas de una: hacer cada una solo si pasa este filtro, **medido** con 
 - Sin fecha exacta: la tarjeta dice "Hace 7 meses". Descartar las de más de 90 días, porque hay avisos listados desde hace años.
 - Empresas de arranque: las 23 de `pe:README.md`, entre ellas Banco Patagonia, KPMG, Frávega, La Nación y Flybondi. Agregarlas al directorio con su nombre. El usuario puede sumar otras pegando el link.
 - [ ] Verificar con 3 de esas empresas, y leer sus términos de uso.
-- [ ] Tests con fixture: las etiquetas vienen dos veces por tarjeta (escritorio y celular) y se leen una; si lo leído no llega a `total_vacancies`, `openIds: null`, para que no se cierre nada; `data.total_vacancies` nulo → error; "Postulación en base" sin texto → se salta.
-- [ ] Aviso repetido con Bumeran: parte de las ofertas de HiringRoom también se publica ahí. Comprobar que el dedupe por empresa y título deje una sola.
-- [ ] `applyMode.ts` ya la marca como "la enviás vos": no cambiarlo.
-- [ ] Commit: `feat(busqueda): empresas de HiringRoom`
+- [x] Tests con fixture: las etiquetas vienen dos veces por tarjeta (escritorio y celular) y se leen una; si lo leído no llega a `total_vacancies`, `openIds: null`, para que no se cierre nada; `data.total_vacancies` nulo → error; "Postulación en base" sin texto → se salta.
+- [x] Aviso repetido con Bumeran: parte de las ofertas de HiringRoom también se publica ahí. Comprobar que el dedupe por empresa y título deje una sola.
+- [x] `applyMode.ts` ya la marca como "la enviás vos": no cambiarlo.
+- [x] Commit: `feat(busqueda): empresas de HiringRoom`
 
 ---
 

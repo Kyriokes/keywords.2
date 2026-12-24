@@ -1551,3 +1551,45 @@ describe("Bumeran y ZonaJobs", () => {
         expect(second.bySource.bumeran.error).toContain("403");
     });
 });
+
+describe("la misma vacante en Bumeran y en el HiringRoom de la empresa", () => {
+    const search = { ...settings, sources: ["bumeran"], atsBoards: ["hiringroom:kpmg"] };
+    const publish = (bumeranCompany: string) => {
+        const ad = { title: "Desarrollador Full Stack", location: "Remoto desde Buenos Aires, Argentina" };
+        fetchAggregator.mockResolvedValue([
+            job("1118709552", { ...ad, source: "bumeran", company: bumeranCompany, url: "https://www.bumeran.com.ar/empleos/dev-1118709552.html" }),
+        ]);
+        const id = "kpmg:66708149410915a44e5d9e93";
+        fetchAtsBoard.mockResolvedValue({
+            jobs: [job(id, { ...ad, source: "hiringroom", company: "kpmg", url: "https://kpmg.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93" })],
+            openIds: [id],
+        });
+    };
+
+    it("con el mismo nombre de empresa entra una sola vez, y la envía el usuario", async () => {
+        publish("KPMG");
+
+        const result = await runJobSearch("profile-1", search);
+
+        expect(result.created).toBe(1);
+        expect(create.mock.calls[0][1]).toMatchObject({ source: "bumeran", applyMode: "UNSUPPORTED" });
+        expect(result.offers.find((offer) => offer.source === "hiringroom")).toMatchObject({
+            board: "kpmg",
+            decision: "IN_ACCOUNT",
+            reason: "Repetida: ya está desde Bumeran y ZonaJobs",
+        });
+    });
+
+    // No es lo ideal, es lo que pasa: el dedupe compara el nombre entero y "Argentina" es parte del nombre
+    it('si Bumeran la llama "KPMG Argentina", hoy entran las dos', async () => {
+        publish("KPMG Argentina");
+
+        const result = await runJobSearch("profile-1", search);
+
+        expect(create.mock.calls.map(([, input]) => [input.source, input.applyMode])).toEqual([
+            ["bumeran", "UNSUPPORTED"],
+            ["hiringroom", "UNSUPPORTED"],
+        ]);
+        expect(result.created).toBe(2);
+    });
+});

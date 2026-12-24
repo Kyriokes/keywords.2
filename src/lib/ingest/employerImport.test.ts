@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildDirectory, cleanName, parseAtsScrapersCsv, parseCsv, serializeDirectory } from "./employerImport";
+import { buildDirectory, cleanName, parseAtsScrapersCsv, parseCsv, parsePortalesEmpleo, serializeDirectory } from "./employerImport";
 
 const co = (ats: string, board: string, name: string, fields: Record<string, unknown> = {}) => ({ ats, board, name, ...fields });
 const as = (ats: string, slug: string, name: string, url = `https://example.com/${slug}`) => ({ ats, slug, name, url });
@@ -37,7 +37,39 @@ describe("parseAtsScrapersCsv", () => {
     });
 });
 
+describe("parsePortalesEmpleo", () => {
+    it("toma los portales de HiringRoom con su nombre; ni micrositios, ni avisos sueltos, ni otros links", () => {
+        const readme = [
+            "| [Frávega](https://fravega.hiringroom.com/jobs)      | 💼 Comercial |",
+            "| [Coca-Cola FEMSA](https://Coca-ColaFEMSA.hiringroom.com/jobs/) | 💻 Tech |",
+            "| [Medife](https://grupoaseconecta.hiringroom.com/jobs/microsite/medife) | 🏥 Salud |",
+            "| Makro | [makrohr.hiringroom.com](https://makrohr.hiringroom.com/jobs/get_vacancy/678e9bdda536f48fbd9b3da6) |",
+            "| [HiringRoom](https://www.hiringroom.com/jobs) | [Bumeran](https://www.bumeran.com.ar/) |",
+        ].join("\n");
+
+        expect(parsePortalesEmpleo(readme)).toEqual([
+            ["hiringroom", "fravega", "Frávega"],
+            ["hiringroom", "coca-colafemsa", "Coca-Cola FEMSA"],
+        ]);
+    });
+});
+
 describe("buildDirectory", () => {
+    it("suma los portales de HiringRoom en su lugar del orden, sin repetir", () => {
+        const { rows, discarded } = buildDirectory(
+            [co("lever", "acme", "Acme"), co("greenhouse", "stripe", "Stripe")],
+            [],
+            [["hiringroom", "kpmg", "KPMG"], ["hiringroom", "fravega", " Frávega\t"], ["hiringroom", "kpmg", "KPMG otra vez"]]
+        );
+        expect(rows).toEqual([
+            ["greenhouse", "stripe", "Stripe"],
+            ["hiringroom", "fravega", "Frávega"],
+            ["hiringroom", "kpmg", "KPMG"],
+            ["lever", "acme", "Acme"],
+        ]);
+        expect(discarded.repeated).toBe(1);
+    });
+
     it("descarta las retiradas (también si la trae la otra lista) y las inválidas, y marca las de Europa", () => {
         const { rows, discarded } = buildDirectory(
             [

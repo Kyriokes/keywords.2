@@ -71,6 +71,12 @@ describe("previewJobSearch", () => {
         expect(preview.previewSearch).toHaveBeenCalledWith("profile-1", expect.objectContaining({ sources: ["remotive"], atsBoards: ["greenhouse:acme"] }));
     });
 
+    it("una empresa de HiringRoom queda en minúsculas, como su dirección; las demás, como se escribieron", async () => {
+        await previewJobSearch({ ...input, atsBoards: ["HiringRoom:Fravega", "lever:StudioThree"] });
+
+        expect(preview.previewSearch).toHaveBeenCalledWith("profile-1", expect.objectContaining({ atsBoards: ["hiringroom:fravega", "lever:StudioThree"] }));
+    });
+
     it("una configuración que no es válida no llega a consultar ningún portal ni gasta del tope", async () => {
         for (const bad of [{ ...input, atsBoards: ["no-es-un-ats:acme"] }, { ...input, minScore: "40" }, null]) {
             const result = await previewJobSearch(bad as PreviewInput);

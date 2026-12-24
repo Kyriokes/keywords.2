@@ -1,22 +1,26 @@
-// Arma src/data/employers.json, el directorio de empresas para seguir, a partir de dos repos abiertos clonados
-// aparte: career-ops (employers/boards, CC BY 4.0) y ats-scrapers (ats-companies, MIT). Solo lee sus datos; no
-// ejecuta nada de ellos. Los avisos de licencia están en THIRD_PARTY_NOTICES.md.
-// Uso: npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers>
+// Arma src/data/employers.json, el directorio de empresas para seguir, a partir de tres repos abiertos clonados
+// aparte: career-ops (employers/boards, CC BY 4.0), ats-scrapers (ats-companies, MIT) y portales-empleo (los links de
+// HiringRoom de su README, MIT). Solo lee sus datos; no ejecuta nada de ellos. Los avisos de licencia están en
+// THIRD_PARTY_NOTICES.md.
+// Uso: npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers> <ruta-a-portales-empleo>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { buildDirectory, parseAtsScrapersCsv, serializeDirectory, type CareerOpsRow } from "../src/lib/ingest/employerImport";
+import { buildDirectory, parseAtsScrapersCsv, parsePortalesEmpleo, serializeDirectory, type CareerOpsRow } from "../src/lib/ingest/employerImport";
 import { ATS_SOURCES } from "../src/lib/ingest/sources";
 
-const [careerOps, atsScrapers] = process.argv.slice(2);
-if (!careerOps || !atsScrapers) {
-    console.error("Uso: npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers>");
+const [careerOps, atsScrapers, portalesEmpleo] = process.argv.slice(2);
+if (!careerOps || !atsScrapers || !portalesEmpleo) {
+    console.error("Uso: npx tsx scripts/import-employers.ts <ruta-a-career-ops> <ruta-a-ats-scrapers> <ruta-a-portales-empleo>");
     process.exit(1);
 }
 
 const commit = (repo: string) => execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
 
-const careerOpsRows: CareerOpsRow[] = ATS_SOURCES.flatMap((ats) => {
+// Las empresas de HiringRoom salen solo de portales-empleo
+const LISTED_ATS = ATS_SOURCES.filter((ats) => ats !== "hiringroom");
+
+const careerOpsRows: CareerOpsRow[] = LISTED_ATS.flatMap((ats) => {
     const dir = join(careerOps, "employers", "boards", ats);
     return readdirSync(dir)
         .filter((file) => file.endsWith(".ndjson"))
@@ -29,12 +33,16 @@ const careerOpsRows: CareerOpsRow[] = ATS_SOURCES.flatMap((ats) => {
         );
 });
 
-const atsScrapersRows = ATS_SOURCES.flatMap((ats) =>
+const atsScrapersRows = LISTED_ATS.flatMap((ats) =>
     parseAtsScrapersCsv(ats, readFileSync(join(atsScrapers, "ats-companies", `${ats}.csv`), "utf8"))
 );
 
-const version = { "career-ops": commit(careerOps), "ats-scrapers": commit(atsScrapers) };
-const { rows, discarded } = buildDirectory(careerOpsRows, atsScrapersRows);
+const version = { "career-ops": commit(careerOps), "ats-scrapers": commit(atsScrapers), "portales-empleo": commit(portalesEmpleo) };
+const { rows, discarded } = buildDirectory(
+    careerOpsRows,
+    atsScrapersRows,
+    parsePortalesEmpleo(readFileSync(join(portalesEmpleo, "README.md"), "utf8"))
+);
 const out = resolve(import.meta.dirname, "..", "src", "data");
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, "employers.json"), serializeDirectory(version, rows));

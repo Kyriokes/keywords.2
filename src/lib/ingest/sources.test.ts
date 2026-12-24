@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
     HOST_CONCURRENCY,
@@ -909,6 +911,71 @@ describe("lo que publica hoy un board", () => {
             stub({ content: content(100) });
             expect((await fetchAtsBoard("smartrecruiters", "endava")).openIds).toBeNull();
         });
+    });
+});
+
+describe("HiringRoom", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const fixture = (name: string) => readFileSync(path.join(__dirname, "fixtures", name), "utf8");
+    const URL_ = "https://fravega.hiringroom.com/jobs";
+    // La fixture es la segunda página de un portal de tres avisos: acá es la única
+    const list = fixture("hiringroom-list-2.json").replace('"total_vacancies": 3', '"total_vacancies": 1').replaceAll("Hace 2 años", "Hoy");
+
+    it("la empresa es un subdominio: en minúsculas y sin puntos ni guiones bajos", () => {
+        expect(parseAtsBoard("HiringRoom:Fravega")).toEqual({ source: "hiringroom", board: "fravega", key: "hiringroom:fravega" });
+        expect(parseAtsBoard("hiringroom:coca-colafemsa")?.board).toBe("coca-colafemsa");
+        for (const name of ["acme.evil.com", "acme_x", "-acme", "acme@eu", "www", "App", "api", "blog", "x".repeat(64)]) {
+            expect(parseAtsBoard(`hiringroom:${name}`), name).toBeNull();
+        }
+    });
+
+    it("pide el portal, la lista como formulario y el detalle, sin salir del subdominio", async () => {
+        const fetchMock = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async (url) => {
+            // El diseño nuevo redirige dentro del mismo sitio
+            if (url === URL_) return new Response(null, { status: 302, headers: { location: "/portal" } });
+            if (url.includes("/getVacanciesForPortal/")) return new Response(list);
+            return new Response(url.includes("/get_vacancy/") ? fixture("hiringroom-vacancy.html") : "<html></html>");
+        });
+        vi.stubGlobal("fetch", fetchMock);
+
+        const listing = await fetchAtsBoard("hiringroom", "Fravega");
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+            URL_,
+            "https://fravega.hiringroom.com/portal",
+            `${URL_}/getVacanciesForPortal/1`,
+            `${URL_}/get_vacancy/66708149410915a44e5d9e93`,
+        ]);
+        expect(fetchMock.mock.calls[2][1]).toMatchObject({ method: "POST", body: "selectedPage=1&typePortal=external", redirect: "manual" });
+        expect(listing.openIds).toEqual(["fravega:66708149410915a44e5d9e93"]);
+        expect(listing.jobs).toEqual([expect.objectContaining({ source: "hiringroom", title: "Service Manager", company: "fravega" })]);
+    });
+
+    it("un portal apagado da un 404 como en los demás ATS; uno que manda a otro sitio, no", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 404 })));
+        await expect(fetchAtsBoard("hiringroom", "fravega")).rejects.toMatchObject({ status: 404 });
+
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 302, headers: { location: "https://www.hiringroom.com/" } })));
+        await expect(fetchAtsBoard("hiringroom", "fravega")).rejects.toThrow(/otro sitio/);
+    });
+
+    it("todas las empresas cuentan para el mismo tope de pedidos a la vez: es un solo sitio", async () => {
+        let running = 0;
+        let peak = 0;
+        vi.stubGlobal(
+            "fetch",
+            vi.fn(async () => {
+                peak = Math.max(peak, ++running);
+                await new Promise((resolve) => setTimeout(resolve, 1));
+                running--;
+                return new Response("ok");
+            })
+        );
+
+        await Promise.all(Array.from({ length: HOST_CONCURRENCY * 2 }, (_, index) => getText(`https://empresa${index}.hiringroom.com/jobs`)));
+
+        expect(peak).toBe(HOST_CONCURRENCY);
     });
 });
 

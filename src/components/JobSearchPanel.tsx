@@ -384,8 +384,9 @@ export function JobSearchPanel({ initial }: { initial: JobSearchSettingsData }) 
                     />
                     <p className="text-xs text-muted-foreground">
                         También podés escribirla a mano, como ats:nombre, con el nombre de su link de empleos: jobs.lever.co/
-                        <strong>netflix</strong> es lever:netflix (si es de jobs.eu.lever.co, lever:nombre@eu). De SmartRecruiters se
-                        toman las publicadas en Argentina.
+                        <strong>netflix</strong> es lever:netflix (si es de jobs.eu.lever.co, lever:nombre@eu) y{' '}
+                        <strong>fravega</strong>.hiringroom.com es hiringroom:fravega. De SmartRecruiters se toman las publicadas en Argentina;
+                        de HiringRoom, hasta 40 por empresa, de los últimos 90 días.
                     </p>
                     {suggestions.length > 0 && (
                         <div className="space-y-2 rounded-md bg-muted px-3 py-2">

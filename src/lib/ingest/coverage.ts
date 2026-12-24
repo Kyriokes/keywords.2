@@ -51,7 +51,7 @@ const ADVICE: [RegExp, (match: RegExpMatchArray) => string][] = [
     [/^(Híbrido|Presencial)$/, () => `Podés marcar esa opción ${MODE}; además tienen que ser en Buenos Aires.`],
     [
         /^Presencial según la publicación$/,
-        () => `El aviso no dice la modalidad y el portal lo tiene como presencial, que en Bumeran y ZonaJobs viene marcado por defecto. Podés marcar esa opción ${MODE}; además tienen que ser en Buenos Aires.`,
+        () => `El aviso no dice la modalidad y el portal lo tiene como presencial (en Bumeran y ZonaJobs eso viene marcado por defecto). Podés marcar esa opción ${MODE}; además tienen que ser en Buenos Aires.`,
     ],
     [/^Sueldo publicado por debajo/, () => `Podés bajar "Sueldo mínimo (USD por mes)" hasta ese monto, ${PANEL}.`],
     [
@@ -106,10 +106,16 @@ const AGGREGATOR_DOMAINS = ["remotive.com", "remoteok.com", "himalayas.app", "ge
 /** Se leen solo si el usuario marca la fuente: viene apagada. */
 const BUMERAN_DOMAINS = ["bumeran.com.ar", "zonajobs.com.ar"];
 // ATS que se leen: un link suyo del que no sale la empresa no es "un sitio que no leemos"
-const ATS_DOMAINS = ["greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com"];
+const ATS_DOMAINS = ["greenhouse.io", "lever.co", "ashbyhq.com", "workable.com", "smartrecruiters.com", "hiringroom.com"];
 
 /** Parámetros que solo usan los ATS que se leen para mostrar una oferta en el sitio de la empresa. */
 const ATS_PARAMS = ["gh_jid", "ashby_jid"];
+
+/** Lo que no se lee de un ATS aunque se siga a la empresa. */
+const ATS_LIMITS: Record<string, string> = {
+    smartrecruiters: " De SmartRecruiters solo se toman las publicadas en Argentina.",
+    hiringroom: " De HiringRoom solo se leen las de los últimos 90 días, y hasta 40 por empresa: las más nuevas.",
+};
 
 const isUnder = (host: string, domains: string[]) => domains.some((domain) => host === domain || host.endsWith(`.${domain}`));
 
@@ -164,17 +170,17 @@ export function explainMiss(input: {
     if (follow) {
         const company = follow.slice(follow.indexOf(":") + 1).replace(/@eu$/i, "");
         const name = `${company} en ${platformLabel(follow)}`;
-        const onlyArgentina = follow.startsWith("smartrecruiters:") ? " De SmartRecruiters solo se toman las publicadas en Argentina." : "";
+        const limits = ATS_LIMITS[follow.slice(0, follow.indexOf(":"))] ?? "";
         if (input.following.some((board) => boardKey(board) === boardKey(follow))) {
             return {
                 gap: "FOLLOWED_NOT_SEEN",
-                message: `Ya seguís a ${name}, pero la búsqueda no había visto esta oferta (puede haberse publicado después de la última vez que buscó). Como ya la tenés cargada, no la va a volver a sumar; las otras ofertas de la empresa entran si son de tus puestos y pasan tus filtros. Si la búsqueda diaria está desactivada, activala ${PANEL}.${onlyArgentina}`,
+                message: `Ya seguís a ${name}, pero la búsqueda no había visto esta oferta (puede haberse publicado después de la última vez que buscó). Como ya la tenés cargada, no la va a volver a sumar; las otras ofertas de la empresa entran si son de tus puestos y pasan tus filtros. Si la búsqueda diaria está desactivada, activala ${PANEL}.${limits}`,
                 follow: null,
             };
         }
         return {
             gap: "NOT_FOLLOWED",
-            message: `No seguís a ${name}. Si la seguís, la búsqueda también revisa sus otras ofertas.${onlyArgentina}`,
+            message: `No seguís a ${name}. Si la seguís, la búsqueda también revisa sus otras ofertas.${limits}`,
             follow,
         };
     }
@@ -186,7 +192,7 @@ export function explainMiss(input: {
     if (unreadable) {
         return {
             gap: "UNREADABLE_SITE",
-            message: `KeyWords no lee ${unreadable}, así que la búsqueda no puede traer las ofertas publicadas ahí. Si la empresa publica en Greenhouse, Lever, Ashby, Workable o SmartRecruiters, seguila ${PANEL}.`,
+            message: `KeyWords no lee ${unreadable}, así que la búsqueda no puede traer las ofertas publicadas ahí. Si la empresa publica en Greenhouse, Lever, Ashby, Workable, SmartRecruiters o HiringRoom, seguila ${PANEL}.`,
             follow: null,
         };
     }
@@ -204,7 +210,7 @@ export function explainMiss(input: {
     if (ATS_PARAMS.some((param) => params.has(param))) return null;
     return {
         gap: "UNREADABLE_SITE",
-        message: `KeyWords no lee ese sitio. Si la empresa publica en Greenhouse, Lever, Ashby, Workable o SmartRecruiters, seguila ${PANEL}.`,
+        message: `KeyWords no lee ese sitio. Si la empresa publica en Greenhouse, Lever, Ashby, Workable, SmartRecruiters o HiringRoom, seguila ${PANEL}.`,
         follow: null,
     };
 }
@@ -225,6 +231,9 @@ export function externalIdsFromUrl(url: string): string[] {
             break;
         case "smartrecruiters":
             id = path[1]?.match(/^\d+/)?.[0];
+            break;
+        case "hiringroom":
+            id = path[1] === "get_vacancy" ? path[2] : null;
             break;
         default:
             id = path[1];

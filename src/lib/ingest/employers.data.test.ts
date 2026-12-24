@@ -24,5 +24,6 @@ describe("src/data/employers.json", () => {
     it("dice de qué commit salió cada lista", () => {
         expect(data.version["career-ops"]).toMatch(/^[0-9a-f]{40}$/);
         expect(data.version["ats-scrapers"]).toMatch(/^[0-9a-f]{40}$/);
+        expect(data.version["portales-empleo"]).toMatch(/^[0-9a-f]{40}$/);
     });
 });

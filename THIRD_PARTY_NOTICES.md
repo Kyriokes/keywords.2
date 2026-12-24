@@ -4,7 +4,7 @@ Datos y código de otros proyectos que se distribuyen dentro de KeyWords, con lo
 
 ## Directorio de empresas (`src/data/employers.json`)
 
-Lo arma `scripts/import-employers.ts` con las dos listas de abajo. Los commits usados quedan en `version`, dentro del JSON.
+Lo arma `scripts/import-employers.ts` con las tres listas de abajo. Los commits usados quedan en `version`, dentro del JSON.
 
 ### career-ops: registro de empleadores
 
@@ -56,6 +56,38 @@ Fuentes con las que ats-scrapers encontró candidatas para estos ATS, según su 
 Crédito que figura en los aportes del registro (`employers/contributions/` y `employers/CHANGELOG.md`) y no en su archivo de avisos:
 
 - StoreSignal ATS job boards directory, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/, https://github.com/storesignalhq/ats-job-boards
+
+### portales-empleo: empresas argentinas con HiringRoom
+
+- **Origen:** https://github.com/natayadev/portales-empleo, `README.md`, commit `aeb462e8fb2e92cbc5cd647fbf6c074b1a94ce27`.
+- **Licencia:** MIT.
+- **Qué se cambió:** se tomaron solo los links a portales de HiringRoom, con el nombre de cada empresa; los micrositios quedaron afuera.
+
+Su aviso completo:
+
+```
+MIT License
+
+Copyright (c) 2024 Nataya Flores
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ## Avisos que acompañan al registro de career-ops
 
@@ -123,11 +155,11 @@ SOFTWARE.
 - **Source:** https://github.com/moonie0201/ats-directory, at commit `055911218e6e359ef8600f2cd875932dfdfbd90b`
 - **License:** CC0 1.0 Universal, https://creativecommons.org/publicdomain/zero/1.0/ (no notice required; listed for completeness)
 
-## Bumeran y ZonaJobs (`src/lib/ingest/bumeran.ts`)
+## Bumeran, ZonaJobs y HiringRoom (`src/lib/ingest/bumeran.ts`, `src/lib/ingest/ats/hiringroom.ts`)
 
-- **Origen:** https://github.com/strelov1/freehire, `internal/ingest/sources/bumeran.go` y sus fixtures, commit `059c74b`.
+- **Origen:** https://github.com/strelov1/freehire, `internal/ingest/sources/bumeran.go`, `internal/ingest/sources/hiringroom.go` y sus fixtures, commit `059c74b`.
 - **Licencia:** MIT.
-- **Qué se cambió:** las reglas del sitio se reescribieron en TypeScript; las fixtures (`src/lib/ingest/fixtures/bumeran-*.json`) están recortadas.
+- **Qué se cambió:** las reglas de los sitios se reescribieron en TypeScript; las fixtures (`src/lib/ingest/fixtures/bumeran-*.json` y `hiringroom-*`) están recortadas.
 
 Su aviso completo:
 

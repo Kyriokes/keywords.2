@@ -16,6 +16,11 @@ const ATS_HOSTS: [RegExp, AtsSource][] = [
     [/^jobs\.smartrecruiters\.com$/, "smartrecruiters"],
 ];
 
+/** En HiringRoom la empresa es el subdominio, no la ruta. */
+const HIRINGROOM_HOST = /^([a-z0-9-]+)\.hiringroom\.com$/;
+/** Un micrositio es otra lista de avisos, que no se lee. */
+const HIRINGROOM_MICROSITE = /^\/jobs\/microsite(\/|$)/i;
+
 /** Primeros tramos de ruta que no son el nombre de una empresa ("/embed/job_app", el link corto "/j/..."). */
 const NOT_A_BOARD = new Set(["embed", "j"]);
 
@@ -31,6 +36,9 @@ export function atsBoardFromUrl(url: string): string | null {
         return null;
     }
     const host = parsed.hostname.toLowerCase();
+    const company = host.match(HIRINGROOM_HOST)?.[1];
+    if (company) return !HIRINGROOM_MICROSITE.test(parsed.pathname) && parseAtsBoard(`hiringroom:${company}`) ? `hiringroom:${company}` : null;
+
     const source = ATS_HOSTS.find(([pattern]) => pattern.test(host))?.[1];
     if (!source) return null;
     const embedded = source === "greenhouse" && GREENHOUSE_EMBED.test(parsed.pathname);

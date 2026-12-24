@@ -160,6 +160,34 @@ describe("explainMiss: la búsqueda nunca la vio", () => {
         expect(miss("https://jobs.smartrecruiters.com/Acme/744000-dev")?.message).toContain("Argentina");
     });
 
+    describe("HiringRoom", () => {
+        const AD = "https://fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93";
+
+        it("de una empresa que no sigue: ofrece seguirla y dice hasta dónde se lee", () => {
+            const result = miss(AD);
+            expect(result).toMatchObject({ gap: "NOT_FOLLOWED", follow: "hiringroom:fravega" });
+            expect(result?.message).toContain("No seguís a fravega en HiringRoom");
+            expect(result?.message).toContain("últimos 90 días");
+        });
+
+        it("seguida y nunca vista: puede ser vieja o quedar fuera de las 40", () => {
+            const result = miss(AD, null, ["hiringroom:fravega"]);
+            expect(result?.gap).toBe("FOLLOWED_NOT_SEEN");
+            expect(result?.message).toMatch(/últimos 90 días.*40/);
+        });
+
+        it.each([
+            "https://grupoaseconecta.hiringroom.com/jobs/microsite/medife",
+            "https://hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93/candidates/new",
+        ])("%s no dice de qué empresa es: nada cierto para decir", (url) => {
+            expect(miss(url)).toBeNull();
+        });
+
+        it("está entre los que se pueden seguir cuando un sitio no se lee", () => {
+            for (const url of ["https://empleos.acme.com/dev", "https://ar.linkedin.com/jobs/view/1"]) expect(miss(url)?.message).toContain("HiringRoom");
+        });
+    });
+
     it.each(["https://acme.com/jobs?gh_jid=123", "https://acme.com/careers?ashby_jid=ab-12"])(
         "%j es de un ATS que sí se lee, en el dominio de la empresa: nada cierto para decir",
         (url) => {
@@ -213,6 +241,8 @@ describe("externalIdsFromUrl", () => {
         ["https://jobs.ashbyhq.com/DeepL/ab-12/application", "ashby:deepl:ab-12"],
         ["https://apply.workable.com/acme/j/A1B2C3/", "workable:acme:A1B2C3"],
         ["https://jobs.smartrecruiters.com/Acme/744000123-dev-ssr", "smartrecruiters:acme:744000123"],
+        ["https://Fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93?source=x", "hiringroom:fravega:66708149410915a44e5d9e93"],
+        ["https://fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93/candidates/new", "hiringroom:fravega:66708149410915a44e5d9e93"],
     ])("%s → %s, como lo guarda la búsqueda", (url, id) => {
         expect(externalIdsFromUrl(url)).toEqual([id]);
     });

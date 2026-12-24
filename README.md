@@ -22,7 +22,7 @@
 - **Agrupación por Posición:** Agrupa postulaciones por el rol deseado (ej. "Desarrollador Frontend", "Científico de Datos").
 - **Historial Inmutable:** Mantiene un registro exacto del título y la descripción original del trabajo en el momento de la postulación.
 - **Historial de Estados:** Guarda por qué estados pasó cada postulación y cuándo, así una entrevista que terminó en rechazo sigue contando.
-- **Búsqueda Diaria de Ofertas:** Revisa los portales que marques (entre ellos Bumeran y ZonaJobs) y las empresas que sigas en Greenhouse, Lever, Ashby, Workable y SmartRecruiters, que se pueden buscar por nombre. Al cargar a mano una oferta que no había traído, explica por qué.
+- **Búsqueda Diaria de Ofertas:** Revisa los portales que marques (entre ellos Bumeran y ZonaJobs) y las empresas que sigas en Greenhouse, Lever, Ashby, Workable, SmartRecruiters y HiringRoom, que se pueden buscar por nombre. Al cargar a mano una oferta que no había traído, explica por qué.
 
 ### 3. Análisis de Match con IA
 - **Análisis de Brechas (Gap Analysis):** Compara el CV procesado contra la descripción del trabajo para identificar palabras clave y habilidades faltantes.

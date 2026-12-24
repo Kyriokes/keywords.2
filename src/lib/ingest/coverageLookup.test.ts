@@ -76,6 +76,19 @@ describe("findCoverage", () => {
         await expect(findCoverage("profile-1", { link: "https://www.zonajobs.com.ar/empleos/dev-1.html" })).resolves.toBeNull();
     });
 
+    it("encuentra la oferta de HiringRoom por el link de su formulario, que no dice la empresa", async () => {
+        const seen = "https://fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93";
+        db.ingestedOffer.findMany.mockImplementation(async ({ where }: { where: { AND?: { url: { contains: string } }[] } }) =>
+            where.AND?.every(({ url }) => seen.includes(url.contains)) ? [row("REJECTED", "Pide alemán", seen)] : []
+        );
+
+        const result = await findCoverage("profile-1", {
+            link: "https://hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93/candidates/new",
+        });
+
+        expect(result?.gap).toBe("SEEN_FILTERED");
+    });
+
     it("encuentra la oferta vista aunque el link sea del otro sitio y con otro título", async () => {
         const seen = "https://www.bumeran.com.ar/empleos/desarrollador-full-stack-acme-1118709552.html";
         db.ingestedOffer.findMany.mockImplementation(async ({ where }: { where: { AND?: { url: { contains: string } }[] } }) =>

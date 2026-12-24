@@ -105,12 +105,13 @@ function parseSettings(data: EditableSettings): ActionResult<EditableSettings> {
   if (!parsed.success) return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) }
   const input = parsed.data
 
-  const invalid = input.atsBoards.filter((board) => !parseAtsBoard(board))
+  const parsedBoards = input.atsBoards.map(parseAtsBoard)
+  const invalid = input.atsBoards.filter((_, index) => !parsedBoards[index])
   if (invalid.length) {
     return {
       ok: false,
       code: "INVALID_INPUT",
-      message: `No reconozco: ${invalid.join(", ")}. Usá el formato greenhouse:empresa, lever:empresa, ashby:empresa, workable:empresa o smartrecruiters:empresa.`
+      message: `No reconozco: ${invalid.join(", ")}. Usá el formato greenhouse:empresa, lever:empresa, ashby:empresa, workable:empresa, smartrecruiters:empresa o hiringroom:empresa.`
     }
   }
   if (input.atsBoards.length > LIMITS.atsBoards) {
@@ -121,6 +122,7 @@ function parseSettings(data: EditableSettings): ActionResult<EditableSettings> {
     ok: true,
     data: {
       ...input,
+      atsBoards: parsedBoards.filter((board) => board !== null).map((board) => `${board.source}:${board.board}`),
       sources: input.sources.filter((source) => (AGGREGATOR_SOURCES as readonly string[]).includes(source))
     }
   }

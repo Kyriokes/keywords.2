@@ -4,6 +4,7 @@ import { emptySourceStats, sourceLabel, sourceOf } from "./stats";
 describe("sourceOf", () => {
     it("separa el board de las fuentes de ATS", () => {
         expect(sourceOf({ source: "greenhouse", externalId: "stripe:456" })).toEqual({ source: "greenhouse", board: "stripe" });
+        expect(sourceOf({ source: "hiringroom", externalId: "fravega:66708149410915a44e5d9e93" })).toEqual({ source: "hiringroom", board: "fravega" });
         expect(sourceOf({ source: "smartrecruiters", externalId: "endava:ab:12" })).toEqual({ source: "smartrecruiters", board: "endava" });
     });
     it("los agregadores no tienen board", () => {

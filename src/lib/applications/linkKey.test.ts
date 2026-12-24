@@ -116,3 +116,26 @@ describe("linkKey de Bumeran y ZonaJobs", () => {
         }
     });
 });
+
+describe("linkKey de HiringRoom", () => {
+    const AD = "hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e93";
+    const key = linkKey(`https://fravega.${AD}`);
+
+    it("el mismo aviso con parámetros, o su formulario, que va sin la empresa", () => {
+        for (const link of [`https://fravega.${AD}?source=linkedin`, `http://fravega.${AD}/#top`, `https://${AD}/candidates/new`, `https://www.${AD}`]) {
+            expect(linkKey(link), link).toBe(key);
+        }
+    });
+
+    it("otro id, otra ruta u otro dominio no", () => {
+        for (const link of [
+            "https://fravega.hiringroom.com/jobs/get_vacancy/66708149410915a44e5d9e94",
+            "https://fravega.hiringroom.com/jobs",
+            "https://fravega.hiringroom.com/jobs/microsite/66708149410915a44e5d9e93",
+            `https://fravega.${AD}`.replace("hiringroom.com", "otrohiringroom.com"),
+            `https://fravega.${AD}`.replace("hiringroom.com", "hiringroom.com.evil.com"),
+        ]) {
+            expect(linkKey(link), link).not.toBe(key);
+        }
+    });
+});

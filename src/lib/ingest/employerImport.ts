@@ -1,9 +1,9 @@
 /**
- * Arma el directorio de empresas (`src/data/employers.json`) con las dos listas abiertas que lee
+ * Arma el directorio de empresas (`src/data/employers.json`) con las tres listas abiertas que lee
  * `scripts/import-employers.ts`. Funciones puras. Lo que traen las listas es texto de terceros.
  */
 
-import { ATS_SOURCES, type AtsSource } from "./sources";
+import { ATS_SOURCES, parseAtsBoard, type AtsSource } from "./sources";
 
 /** [ats, empresa a pedir (Lever en Europa con "@eu"), nombre]. */
 export type EmployerRow = [AtsSource, string, string];
@@ -81,6 +81,16 @@ export function parseAtsScrapersCsv(ats: string, text: string): AtsScrapersRow[]
     return parseCsv(text).map(({ name, slug, url }) => ({ ats, name, slug, url }));
 }
 
+const HIRINGROOM_LINK = /\[([^\]\n]{1,200})\]\(https:\/\/([a-z0-9.-]{1,100})\.hiringroom\.com\/jobs\/?\)/gi;
+
+/** Los portales de HiringRoom del README de portales-empleo, con su nombre. Un micrositio es otra lista: no entra. */
+export function parsePortalesEmpleo(readme: string): EmployerRow[] {
+    return Array.from(readme.matchAll(HIRINGROOM_LINK)).flatMap(([, name, company]): EmployerRow[] => {
+        const board = parseAtsBoard(`hiringroom:${company}`);
+        return board ? [[board.source, board.board, name]] : [];
+    });
+}
+
 function decode(value: string): string | null {
     try {
         return decodeURIComponent(value);
@@ -120,11 +130,15 @@ export interface Discarded {
 }
 
 /**
- * Junta las dos listas, ordenadas por ATS y empresa. Si una empresa está en las dos, queda la fila de career-ops,
+ * Junta las listas, ordenadas por ATS y empresa. Si una empresa está en las dos primeras, queda la fila de career-ops,
  * que conserva las mayúsculas. Una retirada por career-ops (cerró, o la empresa pidió salir) no vuelve a entrar
- * por la otra lista.
+ * por la otra lista. `hiringRoom` son los portales de HiringRoom, que no están en ninguna de las dos.
  */
-export function buildDirectory(careerOps: CareerOpsRow[], atsScrapers: AtsScrapersRow[]): { rows: EmployerRow[]; discarded: Discarded } {
+export function buildDirectory(
+    careerOps: CareerOpsRow[],
+    atsScrapers: AtsScrapersRow[],
+    hiringRoom: EmployerRow[] = []
+): { rows: EmployerRow[]; discarded: Discarded } {
     const discarded: Discarded = { retired: 0, retiredElsewhere: 0, invalid: 0, repeated: 0, otherAts: 0 };
     const rows: EmployerRow[] = [];
     const exact = new Set<string>();
@@ -163,6 +177,11 @@ export function buildDirectory(careerOps: CareerOpsRow[], atsScrapers: AtsScrape
         else if (taken.has(key)) discarded.repeated++;
         else if (retired.has(key)) discarded.retiredElsewhere++;
         else add(ats, board, row.name);
+    }
+
+    for (const [ats, board, name] of hiringRoom) {
+        if (taken.has(`${ats}:${board}`)) discarded.repeated++;
+        else add(ats, board, name);
     }
 
     const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);

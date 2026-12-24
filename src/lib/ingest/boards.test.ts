@@ -23,6 +23,38 @@ describe("atsBoardFromUrl", () => {
     });
 });
 
+describe("HiringRoom: la empresa es el subdominio", () => {
+    const AD = "/jobs/get_vacancy/66708149410915a44e5d9e93";
+
+    it("sale del portal, del diseño nuevo o de un aviso", () => {
+        for (const path of ["", "/jobs", "/portal", AD, `${AD}?source=linkedin`]) {
+            expect(atsBoardFromUrl(`https://Fravega.hiringroom.com${path}`), path).toBe("hiringroom:fravega");
+        }
+        expect(linkedBoard("fravega.hiringroom.com/jobs")).toEqual({ board: "hiringroom:fravega" });
+        expect(platformLabel("hiringroom:fravega")).toBe("HiringRoom");
+    });
+
+    it("lo que no es de una empresa no da ninguna: el sitio general, sus subdominios y los micrositios", () => {
+        for (const url of [
+            "https://hiringroom.com/jobs",
+            `https://hiringroom.com${AD}/candidates/new`,
+            "https://www.hiringroom.com/jobs",
+            "https://app.hiringroom.com/",
+            "https://a.b.hiringroom.com/jobs",
+            "https://fravega.hiringroom.com.evil.com/jobs",
+            "https://grupoaseconecta.hiringroom.com/jobs/microsite/medife",
+        ]) {
+            expect(atsBoardFromUrl(url), url).toBeNull();
+        }
+    });
+
+    it("se sugiere seguirla, salvo que ya se siga", () => {
+        const links = [`https://fravega.hiringroom.com${AD}`, "https://grupoaseconecta.hiringroom.com/jobs/microsite/medife"];
+        expect(suggestAtsBoards(links, [])).toEqual([{ board: "hiringroom:fravega", offers: 1 }]);
+        expect(suggestAtsBoards(links, ["hiringroom:fravega"])).toEqual([]);
+    });
+});
+
 describe("mayúsculas de la empresa", () => {
     it("el link conserva la escritura de la empresa", () => {
         expect(atsBoardFromUrl("https://jobs.ashbyhq.com/DeepL/123")).toBe("ashby:DeepL");

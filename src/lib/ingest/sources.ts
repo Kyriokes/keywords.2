@@ -2,16 +2,19 @@
  * Fuentes de ofertas con API pública. Cada una convierte su respuesta a `IngestedJob`.
  * Los parsers son puros (se testean con respuestas reales); `fetchSource` hace los pedidos.
  * Se usan las APIs abiertas que los portales ofrecen para esto. Las excepciones: Computrabajo, que no tiene API y
- * del que se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts), y Bumeran y
- * ZonaJobs, de los que se usa la búsqueda de su propio sitio, que no es una API publicada (ver ./bumeran.ts).
+ * del que se leen sus páginas públicas de resultados, pocas por búsqueda (ver ./computrabajo.ts), y dos de los que se
+ * usa lo que consulta su propio sitio, que no es una API publicada: Bumeran y ZonaJobs (ver ./bumeran.ts) y
+ * HiringRoom (ver ./ats/hiringroom.ts).
  */
 
 import type { Seniority } from "@/lib/positions/rules";
 import type { WorkMode } from "./eligibility";
 import { LIMITS } from "@/lib/validation";
+import { fetchHiringRoom, isHiringRoomCompany } from "./ats/hiringroom";
 import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
 import { htmlToText, stripNul } from "./html";
+import { mapLimit } from "./mapLimit";
 
 export interface IngestedJob {
     source: string;
@@ -41,7 +44,7 @@ export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbr
 /** Portales que se consultan por cada puesto deseado, no una sola vez para todos. */
 export const SEARCH_BY_TERM_SOURCES = new Set<string>(["himalayas", "getonbrd", "computrabajo", "bumeran"]);
 /** ATS de empresas: se consultan por cada empresa que siga el usuario ("greenhouse:stripe"). */
-export const ATS_SOURCES = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters"] as const;
+export const ATS_SOURCES = ["greenhouse", "lever", "ashby", "workable", "smartrecruiters", "hiringroom"] as const;
 
 export type AggregatorSource = typeof AGGREGATOR_SOURCES[number];
 export type AtsSource = typeof ATS_SOURCES[number];
@@ -59,9 +62,11 @@ export const SOURCE_LABELS: Record<AggregatorSource | AtsSource, string> = {
     ashby: "Ashby",
     workable: "Workable",
     smartrecruiters: "SmartRecruiters",
+    hiringroom: "HiringRoom",
 };
 
 export { htmlToText } from "./html";
+export { mapLimit } from "./mapLimit";
 
 type Json = Record<string, unknown>;
 
@@ -521,10 +526,15 @@ const leverAccount = (board: string) => board.replace(LEVER_EU, "");
 
 /** "Ashby:DeepL" → { source: "ashby", board: "DeepL", key: "ashby:deepl" }; null si no es válido. */
 export function parseAtsBoard(value: string): AtsBoard | null {
-    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters):([a-z0-9][a-z0-9._-]{0,99})(@eu)?$/i);
+    const match = value.trim().match(/^(greenhouse|lever|ashby|workable|smartrecruiters|hiringroom):([a-z0-9][a-z0-9._-]{0,99})(@eu)?$/i);
     if (!match) return null;
     const source = match[1].toLowerCase() as AtsSource;
     if (match[3] && source !== "lever") return null;
+    if (source === "hiringroom") {
+        // La empresa es el subdominio del pedido, que no distingue mayúsculas: queda siempre en minúsculas
+        const company = match[2].toLowerCase();
+        return isHiringRoomCompany(company) ? { source, board: company, key: `${source}:${company}` } : null;
+    }
     const board = match[3] ? `${match[2]}@eu` : match[2];
     return { source, board, key: `${source}:${board.toLowerCase()}` };
 }
@@ -553,21 +563,6 @@ const TIMEOUT_MS = 15_000;
 export const MAX_JSON_BYTES = 16_000_000;
 /** Una página de resultados o de detalle de Computrabajo pesa unos cientos de KB. */
 export const MAX_TEXT_BYTES = 3_000_000;
-
-/** Corre `task` sobre cada elemento con `limit` a la vez como mucho; los resultados salen en el orden de `items`. */
-export async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Promise<R>): Promise<R[]> {
-    const results: R[] = new Array(items.length);
-    let next = 0;
-    await Promise.all(
-        Array.from({ length: Math.min(limit, items.length) }, async () => {
-            while (next < items.length) {
-                const index = next++;
-                results[index] = await task(items[index]);
-            }
-        })
-    );
-    return results;
-}
 
 /** El cuerpo de la respuesta como texto, leído de a partes: si pasa de `maxBytes` se corta y falla el pedido. */
 async function readBody(response: Response, maxBytes: number, url: string): Promise<string> {
@@ -662,12 +657,14 @@ async function fetchSameSite(url: string, headers: Record<string, string>, abort
  */
 export const HOST_CONCURRENCY = 16;
 const hostSlots = new Map<string, { active: number; waiting: (() => void)[] }>();
+/** En HiringRoom cada empresa tiene su subdominio, pero es un solo sitio: comparten el tope. */
+const slotKey = (hostname: string) => (hostname.endsWith(".hiringroom.com") ? "hiringroom.com" : hostname);
 
 /** Corre `task` cuando hay lugar para un pedido más a ese sitio; los que esperan pasan en orden de llegada. */
 async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> {
-    const { hostname } = new URL(url);
-    let slots = hostSlots.get(hostname);
-    if (!slots) hostSlots.set(hostname, (slots = { active: 0, waiting: [] }));
+    const site = slotKey(new URL(url).hostname);
+    let slots = hostSlots.get(site);
+    if (!slots) hostSlots.set(site, (slots = { active: 0, waiting: [] }));
     const queue = slots;
     if (queue.active >= HOST_CONCURRENCY) await new Promise<void>((resolve) => queue.waiting.push(resolve));
     else queue.active++;
@@ -677,7 +674,7 @@ async function withHostSlot<T>(url: string, task: () => Promise<T>): Promise<T> 
         // El lugar pasa directo al que sigue; si no espera nadie, se libera
         const next = queue.waiting.shift();
         if (next) next();
-        else if (--queue.active === 0) hostSlots.delete(hostname);
+        else if (--queue.active === 0) hostSlots.delete(site);
     }
 }
 
@@ -833,8 +830,10 @@ export interface AtsListing {
     outOfTime?: boolean;
 }
 
+/** Los ATS que contestan la lista en JSON; HiringRoom la manda en HTML y se lee en ./ats/hiringroom.ts. */
+type JsonAts = Exclude<AtsSource, "hiringroom">;
 /** Dónde viene la lista de publicaciones en la respuesta de cada ATS (null: la respuesta es la lista) y cuál es su id. */
-const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
+const ATS_LIST: Record<JsonAts, { list: string | null; id: string }> = {
     greenhouse: { list: "jobs", id: "id" },
     lever: { list: null, id: "id" },
     ashby: { list: "jobs", id: "id" },
@@ -846,7 +845,7 @@ const ATS_LIST: Record<AtsSource, { list: string | null; id: string }> = {
  * La lista de publicaciones dentro de la respuesta de un ATS. Si no está donde tiene que estar, el pedido falló:
  * leerla como una lista vacía hacía pasar por cerradas todas las ofertas de esa empresa.
  */
-function atsPostings(source: AtsSource, data: unknown): unknown[] {
+function atsPostings(source: JsonAts, data: unknown): unknown[] {
     const { list } = ATS_LIST[source];
     const postings = list === null ? data : isObject(data) ? data[list] : undefined;
     if (!Array.isArray(postings)) throw new Error(`Respuesta inesperada de ${SOURCE_LABELS[source]}`);
@@ -857,7 +856,7 @@ function atsPostings(source: AtsSource, data: unknown): unknown[] {
  * Los ids de todo lo publicado, tomados de la lista y no de las ofertas que se armaron con ella: una publicación sin
  * descripción no sirve como oferta, pero sigue abierta. null si el ATS avisa que hay más (`total`) o si alguna no trae id.
  */
-function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?: unknown): string[] | null {
+function openIdsOf(source: JsonAts, board: string, postings: unknown[], total?: unknown): string[] | null {
     if (typeof total === "number" && total > postings.length) return null;
     const ids: string[] = [];
     for (const posting of postings) {
@@ -870,6 +869,15 @@ function openIdsOf(source: AtsSource, board: string, postings: unknown[], total?
 
 /** Ofertas abiertas de una empresa en su ATS, y la lista de todo lo que publica. `abort`, como en fetchAggregator. */
 export async function fetchAtsBoard(source: AtsSource, board: string, abort?: AbortSignal): Promise<AtsListing> {
+    if (source === "hiringroom") {
+        const { jobs, openIds } = await fetchHiringRoom(board, {
+            get: (url) => getText(url, abort),
+            post: (url, form) => postTo(url, { form }, {}, abort),
+            signal: abort,
+        });
+        // Pasan por job() como las demás: mismos recortes y la misma comprobación del link
+        return { jobs: compact(jobs.map(job)), openIds };
+    }
     const name = encodeURIComponent(board);
     const getJson: GetJson = (url) => getJsonFrom(url, abort);
     const get = async (url: string) => {
