@@ -64,6 +64,11 @@ const BUTTONS: Record<string, StatusAction[]> = {
         { status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' },
     ],
     INTERVIEW: [{ status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' }],
+    // Una empresa puede contestar tarde
+    NO_RESPONSE: [
+        { status: 'INTERVIEW', label: 'Me llamaron a entrevista', icon: PhoneCall },
+        { status: 'REJECTED', label: 'Me rechazaron', icon: X, variant: 'ghost' },
+    ],
 }
 
 /** Lo que se ofrece: los botones cuyo cambio el servidor acepta desde ese estado. */
@@ -124,10 +129,10 @@ function SkipForm({ onSkip, onCancel }: { onSkip: (reason: SkipReason | undefine
 /** Estados que tienen botones en cada pestaña: las enviadas solo marcan la respuesta de la empresa. */
 const STATUSES_WITH_ACTIONS: Record<QueueCardVariant, string[]> = {
     pending: ['READY', 'APPROVED', 'NEEDS_USER'],
-    submitted: ['APPLIED', 'INTERVIEW'],
+    submitted: ['APPLIED', 'INTERVIEW', 'NO_RESPONSE'],
 }
 
-const RESULT_BADGES: Record<string, string> = { INTERVIEW: 'Entrevista', REJECTED: 'Rechazada' }
+const RESULT_BADGES: Record<string, string> = { INTERVIEW: 'Entrevista', REJECTED: 'Rechazada', NO_RESPONSE: 'Sin respuesta' }
 
 /** Carta de una oferta pendiente: la que Claude va a usar. Se puede generar con la IA y editar. */
 function CoverLetterEditor({ item }: { item: QueueItem }) {

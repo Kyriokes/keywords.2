@@ -1,0 +1,147 @@
+import { describe, expect, it } from "vitest";
+import { CADENCE, URGENCIES, followUpState } from "./followUp";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const SENT = new Date("2026-11-02T10:00:00.000Z");
+/** La fecha a `days` días (y `ms` de más) del envío. */
+const day = (days: number, ms = 0) => new Date(SENT.getTime() + days * DAY_MS + ms);
+
+type Event = { type: string; status: string | null; occurredAt: Date };
+const followUp = (days: number): Event => ({ type: "FOLLOW_UP", status: null, occurredAt: day(days) });
+const reply = (days: number): Event => ({ type: "REPLY", status: null, occurredAt: day(days) });
+const statusEvent = (status: string, days: number): Event => ({ type: "STATUS", status, occurredAt: day(days) });
+
+const applied = (...events: Event[]) => ({ status: "APPLIED", appliedAt: SENT, events });
+const interview = (...events: Event[]) => ({ status: "INTERVIEW", appliedAt: SENT, events });
+
+/** Urgencia, seguimientos contados y vencimiento (en días desde el envío). */
+const at = (app: Parameters<typeof followUpState>[0], days: number, ms = 0) => {
+    const state = followUpState(app, day(days, ms));
+    return state && [state.urgency, state.count, state.dueAt && (state.dueAt.getTime() - SENT.getTime()) / DAY_MS];
+};
+
+describe("sin respuesta de la empresa", () => {
+    it("el primer seguimiento vence a los 7 días del envío", () => {
+        expect(at(applied(), 0)).toEqual(["WAITING", 0, 7]);
+        expect(at(applied(), 6)).toEqual(["WAITING", 0, 7]);
+        expect(at(applied(), 7, -1)).toEqual(["WAITING", 0, 7]);
+        expect(at(applied(), 7)).toEqual(["OVERDUE", 0, 7]);
+        expect(at(applied(), 30)).toEqual(["OVERDUE", 0, 7]);
+    });
+
+    it("el segundo vence a los 7 días del primero", () => {
+        expect(at(applied(followUp(9)), 15)).toEqual(["WAITING", 1, 16]);
+        expect(at(applied(followUp(9)), 16)).toEqual(["OVERDUE", 1, 16]);
+    });
+
+    it("con 2 enviados y 7 días más, se enfría y no vence nada", () => {
+        const app = applied(followUp(7), followUp(14));
+        expect(at(app, 20)).toEqual(["WAITING", 2, 21]);
+        expect(at(app, 21)).toEqual(["COLD", 2, null]);
+        expect(at(applied(followUp(7), followUp(14), followUp(15)), 22)).toEqual(["COLD", 3, null]);
+    });
+
+    it("cuenta desde el último seguimiento aunque el historial venga desordenado", () => {
+        expect(at(applied(followUp(14), followUp(7)), 20)).toEqual(["WAITING", 2, 21]);
+    });
+});
+
+describe("con una respuesta de la empresa", () => {
+    it("sin contestar es urgente desde el día siguiente", () => {
+        expect(at(applied(reply(10)), 10)).toEqual(["WAITING", 0, 11]);
+        expect(at(applied(reply(10)), 11)).toEqual(["URGENT", 0, 11]);
+        expect(at(applied(reply(10)), 40)).toEqual(["URGENT", 0, 11]);
+    });
+
+    it("los seguimientos anteriores a la respuesta no cuentan", () => {
+        expect(at(applied(followUp(7), followUp(14), reply(20)), 21)).toEqual(["URGENT", 0, 21]);
+    });
+
+    it("contestada, el siguiente vence a los 3 días", () => {
+        expect(at(applied(reply(10), followUp(11)), 13)).toEqual(["WAITING", 1, 14]);
+        expect(at(applied(reply(10), followUp(11)), 14)).toEqual(["OVERDUE", 1, 14]);
+    });
+
+    it("con 2 enviados y 3 días más, se enfría", () => {
+        const app = applied(reply(10), followUp(11), followUp(14));
+        expect(at(app, 16)).toEqual(["WAITING", 2, 17]);
+        expect(at(app, 17)).toEqual(["COLD", 2, null]);
+    });
+
+    it("manda la última respuesta", () => {
+        expect(at(applied(reply(3), followUp(4), reply(8)), 9)).toEqual(["URGENT", 0, 9]);
+    });
+});
+
+describe("en entrevista", () => {
+    const arrived = statusEvent("INTERVIEW", 10);
+
+    it("el agradecimiento es urgente desde el día siguiente", () => {
+        expect(at(interview(arrived), 10)).toEqual(["WAITING", 0, 11]);
+        expect(at(interview(arrived), 11)).toEqual(["URGENT", 0, 11]);
+    });
+
+    it("lo enviado antes de la entrevista no cuenta", () => {
+        expect(at(interview(followUp(7), arrived), 11)).toEqual(["URGENT", 0, 11]);
+    });
+
+    it("después del agradecimiento, cada 7 días, y con 2 y 7 días más se enfría", () => {
+        expect(at(interview(arrived, followUp(11)), 17)).toEqual(["WAITING", 1, 18]);
+        expect(at(interview(arrived, followUp(11)), 18)).toEqual(["OVERDUE", 1, 18]);
+        expect(at(interview(arrived, followUp(11), followUp(18)), 24)).toEqual(["WAITING", 2, 25]);
+        expect(at(interview(arrived, followUp(11), followUp(18)), 25)).toEqual(["COLD", 2, null]);
+    });
+
+    it("manda la última vez que llegó a entrevista", () => {
+        const app = interview(arrived, followUp(11), statusEvent("REJECTED", 12), statusEvent("INTERVIEW", 20));
+        expect(at(app, 21)).toEqual(["URGENT", 0, 21]);
+    });
+
+    it("una respuesta posterior a la entrevista se mide como respuesta", () => {
+        expect(at(interview(arrived, followUp(11), reply(12)), 13)).toEqual(["URGENT", 0, 13]);
+        expect(at(interview(arrived, reply(12), followUp(13)), 16)).toEqual(["OVERDUE", 1, 16]);
+    });
+
+    it("sin el evento de la entrevista, cuenta desde el envío", () => {
+        expect(at(interview(), 0)).toEqual(["WAITING", 0, 1]);
+        expect(at(interview(), 1)).toEqual(["URGENT", 0, 1]);
+    });
+});
+
+describe("lo que no lleva seguimiento", () => {
+    it.each(["REJECTED", "NO_RESPONSE", "SAVED", "READY", "APPROVED", "NEEDS_USER", "SKIPPED", "CUALQUIERA"])("%s", (status) => {
+        expect(followUpState({ status, appliedAt: SENT, events: [] }, day(30))).toBeNull();
+    });
+
+    it("una sin fecha de envío", () => {
+        for (const status of ["APPLIED", "INTERVIEW"]) {
+            expect(followUpState({ status, appliedAt: null, events: [] }, day(30)), status).toBeNull();
+        }
+    });
+});
+
+describe("fechas", () => {
+    it("cuenta períodos completos de 24 horas desde el envío", () => {
+        expect(followUpState(applied(), day(7, -1))?.daysSinceApplied).toBe(6);
+        expect(followUpState(applied(), day(7))?.daysSinceApplied).toBe(7);
+    });
+
+    it("un envío fechado más adelante en el día (12:00 UTC) son 0 días, no negativos", () => {
+        expect(followUpState(applied(), day(0, -3 * 60 * 60 * 1000))).toMatchObject({ daysSinceApplied: 0, urgency: "WAITING" });
+    });
+
+    it("lo anterior al envío no cuenta", () => {
+        expect(at(applied(followUp(-1), reply(-2)), 7)).toEqual(["OVERDUE", 0, 7]);
+    });
+
+    it("lo anotado el mismo día, antes de la hora del envío, sí cuenta", () => {
+        // Un envío cargado a mano queda a las 12:00 UTC, aunque la respuesta se anote a la mañana
+        const answered: Event = { type: "REPLY", status: null, occurredAt: new Date("2026-11-02T08:00:00.000Z") };
+        expect(followUpState(applied(answered), day(1))).toMatchObject({ urgency: "URGENT" });
+    });
+});
+
+it("las constantes dicen la cadencia, y las urgencias van de la que más apura a la que menos", () => {
+    expect(CADENCE).toEqual({ appliedFirst: 7, appliedNext: 7, appliedMax: 2, replyFirst: 1, replyNext: 3, interviewThanks: 1 });
+    expect(URGENCIES).toEqual(["URGENT", "OVERDUE", "WAITING", "COLD"]);
+});

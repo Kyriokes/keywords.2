@@ -166,6 +166,7 @@ function normalizeImportedStatus(value: unknown): string {
     if (normalized === "ENTREVISTA") return "INTERVIEW";
     if (normalized === "GUARDADA") return "SAVED";
     if (normalized === "RECHAZADA") return "REJECTED";
+    if (normalized === "SIN RESPUESTA") return "NO_RESPONSE";
     return "APPLIED";
 }
 

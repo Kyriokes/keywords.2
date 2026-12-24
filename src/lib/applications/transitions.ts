@@ -9,14 +9,14 @@ type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatus
  * Lo que el usuario puede hacer desde la web (botones de la cola y selector del historial).
  *
  *   Sin enviar                                        Enviadas
- *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED   -> INTERVIEW, REJECTED, SAVED
- *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED      INTERVIEW -> APPLIED, REJECTED
- *   NEEDS_USER -> APPLIED, APPROVED, READY,           REJECTED  -> APPLIED, INTERVIEW
- *                 SKIPPED, SAVED
- *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED
+ *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED     -> INTERVIEW, REJECTED,
+ *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED                     NO_RESPONSE, SAVED
+ *   NEEDS_USER -> APPLIED, APPROVED, READY,           INTERVIEW   -> APPLIED, REJECTED
+ *                 SKIPPED, SAVED                      REJECTED    -> APPLIED, INTERVIEW
+ *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED   NO_RESPONSE -> APPLIED, INTERVIEW, REJECTED
  *   SKIPPED    -> READY, SAVED, APPLIED
  *
- * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED) nunca vuelve a READY ni a APPROVED, porque entraría otra
+ * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED, NO_RESPONSE) nunca vuelve a READY ni a APPROVED, porque entraría otra
  * vez en la tanda que completa el agente y se postularía dos veces. Si se marcó enviada por error, puede pasar
  * de APPLIED a SAVED sin perder carta, respuestas ni notas; la fecha de envío queda puesta y es la que impide
  * el rodeo por SAVED o SKIPPED hacia la cola (`canUserTransition`).
@@ -27,9 +27,10 @@ const USER_TRANSITIONS: TransitionTable = {
     NEEDS_USER: ["APPLIED", "APPROVED", "READY", "SKIPPED", "SAVED"],
     SAVED: ["READY", "APPROVED", "APPLIED", "SKIPPED"],
     SKIPPED: ["READY", "SAVED", "APPLIED"],
-    APPLIED: ["INTERVIEW", "REJECTED", "SAVED"],
+    APPLIED: ["INTERVIEW", "REJECTED", "NO_RESPONSE", "SAVED"],
     INTERVIEW: ["APPLIED", "REJECTED"],
     REJECTED: ["APPLIED", "INTERVIEW"],
+    NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
 };
 
 /**
@@ -48,6 +49,7 @@ const AGENT_RESULT_TRANSITIONS: TransitionTable = {
     APPLIED: [],
     INTERVIEW: [],
     REJECTED: [],
+    NO_RESPONSE: [],
 };
 
 /** Quién pide el cambio: el usuario en la web o el agente al registrar un resultado. */
@@ -74,9 +76,9 @@ export function canTransition(actor: TransitionActor, from: string, to: Applicat
 }
 
 /** Estados de una postulación que ya se envió: entre ellos solo cambia la respuesta de la empresa. */
-const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED"];
+const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"];
 
-/** Si el estado es de una postulación enviada (APPLIED, INTERVIEW o REJECTED). */
+/** Si el estado es de una postulación enviada (APPLIED, INTERVIEW, REJECTED o NO_RESPONSE). */
 export function isSentStatus(status: string): boolean {
     return SENT_STATUSES.includes(status);
 }

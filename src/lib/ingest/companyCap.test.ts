@@ -29,8 +29,8 @@ describe("countsForCompanyCap", () => {
         expect(countsForCompanyCap({ status: "APPLIED", date: daysAgo(45), appliedAt: null }, since)).toBe(false);
     });
 
-    it("las descartadas, guardadas y rechazadas no cuentan", () => {
-        for (const status of ["SKIPPED", "SAVED", "REJECTED"]) {
+    it("las descartadas, guardadas, rechazadas y sin respuesta no cuentan", () => {
+        for (const status of ["SKIPPED", "SAVED", "REJECTED", "NO_RESPONSE"]) {
             expect(countsForCompanyCap({ status, date: daysAgo(1), appliedAt: daysAgo(1) }, since), status).toBe(false);
         }
     });

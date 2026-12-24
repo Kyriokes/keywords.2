@@ -12,7 +12,7 @@ const fakeTx = () => {
 const history = (status: string, ...steps: string[]) => ({ status, events: steps.map((step) => ({ type: "STATUS", status: step })) });
 
 describe("recordStatusEvent", () => {
-    it.each(["APPLIED", "INTERVIEW", "REJECTED"] as const)("anota el paso a %s con quién lo hizo", async (to) => {
+    it.each(["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"] as const)("anota el paso a %s con quién lo hizo", async (to) => {
         const { create, tx } = fakeTx();
 
         await recordStatusEvent(tx, "app-1", to, "USER");

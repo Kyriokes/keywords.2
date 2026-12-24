@@ -591,8 +591,8 @@ export function followUpState(app: { status: string; appliedAt: Date | null; eve
 
 **Estado nuevo `NO_RESPONSE` ("Sin respuesta"):** desde `APPLIED`; vuelve a `APPLIED`, `INTERVIEW` o `REJECTED`. Es una enviada: entra en `SENT_STATUSES` de `transitions.ts` y en los conjuntos `APPLIED` y `APPROVED` de `searchStats.ts`. No cuenta para el tope por empresa, igual que `REJECTED`. Antes de darlo por terminado, revisar cada resultado de `grep -rn '"REJECTED"' src`.
 
-- [ ] Tests: día 6 → `WAITING`; día 7 → `OVERDUE`; con 1 seguimiento, cuenta desde ese; con 2 y 7 días más → `COLD`; `REJECTED` → `null`; sin `appliedAt` → `null`; `NO_RESPONSE` no puede volver a `READY` ni a `APPROVED`.
-- [ ] Commit: `feat(postular): calcula cuándo conviene escribirle a la empresa`
+- [x] Tests: día 6 → `WAITING`; día 7 → `OVERDUE`; con 1 seguimiento, cuenta desde ese; con 2 y 7 días más → `COLD`; `REJECTED` → `null`; sin `appliedAt` → `null`; `NO_RESPONSE` no puede volver a `READY` ni a `APPROVED`.
+- [x] Commit: `feat(postular): calcula cuándo conviene escribirle a la empresa`
 
 ### Task 4.3: Sección "Para seguir"
 

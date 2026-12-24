@@ -129,6 +129,8 @@ export const APPLICATION_STATUSES = [
     "INTERVIEW",
     "SAVED",
     "REJECTED",
+    // Enviada a la que la empresa nunca contestó
+    "NO_RESPONSE",
     // Postulación asistida: en cola, aprobada para enviar, descartada o trabada esperando al usuario
     "READY",
     "APPROVED",
