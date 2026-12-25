@@ -47,3 +47,53 @@ export const REQUIREMENT_LINES: RequirementLine[] = [
     { text: "Stack requerido: PHP, Symfony y MySQL. Deseable: Docker.", required: ["PHP", "Symfony", "MySQL"], preferred: ["Docker"] },
     { text: "Plus\n- Kafka\n- Se debe manejar Linux\n\nExperiencia\n- 3 años con Ruby on Rails", required: ["Linux"], preferred: ["Apache Kafka"] },
 ];
+
+/** Otros 40, escritos antes de la segunda corrección: exigencias al principio de la oración y oraciones de cierre. */
+export const CLOSING_LINES: RequirementLine[] = [
+    // ── La exigencia al principio y lo deseable al final ──
+    inRequirements("Must have Python and Django, Redis and Celery are a plus", ["Python", "Django"], ["Redis", "Celery"]),
+    inRequirements("Excluyente: PHP y MySQL, Vue.js y Docker opcionales", ["PHP", "MySQL"], ["Vue.js", "Docker"]),
+    inRequirements("Se requiere Go y PostgreSQL, Kafka y Redis son deseables", ["Go", "PostgreSQL"], ["Apache Kafka", "Redis"]),
+    inRequirements("Indispensable React y TypeScript, Cypress y Jest serían un plus", ["React", "TypeScript"], ["Cypress", "Jest"]),
+    inRequirements("You must know C# and SQL, Azure and Docker are optional", ["C#", "SQL"], ["Azure", "Docker"]),
+    inRequirements("Mandatory: Java, SQL, Kafka is nice to have", ["Java", "SQL"], ["Apache Kafka"]),
+    inRequirements("Debe dominar Python y SQL, Terraform y Ansible no excluyentes", ["Python", "SQL"], ["Terraform", "Ansible"]),
+    inRequirements("Must have Java and SQL but Docker and Kafka are nice to have", ["Java", "SQL"], ["Docker", "Apache Kafka"]),
+    inRequirements("Required: Ruby on Rails; Redis and Docker are nice to have", ["Ruby on Rails"], ["Redis", "Docker"]),
+    inRequirements("Hands-on with Kubernetes and Terraform, Ansible and Jenkins are a plus", ["Kubernetes", "Terraform"], ["Ansible", "Jenkins"]),
+    inRequirements("We need Scala and SQL, Hadoop and Kafka are desirable", ["Scala", "SQL"], ["Hadoop", "Apache Kafka"]),
+    inRequirements("Dominar Angular y TypeScript, Docker y Jenkins deseables", ["Angular", "TypeScript"], ["Docker", "Jenkins"]),
+    inRequirements("Experto en Java y SQL, Docker y Kafka son un plus", ["Java", "SQL"], ["Docker", "Apache Kafka"]),
+    // ── Los últimos ──
+    inRequirements("Python, Django, Redis y Docker (los dos últimos no excluyentes)", ["Python", "Django"], ["Redis", "Docker"]),
+    inRequirements("Java, SQL, Docker and Kafka (the last two are a plus)", ["Java", "SQL"], ["Docker", "Apache Kafka"]),
+    inRequirements("Java, SQL, Docker y Kafka (los últimos son deseables)", ["Java", "SQL", "Docker", "Apache Kafka"], []),
+    inRequirements("React, TypeScript, and GraphQL (the latter is optional)", ["React", "TypeScript"], ["GraphQL"]),
+    // ── Dos pedidos en el mismo grupo ──
+    inRequirements("Experiencia en Java y SQL y manejo de Docker y Kafka son deseables", ["Java", "SQL"], ["Docker", "Apache Kafka"]),
+    inRequirements("Strong knowledge of Python and SQL and exposure to Redis and Kafka are a plus", ["Python", "SQL"], ["Redis", "Apache Kafka"]),
+    // ── Otras formas de decir deseable ──
+    inRequirements("Java y SQL, Docker será valorado", ["Java", "SQL"], ["Docker"]),
+    inRequirements("Java, conocimiento de Kafka es valorado", ["Java"], ["Apache Kafka"]),
+    inRequirements("Python, Docker no es requisito", ["Python"], ["Docker"]),
+    inRequirements("Python and SQL, Terraform experience will be valued", ["Python", "SQL"], ["Terraform"]),
+    inRequirements("Go, Rust welcome", ["Go"], ["Rust"]),
+    inRequirements("No hace falta Kubernetes, Docker y Linux sí", ["Docker", "Linux"], ["Kubernetes"]),
+    // ── Una oración después de las viñetas de los deseables ──
+    { text: "Deseables\n- Docker\n- Kafka\n\nTe vas a sumar a un equipo que trabaja con Java y SQL.", required: [], preferred: ["Docker", "Apache Kafka"] },
+    { text: "Nice to have\n- Docker\n\nYou'll work with Python and Django every day.", required: [], preferred: ["Docker"] },
+    { text: "Nice to have:\n- GraphQL\nThe ideal candidate has 5 years of React.", required: [], preferred: ["GraphQL"] },
+    { text: "Requisitos\n- Java\n\nDeseables\n- Kafka\n\nEl proyecto está hecho en Go y PostgreSQL.", required: ["Java"], preferred: ["Apache Kafka"] },
+    { text: "Preferred qualifications\n• Redis\n\nWe use PHP and MySQL. Experience with Docker is a plus.", required: [], preferred: ["Redis", "Docker"] },
+    { text: "Deseables\n- Docker\n\nEs excluyente tener experiencia en Java.", required: ["Java"], preferred: ["Docker"] },
+    { text: "Bonus points\n* Terraform\n\nCandidates without AWS experience will not be considered.", required: [], preferred: ["Terraform"] },
+    { text: "Deseables\n- Docker\n\nMás de 4 años trabajando con C# y .NET\n- Angular", required: [], preferred: ["Docker"] },
+    { text: "Nice to have\n- Docker\n  and Kubernetes\n- Redis", required: [], preferred: ["Docker", "Kubernetes", "Redis"] },
+    // ── Lo mismo, con los deseables sin viñetas ──
+    { text: "Deseables\nDocker\nKafka\nConocimientos de Redis\n\nBuscamos alguien con experiencia en Java.", required: [], preferred: ["Docker", "Apache Kafka", "Redis"] },
+    { text: "Nice to have\nDocker\nExperience with Kafka\n\nOur team builds everything in Scala.", required: [], preferred: ["Docker", "Apache Kafka"] },
+    { text: "Requirements: Java, SQL. Nice to have: Docker. You will need solid experience with Spring Boot.", required: ["Java", "SQL"], preferred: ["Docker"] },
+    { text: "Deseable: Docker, Kafka. Trabajamos con Python y Django.", required: [], preferred: ["Docker", "Apache Kafka"] },
+    { text: "Se valora\nInglés avanzado\nDocker\nAl menos 3 años de experiencia en Java", required: [], preferred: ["Docker"] },
+    { text: "Requisitos\n- Java\n- SQL\n\nDeseables\n- Docker\n\nSi te interesa, mandanos tu CV con tu experiencia en React.", required: ["Java", "SQL"], preferred: ["Docker"] },
+];
