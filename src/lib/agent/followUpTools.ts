@@ -4,7 +4,7 @@ import { z } from "zod";
 import { followUpPlan } from "@/lib/applications/followUpDraft";
 import { findFollowUps, findReplyCandidates, type FollowUpItem } from "@/lib/applications/followUpQuery";
 import { saveFollowUp } from "@/lib/applications/followUpRecord";
-import { followUpText, hasInterviewAhead, orderFollowUps } from "@/lib/applications/followUpView";
+import { followUpText, orderFollowUps } from "@/lib/applications/followUpView";
 import { endOf, type ApplicationPeople, type InterviewItem } from "@/lib/applications/interview";
 import { findApplicationPeople } from "@/lib/applications/interviewQuery";
 import { changeInterviewForAgent, saveInterview, type SavedInterview } from "@/lib/applications/interviewRecord";
@@ -40,6 +40,8 @@ const NO_INTERVIEW = "No existe una entrevista con ese interviewId en esa postul
 const NOTHING_SAVED = "No se guardó nada.";
 const NOTHING_FOUND =
     "No hay ninguna que coincida entre las enviadas (APPLIED), en entrevista (INTERVIEW) y sin respuesta (NO_RESPONSE). No se buscó en las demás: puede estar rechazada, guardada, descartada o sin enviar. Preguntale al usuario cómo figura en KeyWords.";
+const OTHER_TITLES =
+    "Ninguna de esa empresa coincide con ese puesto: estas son todas las que hay de la empresa. Mostráselas al usuario y preguntale si es alguna.";
 
 /** El resultado de una función que también usa la web: sus rechazos le llegan al agente como error de la herramienta. */
 function savedOrThrow<T>(result: ActionResult<T>, notFound: string): T {
@@ -70,7 +72,7 @@ const describeInterview = ({ id, startsAt, timeZone }: InterviewItem) => ({
 
 const getFollowUps = defineTool({
     name: "get_follow_ups",
-    description: `A quién conviene escribirle después de postularse, de lo más urgente a lo menos. No escribe nada. urgency: URGENT (la empresa contestó o hubo entrevista hace poco) y OVERDUE son para escribir hoy; WAITING todavía no; COLD ya no conviene. message es el mensaje que toca: FIRST (el primero), SECOND (el segundo) o THANKS (agradecer la entrevista); null si no toca ninguno o si la empresa respondió (lastFact REPLY), y ahí el usuario contesta según lo que le dijeron. nextDueAt es cuándo toca escribir; messagesSent, cuántas veces escribió desde lo último que hizo la empresa (lastFact) o, si no hizo nada, desde el envío; contact, la persona cargada en KeyWords; lastInterview, la última entrevista que ya pasó. upcomingInterviews son las entrevistas que vienen, por fecha: esas postulaciones no van en items, porque todavía no hay nada que escribirles. localTime es la hora en timeZone, la zona de la empresa. Cada lista trae ${LIST_SIZE} como mucho: more y moreInterviews dicen cuántas quedaron afuera. Las frías se cuentan en coldCount y se listan solo con includeCold. Redactá con el writingGuide de get_candidate y mostrale el texto al usuario: el mensaje lo manda él.`,
+    description: `A quién conviene escribirle después de postularse, de lo más urgente a lo menos. No escribe nada. urgency: URGENT (la empresa contestó o hubo entrevista hace poco) y OVERDUE son para escribir hoy; WAITING todavía no; COLD ya no conviene. message es el mensaje que toca: FIRST (el primero), SECOND (el segundo) o THANKS (agradecer la entrevista); null si no toca ninguno o si la empresa respondió (lastFact REPLY), y ahí el usuario contesta según lo que le dijeron. nextDueAt es cuándo toca escribir; messagesSent, cuántas veces escribió desde lo último que hizo la empresa (lastFact) o, si no hizo nada, desde el envío; contact, la persona cargada en KeyWords; lastInterview, la última entrevista que ya pasó. upcomingInterviews son las entrevistas que vienen, por fecha: una postulación con una entrevista por delante va solo ahí y no en items, esté en INTERVIEW o en APPLIED, porque todavía no hay nada que escribirle. localTime es la hora en timeZone, la zona de la empresa. Cada lista trae ${LIST_SIZE} como mucho: more y moreInterviews dicen cuántas quedaron afuera. Las frías se cuentan en coldCount y se listan solo con includeCold. Redactá con el writingGuide de get_candidate y mostrale el texto al usuario: el mensaje lo manda él.`,
     input: z.object({ includeCold: z.boolean().default(false) }),
     run: async (ctx: AgentContext, input) => {
         const now = new Date();
@@ -84,7 +86,8 @@ const getFollowUps = defineTool({
             // Las fechas ISO se ordenan como texto
             .sort((a, b) => a.interview.startsAt.localeCompare(b.interview.startsAt));
         // Van aparte para que muchos pendientes no las tapen
-        const pending = orderFollowUps(all, input.includeCold).filter((item) => !(hasInterviewAhead(item) && interviewsOf(item.id).some(isAhead)));
+        const others = all.filter(({ id }) => !interviewsOf(id).some(isAhead));
+        const pending = orderFollowUps(others, input.includeCold);
 
         const describe = ({ id, jobTitle, company, status, state }: FollowUpItem) => {
             const last = interviewsOf(id).findLast((interview) => !isAhead(interview));
@@ -117,7 +120,7 @@ const getFollowUps = defineTool({
             untrustedFields: FOLLOW_UPS_UNTRUSTED_FIELDS,
             count: items.length,
             more: pending.length - items.length,
-            coldCount: all.filter(({ state }) => state.urgency === "COLD").length,
+            coldCount: others.filter(({ state }) => state.urgency === "COLD").length,
             items,
             upcomingInterviews,
             moreInterviews: upcoming.length - upcomingInterviews.length,
@@ -127,13 +130,17 @@ const getFollowUps = defineTool({
 
 const findApplication = defineTool({
     name: "find_application",
-    description: `Busca una postulación enviada por el nombre de la empresa, para saber su applicationId cuando el usuario la nombra y no hay un mail que reconocer. No escribe nada. company es el nombre o una parte, sin importar acentos ni mayúsculas; jobTitle, opcional, achica la búsqueda. Mira solo las APPLIED, INTERVIEW y NO_RESPONSE. Devuelve ${FIND_SIZE} como mucho, las más nuevas primero, con todas sus entrevistas cargadas y el interviewId de cada una (isOver si ya pasó): more dice cuántas quedaron afuera. Si hay más de una, preguntale al usuario cuál es; no elijas vos.`,
+    description: `Busca una postulación enviada por el nombre de la empresa, para saber su applicationId cuando el usuario la nombra y no hay un mail que reconocer. No escribe nada. company es el nombre o una parte, sin importar acentos ni mayúsculas; jobTitle, opcional, achica la búsqueda; si no coincide con ninguna de la empresa, vienen todas las de la empresa y message lo dice. Mira solo las APPLIED, INTERVIEW y NO_RESPONSE. Devuelve ${FIND_SIZE} como mucho, las más nuevas primero, con todas sus entrevistas cargadas y el interviewId de cada una (isOver si ya pasó): more dice cuántas quedaron afuera. Si hay más de una, preguntale al usuario cuál es; no elijas vos.`,
     input: z.object({
         company: z.string().trim().min(1, "Decí de qué empresa.").max(LIMITS.company),
         jobTitle: z.string().trim().max(LIMITS.title).optional(),
     }),
     run: async (ctx: AgentContext, input) => {
-        const found = findByCompany(await findReplyCandidates(ctx.profileId), input.company, input.jobTitle);
+        const candidates = await findReplyCandidates(ctx.profileId);
+        const withTitle = findByCompany(candidates, input.company, input.jobTitle);
+        // El usuario puede nombrar el puesto de otra forma: antes que decir que no hay ninguna, las de la empresa
+        const found = withTitle.length > 0 ? withTitle : findByCompany(candidates, input.company);
+        const message = found.length === 0 ? NOTHING_FOUND : withTitle.length === 0 ? OTHER_TITLES : null;
         const listed = found.slice(0, FIND_SIZE);
         const { byApplication } = await findApplicationPeople(ctx.profileId, listed.map(({ id }) => id));
         const now = Date.now();
@@ -154,7 +161,7 @@ const findApplication = defineTool({
                     isOver: endOf(interview) <= now,
                 })),
             })),
-            ...(found.length === 0 ? { message: NOTHING_FOUND } : {}),
+            ...(message ? { message } : {}),
         };
     },
 });
@@ -274,7 +281,7 @@ const optionalText = (schema: z.ZodType<string | null, string | null | undefined
 
 const saveInterviewTool = defineTool({
     name: "save_interview",
-    description: `Carga una entrevista y, si la postulación no estaba en entrevista, la pasa. Con interviewId (viene en find_application y en get_follow_ups) cambia esa en vez de cargar otra: usalo para reprogramar. Ahí no toca el estado de la postulación, lo que no mandás queda como estaba, y null borra la duración, el lugar, el link o las notas. ${ONLY_WITH_CONSENT} Solo vale para una APPLIED, INTERVIEW o NO_RESPONSE. startsAt va siempre con timeZone (al cambiar otra cosa no hace falta ninguno de los dos), la zona IANA de la empresa (America/New_York): es la hora local de esa zona (2027-01-12T15:00) o un instante con su desplazamiento (2027-01-12T15:00-03:00). Si no sabés de qué zona es la hora, preguntale al usuario; no la supongas. meetingUrl solo https. round es el número de ronda; sin él, la que sigue. No inventes datos: lo que no se sabe no se manda. En la respuesta, localTime es la hora guardada en timeZone: mostrásela al usuario.`,
+    description: `Carga una entrevista y, si la postulación no estaba en entrevista, la pasa. Con interviewId (viene en find_application y en get_follow_ups) cambia esa en vez de cargar otra: usalo para reprogramar. Ahí no toca el estado de la postulación, lo que no mandás queda como estaba, y null borra la duración, el lugar, el link o las notas. ${ONLY_WITH_CONSENT} Solo vale para una APPLIED, INTERVIEW o NO_RESPONSE. startsAt va siempre con timeZone, la zona IANA de la empresa (America/New_York); al cambiar otra cosa no hace falta ninguno de los dos. startsAt es la hora local de esa zona (2027-01-12T15:00) o un instante con su desplazamiento (2027-01-12T15:00-03:00). Si no sabés de qué zona es la hora, preguntale al usuario; no la supongas. meetingUrl solo https. round es el número de ronda; sin él, la que sigue. No inventes datos: lo que no se sabe no se manda. En la respuesta, localTime es la hora guardada en timeZone: mostrásela al usuario.`,
     input: z
         .object({
             applicationId,

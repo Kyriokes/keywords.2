@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 type Row = Record<string, unknown>;
-interface AppRow extends Row { id: string; profileId: string; status: string; appliedAt: Date | null; jobTitle: string; company: string | null }
+interface AppRow extends Row { id: string; profileId: string; status: string; date: Date; appliedAt: Date | null; jobTitle: string; company: string | null }
 interface EventRow extends Row { id: string; applicationId: string; type: string; status: string | null; note: string | null; actor: string; occurredAt: Date; createdAt: Date }
 interface InterviewRow extends Row { id: string; applicationId: string; profileId: string; startsAt: Date; createdAt: Date }
 interface ContactRow extends Row { applicationId: string; profileId: string; name: string; email: string | null }
@@ -92,7 +92,7 @@ function addEvent(event: Partial<EventRow>): string {
     return id;
 }
 const addApp = (id: string, status: string, days: number, extra: Partial<AppRow> = {}) =>
-    apps.push({ id, profileId: "profile-1", status, appliedAt: ago(days), jobTitle: "Backend Developer", company: "Acme", ...extra });
+    apps.push({ id, profileId: "profile-1", status, date: ago(days), appliedAt: ago(days), jobTitle: "Backend Developer", company: "Acme", ...extra });
 const addInterview = (id: string, startsAt: Date, extra: Partial<InterviewRow> = {}) =>
     interviews.push({
         id, applicationId: "a", profileId: "profile-1", startsAt, timeZone: NEW_YORK, round: 1, durationMinutes: 45, platform: "Meet",
@@ -188,6 +188,19 @@ describe("get_follow_ups", () => {
         expect(result.untrustedFields).toContain("upcomingInterviews");
     });
 
+    it.each([9, 45])("una que volvió a enviada (hace %i días) con la entrevista por delante tampoco va en items ni se cuenta entre las frías", async (days) => {
+        addApp("a", "APPLIED", days);
+        addInterview("próxima", ago(-3));
+        expect(await ok("get_follow_ups", { includeCold: true })).toMatchObject({ count: 0, items: [], coldCount: 0, upcomingInterviews: [{ applicationId: "a", interviewId: "próxima" }] });
+    });
+
+    it("una sin la fecha de envío guardada también se ve", async () => {
+        addApp("a", "APPLIED", 9, { appliedAt: null });
+        addApp("b", "INTERVIEW", 9, { appliedAt: null });
+        addInterview("próxima", ago(-3), { applicationId: "b" });
+        expect(await ok("get_follow_ups")).toMatchObject({ items: [{ applicationId: "a", daysSinceApplied: 9 }], upcomingInterviews: [{ applicationId: "b" }] });
+    });
+
     it("cuando ya pasó, la postulación vuelve a la lista con la última entrevista", async () => {
         addApp("a", "INTERVIEW", 9);
         addEvent({ status: "INTERVIEW", occurredAt: ago(4) });
@@ -269,6 +282,18 @@ describe("find_application", () => {
         expect(await ok("find_application", { company: "acme", jobTitle: "disenadora" })).toMatchObject({ count: 1, applications: [{ applicationId: "b" }] });
     });
 
+    it("si el puesto no coincide con ninguna de la empresa, trae las de la empresa y lo dice", async () => {
+        addApp("a", "APPLIED", 9);
+        addApp("b", "APPLIED", 9, { company: "Globex", jobTitle: "Diseñadora UX" });
+        const result = await ok("find_application", { company: "acme", jobTitle: "Diseñadora" });
+        expect(result).toMatchObject({ count: 1, applications: [{ applicationId: "a", jobTitle: "Backend Developer" }] });
+        expect(result.message).toMatch(/ninguna.*puesto.*pregunt/i);
+        // Cuando coincide no hay nada que aclarar
+        expect(await ok("find_application", { company: "acme", jobTitle: "backend" })).not.toHaveProperty("message");
+        // Sin ninguna de la empresa sigue diciendo que no hay
+        expect(await ok("find_application", { company: "initech", jobTitle: "backend" })).toMatchObject({ count: 0, message: expect.stringMatching(/No hay ninguna/) });
+    });
+
     it("devuelve 10 como mucho y dice cuántas quedaron", async () => {
         for (let index = 0; index < 12; index++) addApp(`app-${index}`, "APPLIED", 9);
         const result = await ok("find_application", { company: "acme" });
@@ -296,6 +321,16 @@ describe("record_follow_up", () => {
         expect(await ok("record_follow_up", { applicationId: "a", note: " Le escribí a Ana " })).toMatchObject({ applicationId: "a", recorded: true });
         expect(events).toEqual([expect.objectContaining({ type: "FOLLOW_UP", note: "Le escribí a Ana", actor: "AGENT" })]);
         expect(apps[0].status).toBe("APPLIED");
+    });
+
+    it("seguimiento, respuesta y seguimiento en 10 minutos: dice que lo anotó y lo anota", async () => {
+        addApp("a", "APPLIED", 9);
+        await ok("record_follow_up", { applicationId: "a" });
+        vi.setSystemTime(NOW.getTime() + 60_000);
+        await ok("record_reply", { applicationId: "a", reply: "ACTION" });
+        vi.setSystemTime(NOW.getTime() + 120_000);
+        expect(await ok("record_follow_up", { applicationId: "a", note: "Mandé la prueba" })).toMatchObject({ recorded: true });
+        expect(events.map(({ type, note }) => [type, note])).toEqual([["FOLLOW_UP", null], ["REPLY", null], ["FOLLOW_UP", "Mandé la prueba"]]);
     });
 
     it("la misma llamada dos veces anota uno solo", async () => {
