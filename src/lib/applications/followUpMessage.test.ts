@@ -44,6 +44,7 @@ const application = (extra: Record<string, unknown> = {}) =>
         company: "Acme",
         jobDescription: "Buscamos React y Go para el equipo de pagos",
         status: "APPLIED",
+        date: ago(9),
         appliedAt: ago(9),
         events: [],
         cvVariant: null,
@@ -127,6 +128,12 @@ describe("writeFollowUpDraft", () => {
         await write();
         expect(prompt()).toContain("CV para React");
         expect(db.cV.findFirst).not.toHaveBeenCalled();
+    });
+
+    it("sin la fecha de envío guardada vale la de carga", async () => {
+        application({ appliedAt: null, date: new Date("2026-12-14T15:00:00.000Z") });
+        expect((await write()).ok).toBe(true);
+        expect(prompt()).toContain("14 de diciembre");
     });
 
     it("la fecha de envío va en la zona del usuario; con una zona inválida, en la de Buenos Aires", async () => {

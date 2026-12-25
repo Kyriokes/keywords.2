@@ -57,6 +57,12 @@ export function isFollowUpStatus(status: string): status is (typeof FOLLOW_UP_ST
     return (FOLLOW_UP_STATUSES as readonly string[]).includes(status);
 }
 
+/**
+ * Cuándo se envió. En una de antes de que se guardara `appliedAt` puede faltar: ahí vale la fecha con la que se cargó,
+ * que es la que toma una nueva al crearse.
+ */
+export const sentDate = ({ appliedAt, date }: { appliedAt: Date | null; date: Date }): Date => appliedAt ?? date;
+
 interface Plan {
     /** Días desde el hecho de la empresa (o desde el envío) hasta el primer mensaje. */
     first: number;
@@ -151,7 +157,11 @@ export function isBeforeInterview({ interviewAt }: Pick<FollowUpState, "intervie
     return interviewAt !== null && interviewAt.getTime() > now.getTime();
 }
 
-/** Cuándo pasó a entrevista desde otro estado, sin los pasos que no se observaron. */
+/**
+ * Cuándo pasó a entrevista desde otro estado, sin los pasos que no se observaron. Volver de "Sin respuesta" cuenta
+ * siempre: que la empresa llame otra vez y corregir una cerrada por error dejan el mismo historial, y es peor tapar un
+ * llamado nuevo que proponer de más un agradecimiento.
+ */
 function calls(events: { type: string; status: string | null; occurredAt: Date; approximate: boolean }[]): number[] {
     const steps = events.filter(({ type }) => type === "STATUS").sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());
     return steps

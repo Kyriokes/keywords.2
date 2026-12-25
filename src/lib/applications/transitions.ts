@@ -106,7 +106,7 @@ export function canTransition(actor: TransitionActor, from: string, to: Applicat
 }
 
 /** Estados de una postulación que ya se envió: entre ellos solo cambia la respuesta de la empresa. */
-const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"];
+export const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"];
 
 /** Si el estado es de una postulación enviada (APPLIED, INTERVIEW, REJECTED o NO_RESPONSE). */
 export function isSentStatus(status: string): boolean {

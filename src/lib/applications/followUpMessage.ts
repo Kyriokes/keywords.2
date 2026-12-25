@@ -5,8 +5,9 @@ import { postToMcp } from "@/lib/ia/client";
 import { ProviderTruncatedError } from "@/lib/ia/helpers/classifyProviderError";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { LIMITS, type ActionResult } from "@/lib/validation";
+import { isTimeZone } from "@/lib/zonedTime";
 import { skillContext } from "./coverLetter";
-import { followUpState } from "./followUp";
+import { followUpState, sentDate } from "./followUp";
 import {
     buildFollowUpPrompt,
     followUpPlan,
@@ -27,7 +28,6 @@ import { withWritingQuota } from "./writingQuota";
 
 // Si el navegador no manda una zona horaria válida: la que usa el resto de la app
 const DEFAULT_TIME_ZONE = "America/Argentina/Buenos_Aires";
-const MAX_TIME_ZONE_CHARS = 64;
 
 /** Las cartas y los mensajes gastan los mismos lugares: el texto lo dice para que se entienda el número. */
 const QUOTA_MESSAGES = {
@@ -42,16 +42,6 @@ export interface WrittenFollowUp extends FollowUpDraft {
     warnings: string[];
 }
 
-function validTimeZone(value: unknown): string {
-    if (typeof value !== "string" || !value || value.length > MAX_TIME_ZONE_CHARS) return DEFAULT_TIME_ZONE;
-    try {
-        new Intl.DateTimeFormat("es", { timeZone: value });
-        return value;
-    } catch {
-        return DEFAULT_TIME_ZONE;
-    }
-}
-
 /**
  * Escribe con la IA el borrador del mensaje que toca mandar ahora. Cuál es se calcula acá con el historial: no se le
  * cree al navegador. No guarda nada ni anota el seguimiento; el texto queda en la pantalla y lo manda el usuario.
@@ -64,6 +54,7 @@ export async function writeFollowUpDraft(profileId: string, id: string, timeZone
             company: true,
             jobDescription: true,
             status: true,
+            date: true,
             appliedAt: true,
             events: { select: { type: true, status: true, occurredAt: true, approximate: true, note: true } },
             interviews: { select: { startsAt: true, createdAt: true } },
@@ -73,10 +64,11 @@ export async function writeFollowUpDraft(profileId: string, id: string, timeZone
     });
     if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
 
-    const { jobTitle, company, jobDescription, appliedAt, events } = application;
-    const state = followUpState(application, new Date());
+    const { jobTitle, company, jobDescription, events } = application;
+    const appliedAt = sentDate(application);
+    const state = followUpState({ ...application, appliedAt }, new Date());
     const plan = state && followUpPlan(state);
-    if (!plan || !appliedAt) {
+    if (!plan) {
         return { ok: false, code: "NOT_DUE", message: "Esta postulación cambió: ahora no hay un mensaje para preparar." };
     }
 
@@ -93,7 +85,7 @@ export async function writeFollowUpDraft(profileId: string, id: string, timeZone
         jobTitle,
         company,
         appliedAt,
-        timeZone: validTimeZone(timeZone),
+        timeZone: isTimeZone(timeZone) ? timeZone : DEFAULT_TIME_ZONE,
         description: jobDescription,
         cvText: cv.text,
         candidateName: application.profile.user.name,

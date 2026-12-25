@@ -5,7 +5,7 @@ import { withProfileLock } from "@/lib/profileLock";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import type { ActionResult } from "@/lib/validation";
 import { recordStatusEvent, type EventActor, type EventType, type NoteActor } from "./events";
-import { canCloseWithoutReply, followUpState, isBeforeInterview, isFollowUpStatus } from "./followUp";
+import { canCloseWithoutReply, followUpState, isBeforeInterview, isFollowUpStatus, sentDate } from "./followUp";
 import { STATUS_LABELS } from "./status";
 import { transitionPatch } from "./transitions";
 
@@ -30,6 +30,7 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
             where: { id, profileId },
             select: {
                 status: true,
+                date: true,
                 appliedAt: true,
                 events: { select: { type: true, status: true, occurredAt: true, approximate: true } },
                 interviews: { select: { startsAt: true, createdAt: true } },
@@ -56,7 +57,7 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
             return { ok: false, code: "NOTE_NOT_SAVED", message: "Ya lo habías anotado hace un momento; la nota nueva no se guardó." };
         }
 
-        const state = followUpState(application, now);
+        const state = followUpState({ ...application, appliedAt: sentDate(application) }, now);
         if (!recent && state && isBeforeInterview(state, now)) {
             return { ok: false, code: "NOT_DUE", message: "Todavía no fue la entrevista: los mensajes de antes de la entrevista no se anotan como seguimiento." };
         }
@@ -100,12 +101,12 @@ async function closeBatch(profileId: string, ids: string[]): Promise<number> {
     return withProfileLock(profileId, async (tx) => {
         const found = await tx.jobApplication.findMany({
             where: { id: { in: ids }, profileId, status: "APPLIED" },
-            select: { id: true, status: true, appliedAt: true, events: { select: { occurredAt: true } } },
+            select: { id: true, status: true, date: true, appliedAt: true, events: { select: { occurredAt: true } } },
         });
         const now = new Date();
         let closed = 0;
         for (const application of found) {
-            if (canCloseWithoutReply(application, now) && (await close(tx, profileId, application))) closed++;
+            if (canCloseWithoutReply({ ...application, appliedAt: sentDate(application) }, now) && (await close(tx, profileId, application))) closed++;
         }
         return closed;
     });

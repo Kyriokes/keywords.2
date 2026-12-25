@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("server-only", () => ({}));
 
 type Row = Record<string, unknown>;
-interface AppRow extends Row { id: string; profileId: string; status: string; appliedAt: Date | null; notes: string | null }
+interface AppRow extends Row { id: string; profileId: string; status: string; date: Date; appliedAt: Date | null; notes: string | null }
 interface EventRow extends Row { id: string; applicationId: string; type: string; status: string | null; note: string | null; actor: string; occurredAt: Date; createdAt: Date }
 
 const mocks = vi.hoisted(() => ({
@@ -91,7 +91,7 @@ const tx = {
 };
 
 const addApp = (id: string, status: string, days: number, profileId = "profile-1") =>
-    apps.push({ id, profileId, status, appliedAt: ago(days), notes: null });
+    apps.push({ id, profileId, status, date: ago(days), appliedAt: ago(days), notes: null });
 const addEvent = (event: Partial<EventRow>) =>
     events.push({ id: `event-${events.length}`, applicationId: "a", type: "STATUS", status: null, note: null, actor: "USER", occurredAt: new Date(), createdAt: new Date(), ...event });
 /** El historial en el orden de EVENT_ORDER. */
@@ -253,6 +253,13 @@ describe("recordFollowUp", () => {
         expect(count("a")).toBe(2);
     });
 
+    it("sin la fecha de envío guardada, una entrevista por delante también frena", async () => {
+        addApp("a", "INTERVIEW", 9);
+        apps[0].appliedAt = null;
+        interviews.push({ applicationId: "a", createdAt: ago(1), startsAt: ago(-1) });
+        expect(await recordFollowUp("a")).toMatchObject({ ok: false, code: "NOT_DUE" });
+    });
+
     it("no toca la de otro perfil ni la que no está enviada", async () => {
         addApp("ajena", "APPLIED", 9, "profile-2");
         expect(await recordFollowUp("ajena")).toMatchObject({ ok: false, code: "NOT_FOUND" });
@@ -345,6 +352,14 @@ describe("closeWithoutReply", () => {
 
         expect([statusOf("a"), statusOf("b")]).toEqual(["APPLIED", "NO_RESPONSE"]);
         expect(events.filter(({ status }) => status === "NO_RESPONSE").map(({ applicationId }) => applicationId)).toEqual(["b"]);
+    });
+
+    it("sin la fecha de envío guardada cuenta desde la de carga", async () => {
+        addApp("vieja", "APPLIED", 61);
+        addApp("reciente", "APPLIED", 10);
+        for (const app of apps) app.appliedAt = null;
+        expect(await closeWithoutReply(["vieja", "reciente"])).toMatchObject({ ok: true, data: { closed: 1 } });
+        expect([statusOf("vieja"), statusOf("reciente")]).toEqual(["NO_RESPONSE", "APPLIED"]);
     });
 
     it("no cierra una enviada hace 60 días o menos, en otro estado o de otro perfil", async () => {
