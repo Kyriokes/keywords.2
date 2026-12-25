@@ -44,7 +44,7 @@ vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>(
 import { WRITING_GUIDE } from "@/lib/applications/voice";
 import { LIMITS } from "@/lib/validation";
 import { handleMcpMessage } from "./mcp";
-import { SERVER_INSTRUCTIONS, agentTools } from "./tools";
+import { SERVER_INSTRUCTIONS, SERVER_VERSION, agentTools } from "./tools";
 
 const ctx = { userId: "user-1", profileId: "profile-1", tokenId: "token-1" };
 const info = { name: "keywords", version: "test", instructions: SERVER_INSTRUCTIONS };
@@ -85,6 +85,14 @@ describe("agentTools", () => {
             expect.arrayContaining(["get_preferences", "save_preference", "delete_preference", "set_search_rules", "prepare_cover_letter"])
         );
         for (const tool of tools) expect(tool.inputSchema.type, tool.name).toBe("object");
+    });
+
+    it("publica las herramientas de después de enviar, con la versión que la skill espera", async () => {
+        const names = agentTools.map(({ name }) => name);
+        expect(names).toEqual(expect.arrayContaining(["get_follow_ups", "record_follow_up", "match_reply", "record_reply", "save_interview"]));
+        expect(new Set(names).size).toBe(names.length);
+        expect(SERVER_VERSION).toBe("0.4.0");
+        expect(SERVER_INSTRUCTIONS).toContain("get_follow_ups");
     });
 
     it("la cola se puede filtrar por quién envía el formulario", async () => {
@@ -260,7 +268,7 @@ describe("agentTools", () => {
         expect(result).toMatchObject({ status: "SKIPPED", learned: [], suggested: [{ kind: "AVOID_TECH", value: "Go" }] });
     });
 
-    it.each(["APPLIED", "INTERVIEW", "REJECTED", "SAVED", "SKIPPED"])(
+    it.each(["APPLIED", "INTERVIEW", "NO_RESPONSE", "REJECTED", "SAVED", "SKIPPED"])(
         "record_result no descarta ni traba una oferta %s, y no aprende nada de ella",
         async (status) => {
             db.jobApplication.findFirst.mockResolvedValue({ id: "app-1", status, appliedAt: null, cvId: null, notes: null, company: "Acme", jobTitle: "Dev" });
