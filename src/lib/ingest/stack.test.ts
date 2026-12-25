@@ -3,6 +3,7 @@ import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { matchText, type AliasIndex } from "@/lib/keywords/core";
 import { loadSeed } from "../../../prisma/dictionary/seed-data";
 import bumeranDetail from "./fixtures/bumeran-detail.json";
+import { REQUIREMENT_LINES } from "./fixtures/requirementLines";
 import { REQUIREMENT_POSTINGS } from "./fixtures/requirementPostings";
 import { htmlToText } from "./html";
 import { requirementsSection, splitRequirements } from "./stack";
@@ -99,6 +100,95 @@ describe("splitRequirements", () => {
         expect(line("Java, SQL (Docker deseable)")).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
         expect(line("React (ideally Next.js), Node.js")).toEqual({ required: ["Node.js", "React"], preferred: ["Next.js"] });
         expect(line("Java (excluyente), Kotlin (deseable)")).toEqual({ required: ["Java"], preferred: ["Kotlin"] });
+    });
+
+    it.each<[string, string[]]>([
+        ["React, TypeScript, GraphQL (nice to have)", ["GraphQL"]],
+        ["Node.js, Express, MongoDB (deseable)", ["MongoDB"]],
+        ["Java (excluyente), Spring Boot, Hibernate, Kafka (deseable)", ["Apache Kafka"]],
+        ["Strong React and TypeScript skills, GraphQL is a plus", ["GraphQL"]],
+        ["Java, Spring Boot y SQL, inglés deseable", []],
+        ["Bachelor's degree preferred, 3+ years of Java and SQL", []],
+        ["Título universitario no excluyente, experiencia en Java y SQL", []],
+        ["Python and SQL - Docker is a plus", ["Docker"]],
+        ["Experience building an asset management platform with Java and SQL", []],
+        // La marca es de lo último, o de toda la lista si es plural y nada de antes se pide aparte
+        ["Docker, Kubernetes and Terraform are a plus", ["Docker", "Kubernetes", "Terraform"]],
+        ["Strong Java skills, Docker and Kubernetes are a plus", ["Docker", "Kubernetes"]],
+        ["Java, SQL, conocimientos de Docker deseables", ["Docker"]],
+        ["Java, SQL, certificaciones deseables", []],
+        ["Experience with Kafka or RabbitMQ is a plus", ["Apache Kafka", "RabbitMQ"]],
+        ["Java or Kotlin (preferred)", ["Kotlin"]],
+        ["AWS (EC2, S3) deseable", ["AWS", "EC2", "S3"]],
+        // Después de una marca, lo que sigue es de la sección
+        ["Kafka is preferred but not required, Java and SQL", ["Apache Kafka"]],
+        ["Docker is a plus for Java teams", ["Docker"]],
+        ["Java, deseable Kafka, SQL", ["Apache Kafka"]],
+        ["Se valora inglés, experiencia en Java y SQL", []],
+        ["Java ideally with Spring Boot, SQL", ["Spring Boot"]],
+        // Palabras que no marcan nada
+        ["Python with optional typing", []],
+        ["Our preferred language is Java", []],
+        // Las que faltaban
+        ["Java, bonus if you know Kafka", ["Apache Kafka"]],
+        ["Kafka isn't required", ["Apache Kafka"]],
+        ["Kafka, sin ser excluyente", ["Apache Kafka"]],
+    ])("en los requisitos, de %j solo es deseable %j", (line, preferred) => {
+        const result = split(`Requisitos\n- ${line}`);
+        expect(result.preferred).toEqual([...preferred].sort());
+        // Lo demás no se pierde: sigue siendo de los requisitos
+        expect(result.required).toEqual(techIn(line).filter((name) => !preferred.includes(name)).sort());
+    });
+
+    it.each(["Requisitos y deseables:", "Requirements and nice-to-haves", "Requirements / Nice to have", "Requirements & Preferred Skills", "Skills and nice to have", "Requisitos del equipo web y deseables:"])(
+        "%j no tiene clase propia: vale la marca de cada renglón",
+        (heading) => {
+            expect(split(`${heading}\n- Java\n- SQL (excluyente)\n- Docker (deseable)`)).toEqual({ required: ["SQL"], preferred: ["Docker"] });
+        }
+    );
+
+    it.each(["Requisitos deseables", "Preferred skills and experience", "Preferred Skills & Qualifications"])("%j sigue siendo de deseables", (heading) => {
+        expect(split(`${heading}\n- Docker`)).toEqual({ required: [], preferred: ["Docker"] });
+    });
+
+    it.each(["Se requiere:", "Se requieren", "Se requiere experiencia en", "Stack requerido", "Stack requerido:"])("%j abre las obligatorias", (heading) => {
+        expect(split(`Deseables\n- Docker\n\n${heading}\n- Java\n- SQL`)).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
+    });
+
+    it("una frase con Se requiere es obligatoria, y lo que viene después no se afirma", () => {
+        expect(split("Se requiere experiencia en Java y SQL. Trabajamos con Go. Se valora Docker.")).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
+        expect(split("Deseables\n- Docker\n\nSe requiere manejo de Java y SQL.\nUsamos Go")).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
+    });
+
+    it("Tech stack a secas no tiene clase", () => {
+        expect(split("Tech stack:\n- Java\n- SQL")).toEqual({ required: [], preferred: [] });
+        expect(split("Requisitos\n- Java\n\nTech stack\n- Go")).toEqual({ required: ["Java"], preferred: [] });
+    });
+
+    it.each(["Los candidatos deben manejar Java y SQL", "Debe conocer Java y SQL", "You must know Java, SQL", "Se requiere Java y SQL", "Must be proficient in Java and SQL", "Java y SQL son excluyentes"])(
+        "en los deseables, %j es obligatorio",
+        (line) => {
+            expect(split(`Deseables\n- Docker\n- ${line}`)).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
+        }
+    );
+
+    it.each(["Backend", "Tecnologías", "Lenguajes:", "Experiencia", "**Backend**", "Conocimientos de negocio:"])("después de los deseables, %j no sigue siendo deseable", (title) => {
+        expect(split(`Deseables\n- Docker\n\n${title}\n- Java\n- SQL`).preferred).toEqual(["Docker"]);
+        expect(split(`**Deseables**\n- Docker\n\n${title}\n- Java\n- SQL`).preferred).toEqual(["Docker"]);
+    });
+
+    it("un subtítulo adentro de los deseables no los cierra", () => {
+        expect(split("## Deseables\n### Backend\n- Go\n### Frontend\n- React").preferred).toEqual(["Go", "React"]);
+        expect(split("Deseables\n\nBackend\n- Go").preferred).toEqual(["Go"]);
+    });
+
+    it("un Deseable con lo suyo en el renglón no se lleva los renglones que siguen", () => {
+        expect(split("Requisitos:\nJava\nDeseable: Kafka\nSpring Boot")).toEqual({ required: ["Java", "Spring Boot"], preferred: ["Apache Kafka"] });
+        expect(split("Requisitos:\n- Java\n\nNice to have: any of these\n- Kafka\n- Go")).toEqual({ required: ["Java"], preferred: ["Apache Kafka", "Go"] });
+    });
+
+    it.each(REQUIREMENT_LINES.map((line) => [line.text, line] as const))("renglón para medir, %j", (_text, line) => {
+        expect(split(line.text)).toEqual({ required: [...line.required].sort(), preferred: [...line.preferred].sort() });
     });
 
     it("lo que se pide sin experiencia, o cuando haga falta, no es una marca de obligatorio", () => {

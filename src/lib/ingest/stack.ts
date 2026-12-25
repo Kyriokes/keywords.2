@@ -1,5 +1,6 @@
 // Dónde dice la oferta qué pide: la sección de requisitos, y qué de eso es obligatorio. Funciones puras, sin diccionario.
-import { findMarks, headingKind, introKind, isUnknownTitle, opensOtherPart, type MarkKind, type SectionKind } from "./requirementLabels";
+import { headingKind, opensOtherPart, titleShape, type SectionKind } from "./requirementLabels";
+import { introKind, splitByMarks, startsRequiring, type MarkKind } from "./requirementMarks";
 
 /** Encabezados con los que las ofertas presentan los requisitos, en inglés y en castellano. */
 const REQUIREMENTS_HEADING =
@@ -50,45 +51,6 @@ function readLine(raw: string): Line {
 const hasContent = (text: string) => /[\p{L}\p{N}]/u.test(text);
 
 /**
- * Reparte una frase de la sección `inherited` según sus marcas: "Java, se valora Kotlin" es Java de la sección y
- * Kotlin deseable. Una marca al final alcanza a toda la frase, salvo que esté adentro de un paréntesis o detrás de
- * un punto y coma.
- */
-function splitByMarks(sentence: string, inherited: SectionKind, emit: (kind: SectionKind, text: string) => void) {
-    // La marca que está hablando de lo que sigue, si hay
-    let open: { kind: MarkKind; inParens: boolean } | null = null;
-    let last: MarkKind | null = null;
-    let position = 0;
-    const unmarked = (text: string) => {
-        if (!open) return emit(inherited, text);
-        const close = open.inParens ? text.indexOf(")") : -1;
-        emit(open.kind, close < 0 ? text : text.slice(0, close));
-        if (close >= 0) emit(inherited, text.slice(close));
-    };
-    for (const mark of findMarks(sentence)) {
-        const text = sentence.slice(position, mark.start);
-        if (mark.leads) {
-            unmarked(text);
-            open = { kind: mark.kind, inParens: text.trimEnd().endsWith("(") };
-        } else {
-            // De lo que hay antes de la marca, desde dónde habla de eso
-            const paren = text.lastIndexOf("(");
-            const ownParens = paren > text.lastIndexOf(")") && hasContent(text.slice(paren));
-            const from = ownParens ? paren : Math.max(text.lastIndexOf(";"), open && open.kind !== mark.kind ? text.lastIndexOf(",") : -1);
-            if (from >= 0) unmarked(text.slice(0, from));
-            emit(mark.kind, text.slice(Math.max(from, 0)));
-            open = null;
-        }
-        last = mark.kind;
-        position = mark.end;
-    }
-    const rest = sentence.slice(position);
-    // Lo que sigue a una marca que ya cerró ("Kafka (deseable), Java") vuelve a ser de la sección
-    if (open || last === null || /^\s*[;)]/.test(rest)) unmarked(rest);
-    else emit(last, rest);
-}
-
-/**
  * Lo que la oferta exige y lo que le suma, como texto. Sigue los encabezados ("Requisitos", "Nice to have") hasta
  * el próximo que habla de otra cosa, y adentro de una sección manda lo que diga cada renglón ("Kafka is a plus",
  * "excluyente"). Sin encabezados las dos quedan vacías.
@@ -103,10 +65,20 @@ export function splitRequirements(description: string): { required: string; pref
     for (let i = lines.length - 2; i >= 0; i--) nextIsBullet[i] = lines[i + 1].text ? lines[i + 1].bullet : nextIsBullet[i + 1];
 
     const found: Record<MarkKind, { text: string; line: number }[]> = { required: [], preferred: [] };
-    let section: { kind: SectionKind; rank: number; hasBullets: boolean; length: number } | null = null;
+    interface Section {
+        kind: SectionKind;
+        rank: number;
+        hasBullets: boolean;
+        length: number;
+    }
+    let section: Section | null = null;
+    // La sección a la que se vuelve en el renglón que sigue, si este era un encabezado con lo suyo al lado
+    let resume: { section: Section | null } | null = null;
 
     lines.forEach((line, i) => {
         if (!line.text) return;
+        if (resume) section = resume.section;
+        resume = null;
         const open = (kind: SectionKind) => {
             section = { kind, rank: line.rank, hasBullets: false, length: 0 };
         };
@@ -119,6 +91,7 @@ export function splitRequirements(description: string): { required: string; pref
             });
         };
 
+        const before = section;
         const sentences = line.text.split(SENTENCE_END);
         for (const sentence of sentences) {
             const separator = HEADING_SEPARATOR.exec(sentence);
@@ -130,29 +103,49 @@ export function splitRequirements(description: string): { required: string; pref
                 ? alone && sentences.length === 1 && (separator !== null || line.rank < PLAIN_RANK)
                 : separator !== null || /\?$/.test(sentence) || (sentences.length === 1 && !/\.$/.test(sentence));
             const kind = canBeHeading ? headingKind(label) ?? (separator && alone ? introKind(label) : null) : null;
+            const title = !kind && !line.bullet && sentences.length === 1 ? closedByTitle(alone ? line.text : label, i, separator !== null) : null;
             if (kind) {
                 open(kind);
                 add(content);
+                // "Deseable: Kafka" entre renglones sin viñeta no dice nada del que sigue
+                if (kind === "preferred" && !alone && !presentsList(i, before)) resume = { section: before };
             } else if (!line.bullet && opensOtherPart(sentence)) {
                 open("other");
-            } else if (section && sentences.length === 1 && alone && closesAsTitle(line, i, separator !== null)) {
-                open("other");
+            } else if (title) {
+                open(title);
+                add(content);
             } else {
-                if (section) section.hasBullets ||= line.bullet;
+                // "Se requiere experiencia en Java." exige eso; lo que venga después, solo si lo dice
+                if (!line.bullet && startsRequiring(sentence) && (section as Section | null)?.kind !== "required") open("mixed");
+                if (section) (section as Section).hasBullets ||= line.bullet;
                 add(sentence);
             }
         }
     });
 
-    /** Un título que no se reconoce cierra la sección si tiene su mismo formato o si presenta otra lista. */
-    function closesAsTitle(line: Line, i: number, endsWithColon: boolean): boolean {
-        if (!section || line.bullet || !isUnknownTitle(line.text)) return false;
+    /** true si después del renglón viene una lista que es suya, y no la que ya venía. */
+    function presentsList(i: number, before: Section | null): boolean {
+        return nextIsBullet[i] && (!before?.hasBullets || !lines[i - 1]?.text);
+    }
+
+    /** Qué abre un título que no es de requisitos: otra parte del aviso, una lista sin clase, o nada (null) si no la cierra. */
+    function closedByTitle(title: string, i: number, hasSeparator: boolean): SectionKind | null {
+        const line = lines[i];
+        const shape = section && titleShape(title);
+        if (!section || !shape) return null;
+        const alone = title === line.text;
         // Una pregunta sola en su renglón ("¿Por qué Acme?") siempre es un título
-        if (line.text.endsWith("?")) return true;
-        if (line.rank > section.rank) return false;
-        if (line.rank < PLAIN_RANK) return true;
-        const apart = endsWithColon || !lines[i - 1]?.text || !lines[i + 1]?.text;
-        return section.hasBullets && nextIsBullet[i] && apart;
+        if (title.endsWith("?")) return shape === "unknown" ? "other" : null;
+        const presentsNext = section.hasBullets && nextIsBullet[i] && (hasSeparator || !lines[i - 1]?.text || !lines[i + 1]?.text);
+        if (section.kind === "preferred") {
+            // Ante la duda no sigue siendo deseable. Un subtítulo es de los deseables si va pegado al encabezado o si su formato lo dice
+            const nested = section.length === 0 || (line.rank > section.rank && line.rank < PLAIN_RANK);
+            if (nested) return null;
+            if (shape === "topic") return "mixed";
+            return alone && (line.rank < PLAIN_RANK || presentsNext || hasSeparator) ? "other" : null;
+        }
+        if (shape === "topic" || !alone || line.rank > section.rank) return null;
+        return line.rank < PLAIN_RANK || presentsNext ? "other" : null;
     }
 
     // Dos renglones que no estaban juntos se separan con una viñeta: si no, "React" y "Native" armarían otra tecnología
