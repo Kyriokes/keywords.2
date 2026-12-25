@@ -58,7 +58,7 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
 
         const state = followUpState(application, now);
         if (!recent && state && isBeforeInterview(state, now)) {
-            return { ok: false, code: "NOT_DUE", message: "Todavía no fue la entrevista: el mensaje se anota cuando ya pasó." };
+            return { ok: false, code: "NOT_DUE", message: "Todavía no fue la entrevista: los mensajes de antes de la entrevista no se anotan como seguimiento." };
         }
 
         if (note && !(await hasStorageFor(tx, profileId, textBytes(note)))) {

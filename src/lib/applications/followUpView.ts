@@ -53,7 +53,7 @@ const toList = (items: FollowUpItem[], compare: (a: FollowUpItem, b: FollowUpIte
 const isForToday = ({ state }: FollowUpItem) => state.urgency === "URGENT" || state.urgency === "OVERDUE";
 const isCold = ({ state }: FollowUpItem) => state.urgency === "COLD";
 /** Si espera una entrevista cargada, o que pase el día para agradecerla. Una ya agradecida espera como las demás. */
-const hasInterviewAhead = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.interviewAt !== null && state.count === 0;
+export const hasInterviewAhead = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.interviewAt !== null && state.count === 0;
 
 export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
     const waiting = items.filter((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item));

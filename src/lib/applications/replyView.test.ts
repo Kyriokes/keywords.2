@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ReplyCandidate } from "./followUpQuery";
-import { findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText } from "./replyView";
+import { findByCompany, findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText } from "./replyView";
 
 const candidate = (id: string, extra: Partial<ReplyCandidate> = {}): ReplyCandidate => ({
     id, jobTitle: "Backend Developer", company: "Acme", status: "APPLIED", appliedAt: "2026-12-13T12:00:00.000Z", ...extra,
@@ -90,5 +90,32 @@ describe("findCandidates", () => {
         expect(ids("  ")).toEqual(["a", "b", "c"]);
         expect(ids("backend dev")).toEqual(["a", "c"]);
         expect(ids("nada")).toEqual([]);
+    });
+});
+
+describe("findByCompany", () => {
+    const all = [
+        candidate("a", { company: "Mercado Libre S.R.L." }),
+        candidate("b", { company: "Ualá", jobTitle: "Analista Funcional" }),
+        candidate("c", { company: null, jobTitle: "Desarrollador en Globex" }),
+    ];
+    const ids = (company: string, jobTitle?: string) => findByCompany(all, company, jobTitle).map(({ id }) => id);
+
+    it("encuentra con parte del nombre, sin importar acentos, mayúsculas, espacios ni forma societaria", () => {
+        expect(ids("mercadolibre")).toEqual(["a"]);
+        expect(ids("MERCADO")).toEqual(["a"]);
+        expect(ids("Uala SA")).toEqual(["b"]);
+        expect(ids("nada")).toEqual([]);
+        expect(ids(".")).toEqual([]);
+    });
+
+    it("no la busca en el puesto, salvo que no tenga empresa cargada", () => {
+        expect(ids("analista")).toEqual([]);
+        expect(ids("globex")).toEqual(["c"]);
+    });
+
+    it("con el puesto, tienen que estar los dos", () => {
+        expect(ids("uala", "funcional")).toEqual(["b"]);
+        expect(ids("uala", "backend")).toEqual([]);
     });
 });

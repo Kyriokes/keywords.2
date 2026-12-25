@@ -8,7 +8,7 @@ import { changedMeanwhile } from "./changeStatus";
 import { recordStatusEvent, type NoteActor } from "./events";
 import { canAddInterview, findRepeatedContact, nextRound } from "./interview";
 import type { InterviewOutcome } from "./interviewKinds";
-import { STATUS_LABELS } from "./status";
+import { STATUS_LABELS, isApplicationStatus } from "./status";
 import { transitionPatch } from "./transitions";
 
 // Lo que el usuario carga de una entrevista y de las personas de la empresa. Ninguna mira la sesión: quien las llama ya
@@ -36,8 +36,13 @@ export interface SavedInterview {
 }
 
 /** Por qué no se cargan entrevistas en una postulación que está en ese estado, o null si se puede. */
-function statusRefusal(status: string) {
+function statusRefusal(status: string, actor: NoteActor) {
     if (canAddInterview(status)) return null;
+    if (actor === "AGENT") {
+        const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
+        const message = `La postulación está en "${label}": ahí no se cargan ni se cambian entrevistas. Si el estado está mal, que el usuario lo corrija en KeyWords.`;
+        return { ok: false, code: "INVALID_STATUS", message } as const;
+    }
     const message =
         status === "REJECTED"
             ? `La postulación está en "${STATUS_LABELS.REJECTED}". Si al final te llamaron, pasala primero a "${STATUS_LABELS.INTERVIEW}".`
@@ -63,7 +68,7 @@ export async function saveInterview(
         });
         if (!application) return noApplication;
         const { status, interviews } = application;
-        const refusal = statusRefusal(status);
+        const refusal = statusRefusal(status, actor);
         if (refusal) return refusal;
 
         const existing = interviews.find(({ startsAt }) => startsAt.getTime() === details.startsAt.getTime());
@@ -135,7 +140,7 @@ export async function changeInterviewForAgent(
         const found = await tx.interview.findFirst({ where: { id, profileId, applicationId }, include: { application: { select: { status: true } } } });
         if (!found) return noInterview;
         const { application, ...current } = found;
-        const refusal = statusRefusal(application.status);
+        const refusal = statusRefusal(application.status, "AGENT");
         if (refusal) return refusal;
 
         const { startsAt, timeZone, round, durationMinutes, platform, meetingUrl, notes } = { ...current, ...changes };

@@ -1,4 +1,5 @@
 // Qué dice y qué ofrece la pantalla al pegar la respuesta de una empresa. Puro.
+import { companyKey } from "@/lib/ingest/company";
 import type { ReplyCandidate } from "./followUpQuery";
 import type { ReplyKind } from "./reply";
 import type { MatchConfidence } from "./replyMatch";
@@ -96,4 +97,17 @@ export function findCandidates(candidates: ReplyCandidate[], query: string): Rep
         const text = fold(`${company ?? ""} ${jobTitle}`);
         return words.every((word) => text.includes(word));
     });
+}
+
+/**
+ * Las de una empresa de la que se sabe el nombre o una parte, y con `jobTitle`, solo las que además lo nombran. En una
+ * sin empresa cargada se busca en el puesto, que a veces la dice.
+ */
+export function findByCompany(candidates: ReplyCandidate[], company: string, jobTitle = ""): ReplyCandidate[] {
+    const wanted = companyKey(company);
+    if (!wanted) return [];
+    return findCandidates(
+        candidates.filter((candidate) => companyKey(candidate.company ?? candidate.jobTitle)?.includes(wanted)),
+        jobTitle
+    );
 }

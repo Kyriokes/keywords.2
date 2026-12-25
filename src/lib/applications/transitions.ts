@@ -62,8 +62,9 @@ const AGENT_RESULT_TRANSITIONS: TransitionTable = {
 
 /**
  * Lo que el agente puede cambiar con record_reply, cuando el usuario le cuenta qué contestó la empresa. Va aparte de
- * AGENT_RESULT_TRANSITIONS para que record_result siga sin tocar lo enviado. No reabre una "Sin respuesta" como
- * enviada ni corrige una rechazada: eso lo hace el usuario en la web.
+ * AGENT_RESULT_TRANSITIONS para que record_result siga sin tocar lo enviado. Una "Sin respuesta" vuelve a enviada
+ * solo con una respuesta que no es entrevista ni rechazo: qué estado trae cada una lo dice `replyTarget`, igual que en
+ * la web. No corrige una rechazada: eso lo hace el usuario en la web.
  */
 export const AGENT_REPLY_TRANSITIONS: TransitionTable = {
     READY: [],
@@ -74,7 +75,7 @@ export const AGENT_REPLY_TRANSITIONS: TransitionTable = {
     APPLIED: ["INTERVIEW", "REJECTED"],
     INTERVIEW: ["REJECTED"],
     REJECTED: [],
-    NO_RESPONSE: ["INTERVIEW", "REJECTED"],
+    NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
 };
 
 /** Quién pide el cambio: el usuario en la web, o el agente al registrar un resultado o una respuesta de la empresa. */

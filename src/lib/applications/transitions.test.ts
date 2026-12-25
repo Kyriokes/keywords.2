@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APPLICATION_STATUSES, type ApplicationStatusValue } from "@/lib/validation";
+import { AWAITING_REPLY_STATUSES, RECORDED_REPLIES, replyTarget } from "./replyOutcome";
 import { AGENT_REPLY_TRANSITIONS, allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
 
 const NOW = new Date("2026-12-10T15:00:00.000Z");
@@ -147,15 +148,26 @@ describe("transiciones del agente (record_result)", () => {
 });
 
 describe("transiciones del agente con una respuesta de la empresa (record_reply)", () => {
-    it("solo desde una enviada que espera respuesta, y solo a entrevista o rechazada", () => {
+    it("solo desde una enviada que espera respuesta; una sin respuesta además se reabre", () => {
         expect(AGENT_REPLY_TRANSITIONS).toMatchObject({
             APPLIED: ["INTERVIEW", "REJECTED"],
             INTERVIEW: ["REJECTED"],
-            NO_RESPONSE: ["INTERVIEW", "REJECTED"],
+            NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
         });
-        for (const from of APPLICATION_STATUSES) {
-            const targets = ["APPLIED", "INTERVIEW", "NO_RESPONSE"].includes(from) ? ["INTERVIEW", "REJECTED"].filter((to) => to !== from) : [];
-            expect(allowedTargets("AGENT_REPLY", from), from).toEqual(targets);
+        for (const from of ["READY", "APPROVED", "NEEDS_USER", "SAVED", "SKIPPED", "REJECTED"] as const) {
+            expect(allowedTargets("AGENT_REPLY", from), from).toEqual([]);
+        }
+    });
+
+    it("alcanza para todo lo que puede traer una respuesta", () => {
+        const step = (status: string) => ({ type: "STATUS", status });
+        for (const status of AWAITING_REPLY_STATUSES) {
+            for (const reply of RECORDED_REPLIES) {
+                for (const events of [[], [step("INTERVIEW"), step(status)]]) {
+                    const to = replyTarget(reply, { status, events });
+                    if (to) expect(canTransition("AGENT_REPLY", status, to), `${status} con ${reply} -> ${to}`).toBe(true);
+                }
+            }
         }
     });
 

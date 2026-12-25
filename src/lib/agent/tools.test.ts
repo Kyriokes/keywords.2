@@ -89,7 +89,7 @@ describe("agentTools", () => {
 
     it("publica las herramientas de después de enviar, con la versión que la skill espera", async () => {
         const names = agentTools.map(({ name }) => name);
-        expect(names).toEqual(expect.arrayContaining(["get_follow_ups", "record_follow_up", "match_reply", "record_reply", "save_interview"]));
+        expect(names).toEqual(expect.arrayContaining(["get_follow_ups", "record_follow_up", "find_application", "match_reply", "record_reply", "save_interview"]));
         expect(new Set(names).size).toBe(names.length);
         expect(SERVER_VERSION).toBe("0.4.0");
         expect(SERVER_INSTRUCTIONS).toContain("get_follow_ups");

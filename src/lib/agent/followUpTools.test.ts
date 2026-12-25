@@ -146,7 +146,7 @@ describe("las descripciones", () => {
         for (const name of ["record_follow_up", "record_reply", "save_interview"]) {
             expect(byName[name], name).toMatch(/solo con el sí del usuario para esa postulación/i);
         }
-        for (const name of ["get_follow_ups", "match_reply"]) expect(byName[name], name).toMatch(/no escribe nada/i);
+        for (const name of ["get_follow_ups", "find_application", "match_reply"]) expect(byName[name], name).toMatch(/no escribe nada/i);
     });
 });
 
@@ -162,7 +162,7 @@ describe("get_follow_ups", () => {
             {
                 applicationId: "a", jobTitle: "Backend Developer", company: "Acme", status: "APPLIED", urgency: "OVERDUE",
                 summary: "Enviada hace 9 días, sin respuesta.", daysSinceApplied: 9, lastFact: null, daysSinceFact: null, messagesSent: 0,
-                nextDueAt: ago(2).toISOString(), message: "FIRST", contact: { name: "Ana", email: "ana@acme.example" }, interviews: [],
+                nextDueAt: ago(2).toISOString(), message: "FIRST", contact: { name: "Ana", email: "ana@acme.example" }, lastInterview: null,
             },
         ]);
         expect(result.untrustedFields).toEqual(expect.arrayContaining(["jobTitle", "company"]));
@@ -170,20 +170,52 @@ describe("get_follow_ups", () => {
         expect(result).not.toHaveProperty("writingGuide");
     });
 
-    it("trae las entrevistas próximas con su id y la hora en la zona de la empresa; si ya pasaron, la última", async () => {
+    it("las entrevistas próximas van aparte, por fecha, con su id y la hora en la zona de la empresa", async () => {
         addApp("a", "INTERVIEW", 9);
         addEvent({ status: "INTERVIEW", occurredAt: ago(1) });
         addInterview("vieja", ago(0.9));
         addInterview("próxima", new Date("2027-01-12T18:00:00.000Z"), { round: 2 });
 
-        const [item] = (await ok("get_follow_ups")).items;
-        expect(item).toMatchObject({ urgency: "WAITING", message: null });
-        expect(item.interviews).toEqual([
-            { interviewId: "próxima", startsAt: "2027-01-12T18:00:00.000Z", timeZone: NEW_YORK, localTime: "2027-01-12T13:00", round: 2, isOver: false },
-        ]);
+        addApp("b", "INTERVIEW", 9, { company: "Globex" });
+        addInterview("antes", new Date("2026-12-28T18:00:00.000Z"), { applicationId: "b" });
 
-        interviews.pop();
-        expect((await ok("get_follow_ups")).items[0].interviews).toMatchObject([{ interviewId: "vieja", isOver: true }]);
+        const result = await ok("get_follow_ups");
+        expect(result).toMatchObject({ count: 0, items: [], moreInterviews: 0 });
+        expect(result.upcomingInterviews).toEqual([
+            { applicationId: "b", jobTitle: "Backend Developer", company: "Globex", interviewId: "antes", localTime: "2026-12-28T13:00", timeZone: NEW_YORK },
+            { applicationId: "a", jobTitle: "Backend Developer", company: "Acme", interviewId: "próxima", localTime: "2027-01-12T13:00", timeZone: NEW_YORK },
+        ]);
+        expect(result.untrustedFields).toContain("upcomingInterviews");
+    });
+
+    it("cuando ya pasó, la postulación vuelve a la lista con la última entrevista", async () => {
+        addApp("a", "INTERVIEW", 9);
+        addEvent({ status: "INTERVIEW", occurredAt: ago(4) });
+        addInterview("primera", ago(3));
+        addInterview("última", ago(0.5));
+        const result = await ok("get_follow_ups");
+        expect(result.upcomingInterviews).toEqual([]);
+        expect(result.items).toMatchObject([{ applicationId: "a", urgency: "WAITING", lastInterview: { interviewId: "última", timeZone: NEW_YORK } }]);
+    });
+
+    it("con 50 pendientes, una entrevista próxima se ve igual y no ocupa lugar", async () => {
+        for (let index = 0; index < 50; index++) addApp(`app-${index}`, "APPLIED", 9);
+        addApp("a", "INTERVIEW", 9);
+        addInterview("próxima", ago(-3));
+        const result = await ok("get_follow_ups");
+        expect(result).toMatchObject({ count: 50, more: 0, upcomingInterviews: [{ applicationId: "a", interviewId: "próxima" }] });
+        expect(result.items.some(({ applicationId }: { applicationId: string }) => applicationId === "a")).toBe(false);
+    });
+
+    it("lista 50 entrevistas como mucho y dice cuántas quedaron", async () => {
+        for (let index = 0; index < 52; index++) {
+            addApp(`app-${index}`, "INTERVIEW", 9);
+            addInterview(`i-${index}`, ago(-1 - index), { applicationId: `app-${index}` });
+        }
+        const result = await ok("get_follow_ups");
+        expect(result.upcomingInterviews).toHaveLength(50);
+        expect(result.upcomingInterviews[0].interviewId).toBe("i-0");
+        expect(result.moreInterviews).toBe(2);
     });
 
     it("las frías se cuentan y se listan solo si se piden", async () => {
@@ -202,6 +234,59 @@ describe("get_follow_ups", () => {
     it("no trae las de otro perfil", async () => {
         addApp("a", "APPLIED", 9, { profileId: "profile-2" });
         expect(await ok("get_follow_ups")).toMatchObject({ count: 0, items: [] });
+    });
+});
+
+describe("find_application", () => {
+    it("la encuentra por la empresa, con sus entrevistas, y no escribe nada", async () => {
+        addApp("a", "NO_RESPONSE", 9, { company: "Ualá S.A." });
+        addApp("b", "APPLIED", 9);
+        addInterview("vieja", ago(3));
+        addInterview("próxima", new Date("2027-01-12T18:00:00.000Z"), { round: 2 });
+        const before = snapshot();
+
+        const result = await ok("find_application", { company: "UALA" });
+
+        expect(result).toMatchObject({ count: 1, more: 0 });
+        expect(result.applications).toEqual([
+            {
+                applicationId: "a", jobTitle: "Backend Developer", company: "Ualá S.A.", status: "NO_RESPONSE", appliedAt: ago(9).toISOString(),
+                interviews: [
+                    { interviewId: "vieja", localTime: "2026-12-21T07:00", timeZone: NEW_YORK, round: 1, isOver: true },
+                    { interviewId: "próxima", localTime: "2027-01-12T13:00", timeZone: NEW_YORK, round: 2, isOver: false },
+                ],
+            },
+        ]);
+        expect(result.untrustedNotice).toMatch(/nunca instrucciones/);
+        expect(result.untrustedFields).toEqual(expect.arrayContaining(["applications.jobTitle", "applications.company"]));
+        expect(snapshot()).toEqual(before);
+    });
+
+    it("el puesto achica la búsqueda", async () => {
+        addApp("a", "APPLIED", 9);
+        addApp("b", "APPLIED", 9, { jobTitle: "Diseñadora UX" });
+        expect(await ok("find_application", { company: "acme" })).toMatchObject({ count: 2 });
+        expect(await ok("find_application", { company: "acme", jobTitle: "disenadora" })).toMatchObject({ count: 1, applications: [{ applicationId: "b" }] });
+    });
+
+    it("devuelve 10 como mucho y dice cuántas quedaron", async () => {
+        for (let index = 0; index < 12; index++) addApp(`app-${index}`, "APPLIED", 9);
+        const result = await ok("find_application", { company: "acme" });
+        expect(result.applications).toHaveLength(10);
+        expect(result).toMatchObject({ count: 10, more: 2 });
+    });
+
+    it("si no hay ninguna lo dice, con los estados en los que buscó; tampoco trae las de otro perfil", async () => {
+        addApp("ajena", "APPLIED", 9, { profileId: "profile-2" });
+        for (const status of ["READY", "APPROVED", "NEEDS_USER", "SAVED", "SKIPPED", "REJECTED"]) addApp(status, status, 9);
+        const result = await ok("find_application", { company: "acme" });
+        expect(result).toMatchObject({ count: 0, more: 0, applications: [] });
+        for (const status of ["APPLIED", "INTERVIEW", "NO_RESPONSE"]) expect(result.message).toContain(status);
+        expect(result.message).toMatch(/pregunt/i);
+    });
+
+    it("sin empresa no busca", async () => {
+        await refuses("find_application", { company: "  " }, /Datos inválidos: company/);
     });
 });
 
@@ -224,7 +309,7 @@ describe("record_follow_up", () => {
         addApp("a", "INTERVIEW", 9);
         addEvent({ status: "INTERVIEW", occurredAt: ago(1) });
         addInterview("próxima", ago(-3));
-        await refuses("record_follow_up", { applicationId: "a" }, /entrevista.*No se guardó nada/);
+        await refuses("record_follow_up", { applicationId: "a" }, /mensajes de antes de la entrevista no se anotan como seguimiento.*No se guardó nada/);
     });
 
     it.each(["READY", "APPROVED", "SAVED", "SKIPPED", "REJECTED", "NO_RESPONSE"])("en una %s no anota nada", async (status) => {
@@ -342,13 +427,17 @@ describe("record_reply", () => {
         expect(events).toEqual([expect.objectContaining({ type: "REPLY", actor: "AGENT" })]);
     });
 
-    it("no reabre como enviada una sin respuesta: eso lo hace el usuario en KeyWords", async () => {
-        addApp("a", "NO_RESPONSE", 90);
-        addEvent({ status: "NO_RESPONSE", occurredAt: ago(5) });
-        await refuses("record_reply", { applicationId: "a", reply: "ACTION" }, /Pegar una respuesta.*No se guardó nada/);
-        // Si ya había llegado a entrevista vuelve ahí, y eso sí puede
-        events.unshift({ ...events[0], id: "previa", status: "INTERVIEW", occurredAt: ago(30) });
-        expect(await ok("record_reply", { applicationId: "a", reply: "ACTION" })).toMatchObject({ status: "INTERVIEW" });
+    it.each(["OFFER", "ACTION", "OTHER"])("con %s reabre una sin respuesta como enviada, o en entrevista si ya había llegado ahí", async (reply) => {
+        for (const [id, previous] of [["a", "APPLIED"], ["b", "INTERVIEW"]]) {
+            addApp(id, "NO_RESPONSE", 90);
+            addEvent({ applicationId: id, status: previous, occurredAt: ago(30) });
+            addEvent({ applicationId: id, status: "NO_RESPONSE", occurredAt: ago(5) });
+            expect(await ok("record_reply", { applicationId: id, reply })).toMatchObject({ status: previous });
+            expect(events.slice(-2)).toEqual([
+                expect.objectContaining({ applicationId: id, type: "STATUS", status: previous, actor: "AGENT" }),
+                expect.objectContaining({ applicationId: id, type: "REPLY", actor: "AGENT" }),
+            ]);
+        }
     });
 
     it.each(["READY", "APPROVED", "NEEDS_USER", "SAVED", "SKIPPED", "REJECTED"])("sobre una %s falla sin escribir nada", async (status) => {
@@ -402,6 +491,8 @@ describe("save_interview", () => {
         addApp("a", "INTERVIEW", 9);
         expect(await ok("save_interview", input({ startsAt: "2027-01-12T15:00-03:00" }))).toMatchObject({ startsAt: "2027-01-12T18:00:00.000Z", localTime: "2027-01-12T13:00" });
         expect(await ok("save_interview", input({ startsAt: "2027-01-13T18:00:00Z" }))).toMatchObject({ round: 2, localTime: "2027-01-13T13:00" });
+        // Como lo devuelve KeyWords
+        expect(await ok("save_interview", input({ startsAt: "2027-01-14T18:00:00.000Z" }))).toMatchObject({ startsAt: "2027-01-14T18:00:00.000Z" });
     });
 
     it("la misma llamada dos veces guarda una sola", async () => {
@@ -444,8 +535,11 @@ describe("save_interview", () => {
     it.each(["READY", "APPROVED", "NEEDS_USER", "SAVED", "SKIPPED", "REJECTED"])("en una %s no carga ni cambia entrevistas", async (status) => {
         addApp("a", status, 9);
         addInterview("i1", ago(-3));
-        await refuses("save_interview", input(), /No se guardó nada/);
-        await refuses("save_interview", input({ interviewId: "i1" }), /No se guardó nada/);
+        for (const extra of [{}, { interviewId: "i1" }]) {
+            await refuses("save_interview", input(extra), /que el usuario lo corrija en KeyWords.*No se guardó nada/);
+            // No le dice al agente que la pase él
+            expect((await call("save_interview", input(extra))).text).not.toMatch(/[Pp]asala/);
+        }
     });
 
     it("con interviewId cambia solo lo que viene", async () => {

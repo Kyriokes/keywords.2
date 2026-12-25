@@ -112,16 +112,10 @@ export async function saveReply(
                 return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo } };
             }
         }
-        const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
-        if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
+        const canMove = !to || (actor === "AGENT" ? canTransition("AGENT_REPLY", status, to) : canUserTransition(application, to));
+        if (!isAwaitingReply(status) || !canMove) {
+            const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
             return { ok: false, code: "INVALID_STATUS", message: `La postulación está en "${label}": ahí no se anotan respuestas.` };
-        }
-        if (to && actor === "AGENT" && !canTransition("AGENT_REPLY", status, to)) {
-            return {
-                ok: false,
-                code: "INVALID_TRANSITION",
-                message: `La postulación está en "${label}" y con esa respuesta vuelve a "${STATUS_LABELS[to]}": eso lo hace el usuario en KeyWords, en "Para seguir", con "Pegar una respuesta".`,
-            };
         }
         if (note && !(await hasStorageFor(tx, profileId, textBytes(note)))) {
             return { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
