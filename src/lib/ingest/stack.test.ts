@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { requirementsSection } from "./stack";
+import { isTechnologyCategory } from "@/lib/keywords/categories";
+import { matchText, type AliasIndex } from "@/lib/keywords/core";
+import { loadSeed } from "../../../prisma/dictionary/seed-data";
+import bumeranDetail from "./fixtures/bumeran-detail.json";
+import { REQUIREMENT_POSTINGS } from "./fixtures/requirementPostings";
+import { htmlToText } from "./html";
+import { requirementsSection, splitRequirements } from "./stack";
 
 describe("requirementsSection", () => {
     it("devuelve lo que sigue al encabezado de requisitos", () => {
@@ -20,5 +26,147 @@ describe("requirementsSection", () => {
     it("corta la sección a un largo razonable", () => {
         const section = requirementsSection(`Requirements ${"x".repeat(5_000)}`);
         expect(section.length).toBe(1_500);
+    });
+});
+
+// El diccionario de verdad, para comparar tecnologías y no pedazos de texto
+const seed = loadSeed();
+const index: AliasIndex = new Map(
+    seed.flatMap((entry) => entry.aliases.map((alias) => [alias.aliasText, { keywordId: entry.name, exactText: alias.exactText }] as const))
+);
+const technologies = new Set(seed.filter((entry) => isTechnologyCategory(entry.category)).map((entry) => entry.name));
+const techIn = (text: string) => Array.from(matchText(text, index).keys()).filter((name) => technologies.has(name));
+
+/** Las tecnologías de cada lado. Una que está en los dos cuenta como obligatoria. */
+function split(description: string) {
+    const sections = splitRequirements(description);
+    const required = techIn(sections.required).sort();
+    return { required, preferred: techIn(sections.preferred).filter((name) => !required.includes(name)).sort() };
+}
+
+describe("splitRequirements", () => {
+    it("separa Requirements de Nice to have, y termina en el encabezado que sigue", () => {
+        const text = "About us\nWe love Rust.\n\nRequirements\n- React\n- Node.js\n\nNice to have\n- Docker\n\nBenefits\n- AWS training";
+        expect(split(text)).toEqual({ required: ["Node.js", "React"], preferred: ["Docker"] });
+    });
+
+    it.each(["Deseables", "Se valora", "Plus", "Deseable:", "SE VALORARÁ:", "**Sumaría puntos**", "## Nice-to-have", "Conocimientos deseables", "No excluyente",
+        "Nos encantaría que además", "Será un plus si contás con:", "What will set you apart", "Bonus points if you have:"])(
+        'después de "Requisitos excluyentes", %j abre los deseables',
+        (heading) => {
+            expect(split(`Requisitos excluyentes\n• Java\n• SQL\n\n${heading}\n• Docker\n\nQué ofrecemos\n• Python`)).toEqual({
+                required: ["Java", "SQL"],
+                preferred: ["Docker"],
+            });
+        }
+    );
+
+    it.each([
+        "Requisitos", "REQUISITOS:", "## Requisitos", "**Requisitos:**", "Requisitos excluyentes:", "¿Qué buscamos?", "Perfil buscado", "• **Requisitos**",
+        "✅ Requisitos", "Requirements", "Minimum qualifications", "What you’ll need:", "What we're looking for", "Who you are", "Must have:", "Must-haves",
+        "What you'll need to succeed", "Your experience includes:", "Para esta posición es importante que tengas:", "¿Qué esperamos de vos?",
+    ])("%j es un encabezado de requisitos", (heading) => {
+        expect(split(`Go y Rust\n\n${heading}\n- Java\n- SQL`)).toEqual({ required: ["Java", "SQL"], preferred: [] });
+    });
+
+    it.each(["Beneficios", "Qué ofrecemos", "Ofrecemos:", "About us", "**Benefits & perks**", "What we offer", "Sobre Acme", "Responsibilities:", "Our stack",
+        "Who we are", "¿Por qué Acme?", "What's in it for you", "Se ofrece:", "Working conditions", "Proceso de selección"])(
+        "%j cierra la sección",
+        (heading) => {
+            expect(split(`Requisitos\n- Java\n\n${heading}\n- Python`).required).toEqual(["Java"]);
+        }
+    );
+
+    it.each([
+        "Kafka is a plus", "Kafka is a plus.", "Kafka (nice to have)", "Nice to have: Kafka", "Kafka deseable", "Se valora experiencia en Kafka",
+        "Kafka sumaría puntos", "Ideal si conocés Kafka", "Kafka (no excluyente)", "Kafka preferred but not required", "Kafka, not required",
+        "Kafka no es excluyente", "Bonus points if you know Kafka",
+    ])("adentro de los requisitos, %j es deseable", (line) => {
+        expect(split(`Requirements\n- Java\n- ${line}\n- SQL\n`)).toEqual({ required: ["Java", "SQL"], preferred: ["Apache Kafka"] });
+    });
+
+    it.each(["Kafka (excluyente)", "Excluyente: Kafka", "Kafka is a must", "Must have Kafka", "Kafka required", "Kafka imprescindible"])(
+        "adentro de los deseables, %j es obligatoria",
+        (line) => {
+            expect(split(`Deseables\n- Java\n- ${line}\n- SQL\n`)).toEqual({ required: ["Apache Kafka"], preferred: ["Java", "SQL"] });
+        }
+    );
+
+    it("en un renglón con las dos cosas, cada tecnología queda de su lado", () => {
+        const line = (text: string) => split(`Requisitos\n- ${text}`);
+        expect(line("React required, Vue.js is a plus")).toEqual({ required: ["React"], preferred: ["Vue.js"] });
+        expect(line("Experiencia en Java, se valora Kotlin")).toEqual({ required: ["Java"], preferred: ["Kotlin"] });
+        expect(line("Java, SQL (Docker deseable)")).toEqual({ required: ["Java", "SQL"], preferred: ["Docker"] });
+        expect(line("React (ideally Next.js), Node.js")).toEqual({ required: ["Node.js", "React"], preferred: ["Next.js"] });
+        expect(line("Java (excluyente), Kotlin (deseable)")).toEqual({ required: ["Java"], preferred: ["Kotlin"] });
+    });
+
+    it("lo que se pide sin experiencia, o cuando haga falta, no es una marca de obligatorio", () => {
+        expect(split("Nice to have\n- Docker, no experience required\n- Python as required").required).toEqual([]);
+    });
+
+    it("las frases comunes que dicen must have o requirements no son encabezados", () => {
+        for (const text of [
+            "You will gather requirements and write Python.\nWe use Go.",
+            "Must have skills are great, and our team uses Python every day.\nWe use Go.",
+            "Los requisitos de los clientes se cargan en Jira.\nUsamos Go.",
+            "Requirements gathering with Python\nWe use Go.",
+        ]) {
+            expect(splitRequirements(text), text).toEqual({ required: "", preferred: "" });
+        }
+    });
+
+    it("sin encabezados, las dos quedan vacías aunque algo sume puntos", () => {
+        expect(splitRequirements("Usamos React y Node.js. Docker es un plus.")).toEqual({ required: "", preferred: "" });
+        expect(splitRequirements("")).toEqual({ required: "", preferred: "" });
+    });
+
+    it("un encabezado que mezcla las dos cosas no decide: solo cuentan los renglones marcados", () => {
+        expect(split("Requisitos excluyentes y deseables\n- Java (excluyente)\n- SQL\n- Docker (deseable)")).toEqual({ required: ["Java"], preferred: ["Docker"] });
+    });
+
+    it("un título que no se reconoce cierra la sección si presenta otra lista, y un tema no", () => {
+        expect(split("Requirements\n- Java\n\nThe extras\n- Python").required).toEqual(["Java"]);
+        expect(split("Requirements\n- Java\n\nDatabases\n- SQL").required).toEqual(["Java", "SQL"]);
+        expect(split("## Requirements\n### Core platform\n- Java\n## Core platform\n- SQL").required).toEqual(["Java"]);
+    });
+
+    it("un renglón de la lista partido en dos no es un título", () => {
+        expect(split("Requirements\n- Experience with Java and\nSpring Boot\n- SQL").required).toEqual(["Java", "SQL", "Spring Boot"]);
+    });
+
+    it("dos renglones que no estaban juntos no arman una tecnología nueva", () => {
+        expect(split("Requirements\n- React\n- Docker is a plus\n- Native speaker").required).toEqual(["React"]);
+    });
+
+    it("lee la descripción guardada de un aviso de Bumeran", () => {
+        const { required, preferred } = splitRequirements(htmlToText(bumeranDetail.aviso.descripcion));
+        expect(required).toContain("Experiencia previa en roles de ventas");
+        expect(required).not.toContain("Resumen del Puesto");
+        expect(preferred).toBe("");
+    });
+
+    it.each(REQUIREMENT_POSTINGS.map((posting) => [posting.name, posting] as const))("aviso inventado, %s", (_name, posting) => {
+        expect(split(posting.text)).toEqual({ required: [...posting.required].sort(), preferred: [...posting.preferred].sort() });
+    });
+
+    it("con textos hostiles de 40.000 caracteres el tiempo crece con el largo, no con su cuadrado", () => {
+        const pieces = [
+            "Requirements\n", "\n", " ", ". ", "(", ")", ";", ":", "- ", "**", "#", "¿", "a", "plus ", "Kafka is a plus ", "no ", "not ", "required ",
+            "deseable, ", "Nice to have: ", "se valora (", "Requisitos: a. ", "excluyente; deseable (", "e.g. ", "- \n", "What you ", "• Requisitos:\n",
+            "x\n\n- a\n", "( deseable a", "; deseable a", "! A", "a - ",
+        ];
+        const best = (text: string) => Math.min(...[0, 1, 2].map(() => {
+            const start = performance.now();
+            splitRequirements(text);
+            return performance.now() - start;
+        }));
+        for (const piece of pieces) {
+            const text = `Requisitos\n- ${piece.repeat(Math.ceil(40_000 / piece.length))}`.slice(0, 40_000);
+            const full = best(text);
+            // Rápido no hay nada que mirar, y ahí la proporción es puro ruido
+            if (full < 100) continue;
+            expect(full / best(text.slice(0, 20_000)), `${JSON.stringify(piece)}: ${Math.round(full)} ms`).toBeLessThan(3);
+        }
     });
 });

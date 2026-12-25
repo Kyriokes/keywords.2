@@ -295,3 +295,9 @@ SOFTWARE.
 - **Origen:** https://github.com/career-ops-hq/career-ops, `liveness-api.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`.
 - **Licencia:** MIT. El aviso completo es el de "career-ops: qué se considera oculto y frases en inglés", más arriba: es el mismo proyecto.
 - **Qué se cambió:** se tomaron, reescritas en TypeScript, las formas de los links y las reglas de Greenhouse, Lever, Ashby, Workable y SmartRecruiters. Acá un 404 vale solo con el texto de ese portal y sin redirección, el de Lever se confirma además en la página de la oferta, se prueba también la otra escritura de la empresa y los ids se validan con más detalle.
+
+## Requisitos obligatorios y deseables (`src/lib/ingest/requirementLabels.ts` y `stack.ts`)
+
+- **Origen:** https://github.com/career-ops-hq/career-ops, `jd-skill-gap.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`.
+- **Licencia:** MIT. El aviso completo es el de "career-ops: qué se considera oculto y frases en inglés", más arriba: es el mismo proyecto.
+- **Qué se cambió:** se tomaron la idea de repartir los requisitos en dos clases, cuándo un título desconocido cierra la sección y parte de los encabezados en inglés y castellano. El recorrido está escrito de nuevo: el encabezado se reconoce por todas sus palabras, las marcas ("excluyente", "is a plus") reparten un mismo renglón, y las tecnologías las reconoce el diccionario de KeyWords.
