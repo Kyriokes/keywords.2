@@ -177,6 +177,17 @@ describe("transiciones del agente con una respuesta de la empresa (record_reply)
 });
 
 describe("transitionPatch", () => {
+    it("entrar a la cola, aprobarla o descartarla borra desde cuándo faltaba la publicación: se vuelve a contar de cero", () => {
+        for (const status of ["SAVED", "SKIPPED", "NEEDS_USER", "READY"]) {
+            for (const to of ["READY", "APPROVED", "SKIPPED"] as const) {
+                expect(transitionPatch({ status, appliedAt: null }, to), `${status} → ${to}`).toMatchObject({ linkMissedAt: null });
+            }
+        }
+        for (const to of ["SAVED", "NEEDS_USER", "APPLIED"] as const) {
+            expect(transitionPatch({ status: "APPROVED", appliedAt: null }, to), to).not.toHaveProperty("linkMissedAt");
+        }
+    });
+
     it("al pasar a enviada pone la fecha de envío si faltaba", () => {
         expect(transitionPatch({ status: "NEEDS_USER", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED", appliedAt: NOW });
     });

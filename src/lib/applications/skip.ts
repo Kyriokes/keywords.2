@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { Prisma } from "@prisma/client";
 import prisma from "@/lib/prisma";
 import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
@@ -82,12 +83,14 @@ export async function learnFromSkip(
  * Descarta ofertas guardando el motivo y aprende de él: un descarte por tecnología o por empresa
  * crea la preferencia para que la búsqueda no las traiga más (o la sugerencia, con `origin` SUGGESTED;
  * ahí `learned` trae lo sugerido). Solo toca ofertas del perfil que estén en uno de los estados permitidos.
+ * `unchanged` es lo que además tiene que seguir igual al escribir, si el descarte se decidió con datos leídos antes.
  */
 export async function skipApplications(
     profileId: string,
     items: SkipInput[],
     allowedStatuses: readonly string[],
-    origin: LearnOrigin = "LEARNED"
+    origin: LearnOrigin = "LEARNED",
+    unchanged: Prisma.JobApplicationWhereInput = {}
 ): Promise<SkipResult> {
     const byId = new Map(items.map((item) => [item.id, item]));
     if (byId.size === 0) return { skipped: [], learned: [] };
@@ -104,7 +107,7 @@ export async function skipApplications(
         // La escritura repite el filtro: entre la lectura y este punto el agente pudo registrarla como enviada,
         // y descartarla ahí pisaba una postulación hecha (y aprendía a evitar esa empresa)
         const { count } = await prisma.jobApplication.updateMany({
-            where: { id: application.id, profileId, status: { in: [...allowedStatuses] } },
+            where: { ...unchanged, id: application.id, profileId, status: { in: [...allowedStatuses] } },
             data: skipData(application.notes, input),
         });
         if (count !== 1) continue;

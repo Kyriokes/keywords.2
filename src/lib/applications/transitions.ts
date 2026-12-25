@@ -134,6 +134,7 @@ export interface TransitionPatch {
     skipReason?: null;
     skipDetail?: null;
     approvedBy?: ApprovalOrigin | null;
+    linkMissedAt?: null;
 }
 
 /**
@@ -144,6 +145,8 @@ export interface TransitionPatch {
  * - sale de descartada: el motivo y el detalle del descarte ya no corresponden;
  * - aprobada: queda anotado quién aprobó (`opts.approvedBy`; sin origen declarado, nadie);
  * - en la cola, guardada o descartada: ya no está aprobada, se borra quién la había aprobado;
+ * - en la cola, aprobada o descartada: si la publicación faltaba, se vuelve a contar de cero. Una que se reabre no
+ *   se cierra por una falta de antes;
  * - de enviada a guardada (corrección de un error): conserva la fecha de envío y quién aprobó; si no tenía
  *   fecha se anota ahora, para que la guardada no pueda volver a la cola.
  * Enviada, trabada, entrevista, rechazada y sin respuesta conservan quién aprobó lo que se envió.
@@ -161,6 +164,7 @@ export function transitionPatch(
         patch.skipReason = null;
         patch.skipDetail = null;
     }
+    if (to === "READY" || to === "APPROVED" || to === "SKIPPED") patch.linkMissedAt = null;
     if (to === "APPROVED") patch.approvedBy = opts.approvedBy ?? null;
     if (to === "SAVED" && SENT_STATUSES.includes(from.status)) {
         if (!from.appliedAt) patch.appliedAt = opts.now ?? new Date();

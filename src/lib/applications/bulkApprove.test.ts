@@ -16,7 +16,7 @@ describe("approveReadyByScore", () => {
 
         expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
             where: { id: { in: ["a", "b"] }, profileId: "profile-1", status: "READY", score: { gte: 55 } },
-            data: { status: "APPROVED", appliedAt: null, approvedBy: "USER" },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "USER", linkMissedAt: null },
         });
         // No hay una lectura previa cuyo resultado pueda quedar viejo
         expect(db.jobApplication.findMany).not.toHaveBeenCalled();

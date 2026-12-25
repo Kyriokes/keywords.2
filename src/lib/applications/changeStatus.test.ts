@@ -135,7 +135,7 @@ describe("changeApplicationStatus", () => {
 
         await changeApplicationStatus("profile-1", "app-1", "APPROVED");
 
-        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "APPROVED", appliedAt: null, approvedBy: "USER" });
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "APPROVED", appliedAt: null, approvedBy: "USER", linkMissedAt: null });
     });
 
     it("devolver una aprobada a la cola borra quién la aprobó", async () => {
@@ -143,7 +143,7 @@ describe("changeApplicationStatus", () => {
 
         await changeApplicationStatus("profile-1", "app-1", "READY");
 
-        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "READY", appliedAt: null, approvedBy: null });
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "READY", appliedAt: null, approvedBy: null, linkMissedAt: null });
     });
 
     it("sacar una oferta de descartadas limpia el motivo y el detalle del descarte", async () => {

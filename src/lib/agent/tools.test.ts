@@ -255,6 +255,7 @@ describe("agentTools", () => {
             data: {
                 status: "SKIPPED",
                 approvedBy: null,
+                linkMissedAt: null,
                 skipReason: "TECH",
                 skipDetail: "Go",
                 notes: "Remoto\nEl usuario la descartó en el chat\nDescartada: Tecnología que no tenés (Go)",
@@ -944,7 +945,7 @@ describe("agentTools", () => {
         expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
             // La escritura repite el estado (por aprobar o trabada) y deja anotado que aprobó el agente
             where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
-            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT", linkMissedAt: null },
         });
         expect(skip.skipApplications).toHaveBeenCalledWith("profile-1", [{ id: "app-2" }], ["READY", "APPROVED", "NEEDS_USER"], "SUGGESTED");
         // La carta se genera cuando el formulario la pide (prepare_cover_letter), no al aprobar
@@ -967,7 +968,7 @@ describe("agentTools", () => {
         expect(db.jobApplication.updateMany).toHaveBeenCalledWith({
             // La escritura repite el estado (por aprobar o trabada) y deja anotado que aprobó el agente
             where: { id: { in: ["app-1"] }, profileId: "profile-1", status: { in: ["READY", "NEEDS_USER"] } },
-            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT" },
+            data: { status: "APPROVED", appliedAt: null, approvedBy: "AGENT", linkMissedAt: null },
         });
         expect(JSON.parse(result.text)).toEqual({
             approved: 1, skipped: 1, learned: [], suggested: [], notFound: ["app-otro-perfil"], warnings: [warning],
@@ -1114,8 +1115,12 @@ describe("agentTools", () => {
         await callTool("record_result", { id: "app-1", status: "NEEDS_USER", formUrl: "https://jobs.lever.co/acme/123/apply" });
         await callTool("record_result", { id: "app-1", status: "NEEDS_USER", formUrl: "https://acme.com/careers/1/apply" });
 
-        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://jobs.lever.co/acme/123/apply" });
-        expect(db.jobApplication.updateMany.mock.calls[1][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://acme.com/careers/1/apply" });
+        // Con otro link, que faltara el anterior no dice nada
+        expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://jobs.lever.co/acme/123/apply", linkMissedAt: null });
+        expect(db.jobApplication.updateMany.mock.calls[1][0].data).toEqual({ status: "NEEDS_USER", applyUrl: "https://acme.com/careers/1/apply", linkMissedAt: null });
+
+        await callTool("record_result", { id: "app-1", status: "NEEDS_USER", notes: "Pide CAPTCHA" });
+        expect(db.jobApplication.updateMany.mock.calls[2][0].data).not.toHaveProperty("linkMissedAt");
     });
 
     it("si el formulario real está en un portal manual, la oferta deja de figurar como formulario del agente", async () => {
@@ -1129,6 +1134,7 @@ describe("agentTools", () => {
         expect(db.jobApplication.updateMany.mock.calls[0][0].data).toEqual({
             status: "NEEDS_USER",
             applyUrl: "https://www.linkedin.com/jobs/view/1/",
+            linkMissedAt: null,
             applyMode: "UNSUPPORTED",
         });
     });

@@ -38,6 +38,8 @@ describe("skipApplications", () => {
             data: {
                 status: "SKIPPED",
                 approvedBy: null,
+                // Si el usuario la devuelve a la cola, la falta que la cerró no cuenta
+                linkMissedAt: null,
                 skipReason: "TECH",
                 skipDetail: "php",
                 notes: "Remoto · match 63%\nDescartada: Tecnología que no tenés (php)",
@@ -51,6 +53,18 @@ describe("skipApplications", () => {
             note: expect.stringContaining("Descartaste Ready (Full Stack (Node + PHP)) el "),
         });
         expect(result).toEqual({ skipped: ["app-1"], learned: [{ kind: "AVOID_TECH", value: "PHP" }] });
+    });
+
+    it("con `unchanged` la escritura exige además que la oferta siga como se la leyó", async () => {
+        db.jobApplication.findMany.mockResolvedValue([{ id: "app-1", company: "Ready", jobTitle: "Dev", notes: null }]);
+        db.jobApplication.updateMany.mockResolvedValue({ count: 0 });
+
+        const result = await skipApplications("profile-1", [{ id: "app-1", reason: "CLOSED" }], QUEUE, "LEARNED", { applyUrl: "https://x.com/1" });
+
+        expect(db.jobApplication.updateMany.mock.calls[0][0].where).toEqual({
+            applyUrl: "https://x.com/1", id: "app-1", profileId: "profile-1", status: { in: QUEUE },
+        });
+        expect(result.skipped).toEqual([]);
     });
 
     it("un descarte por empresa aprende la empresa de la oferta cuando no viene el detalle", async () => {
@@ -178,6 +192,7 @@ describe("skipData y learnFromSkip (para quien escribe el descarte dentro de su 
         expect(skipData("Remoto", { reason: "LANGUAGE", detail: "  alemán " })).toEqual({
             status: "SKIPPED",
             approvedBy: null,
+            linkMissedAt: null,
             skipReason: "LANGUAGE",
             skipDetail: "alemán",
             notes: "Remoto\nDescartada: Pide otro idioma (alemán)",

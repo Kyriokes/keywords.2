@@ -639,7 +639,8 @@ const recordResult = defineTool({
                     ...(input.status === "SKIPPED" ? skipData(notes, input) : reported.length ? { notes } : {}),
                     // El formulario real permite sugerir seguir a esa empresa en su ATS. Si está en un portal
                     // manual, la oferta deja de figurar como formulario que completa el agente
-                    ...(newApplyUrl ? { applyUrl: newApplyUrl } : {}),
+                    // Si la publicación faltaba, era con el link anterior: con este se vuelve a contar
+                    ...(newApplyUrl ? { applyUrl: newApplyUrl, linkMissedAt: null } : {}),
                     ...(newApplyUrl && applyModeForUrl(newApplyUrl) === "UNSUPPORTED" ? { applyMode: "UNSUPPORTED" } : {}),
                     ...(variant ? { cvVariantId: variant.id } : {}),
                 },
