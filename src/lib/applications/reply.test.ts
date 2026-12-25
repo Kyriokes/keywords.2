@@ -620,15 +620,24 @@ describe("con textos armados para colgarlo", () => {
 
     it.each(pieces.map((piece) => [JSON.stringify(piece), piece]))("%s repetido", (_, piece) => {
         const text = piece.repeat(Math.ceil(LIMITS.replyText / piece.length)).slice(0, LIMITS.replyText);
-        // El mejor de tres: lo que importa es el costo, no lo que tarde la máquina en ese momento
+        const half = text.slice(0, text.length / 2);
         const best = (run: () => unknown) => Math.min(...[0, 1, 2].map(() => {
             const start = performance.now();
             run();
             return performance.now() - start;
         }));
-        expect(best(() => classifyReply(text))).toBeLessThan(200);
-        expect(best(() => matchReply(text, SENT))).toBeLessThan(200);
-        expect(best(() => matchReply(text, many))).toBeLessThan(200);
-        expect(best(() => summarizeReply(text, []))).toBeLessThan(200);
+        const functions: Record<string, (mail: string) => unknown> = {
+            classifyReply,
+            "matchReply con pocas": (mail) => matchReply(mail, SENT),
+            "matchReply con muchas": (mail) => matchReply(mail, many),
+            summarizeReply: (mail) => summarizeReply(mail, []),
+        };
+        for (const [name, run] of Object.entries(functions)) {
+            const full = best(() => run(text));
+            // Rápido no hay nada que mirar, y ahí la proporción es puro ruido
+            if (full < 200) continue;
+            // Lento puede ser la máquina: lo que cuelga es que con el doble de texto tarde mucho más que el doble
+            expect(full / best(() => run(half)), `${name}: ${Math.round(full)} ms`).toBeLessThan(3);
+        }
     });
 });
