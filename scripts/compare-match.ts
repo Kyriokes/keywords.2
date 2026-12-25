@@ -123,9 +123,13 @@ async function run() {
 const isConnectionError = (error: unknown) =>
     error instanceof Prisma.PrismaClientInitializationError || (error instanceof Prisma.PrismaClientKnownRequestError && error.code.startsWith("P1"));
 
+/** A la base le falta una tabla (P2021) o una columna (P2022): es otra base, o no tiene aplicadas las migraciones. */
+const isMissingSchema = (error: unknown) => error instanceof Prisma.PrismaClientKnownRequestError && ["P2021", "P2022"].includes(error.code);
+
 run().catch((error) => {
     if (error instanceof UsageError) console.error(error.message);
     else if (isConnectionError(error)) console.error("No se pudo conectar a la base: revisá DATABASE_URL (en .env) y que la base esté prendida.");
+    else if (isMissingSchema(error)) console.error("A esa base le faltan tablas o columnas de la app: revisá que DATABASE_URL sea la correcta y que tenga aplicadas las migraciones.");
     else console.error(error);
     process.exitCode = 1;
 });
