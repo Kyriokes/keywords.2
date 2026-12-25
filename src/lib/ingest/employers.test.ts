@@ -114,9 +114,12 @@ describe("otherSpelling", () => {
         expect(await other("lever:Twin")).toBe("twin");
     });
 
-    it("null si no figura, si es la misma o si hay más de una distinta", async () => {
-        expect(await other("lever:nadie")).toBeNull();
-        expect(await other("ashby:DeepL")).toBeNull();
-        expect(await other("lever:TWIN")).toBeNull();
+    it("null si no figura o si es la misma: no hay otra", async () => {
+        expect(await otherSpelling(parseAtsBoard("lever:nadie")!)).toBeNull();
+        expect(await otherSpelling(parseAtsBoard("ashby:DeepL")!)).toBeNull();
+    });
+
+    it("undefined si hay más de una distinta: no se sabe cuál es", async () => {
+        expect(await otherSpelling(parseAtsBoard("lever:TWIN")!)).toBeUndefined();
     });
 });

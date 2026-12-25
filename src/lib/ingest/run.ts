@@ -15,7 +15,7 @@ import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/pre
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import type { TitleInterest } from "./ats/hiringroom";
 import { companyKey as companyKeyOf } from "./company";
-import { CHECK_TIMEOUT_MS, OPEN_STATUSES, closeDeadPostings } from "./closeDead";
+import { OPEN_STATUSES } from "./closeDead";
 import { canonicalBoard, employerName, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
@@ -59,7 +59,7 @@ import {
     type SourceStats,
 } from "./stats";
 import { guardNotes, guardWarnings } from "./postingGuard";
-import { buildNotes } from "./summary";
+import { buildNotes, closedNote } from "./summary";
 
 /**
  * Pedidos compartidos entre los usuarios de una misma búsqueda: cada portal se consulta una
@@ -141,8 +141,6 @@ const MIN_REQUIRED_STACK = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Ventana en la que una oferta de la misma empresa y el mismo título cuenta como repetida. */
 const DUPLICATE_WINDOW_DAYS = 45;
-/** Lo que se deja libre antes del corte del perfil para guardar lo que encontró la última revisión de links. */
-const CLOSE_DEAD_MARGIN_MS = 5_000;
 /** Empresas (ATS) que se consultan a la vez: un usuario puede seguir hasta 30 y cada una es un pedido o más. */
 const BOARD_CONCURRENCY = 5;
 
@@ -220,6 +218,8 @@ export interface SearchRunOptions {
     abortRequests?: boolean;
     /** Cuándo se corta la corrida por tiempo (ms desde 1970), si tiene un tope: las fuentes lentas paran antes. */
     deadline?: number;
+    /** Donde se anotan los ATS que contestaron 429. */
+    throttled?: Set<AtsSource>;
     /** Respuestas de las fuentes guardadas de corridas anteriores: lo que está ahí no se vuelve a pedir y lo que se trae se guarda. */
     listings?: Pick<ListingStore, "get" | "set">;
     /**
@@ -345,6 +345,7 @@ export async function runJobSearch(
     const requests = [
         ...aggregators.map((source) => ({
             label: source,
+            ats: null,
             // Los que buscan por puesto se cachean por lista de puestos; los demás devuelven lo último publicado
             load: () =>
                 listingOf(source, SEARCH_BY_TERM_SOURCES.has(source) ? `${source}|${terms.join("|")}` : source, async () =>
@@ -353,7 +354,7 @@ export async function runJobSearch(
                         : { jobs: await fetchAggregator(source, terms, requestSignal), openIds: null }
                 ),
         })),
-        ...boards.map((board) => ({ label: board.key, load: () => boardListing(board) })),
+        ...boards.map((board) => ({ label: board.key, ats: board.source, load: () => boardListing(board) })),
     ];
     if (requests.length === 0) return finish("No hay fuentes activas.");
 
@@ -368,7 +369,8 @@ export async function runJobSearch(
             // Una corrida cortada no empieza consultas nuevas. Va antes de tocar el caché de la corrida: un pedido
             // rechazado por este corte no tiene que quedarle a los otros perfiles que lo comparten
             opts.signal?.throwIfAborted();
-            const { jobs, openIds, warning } = await request.load();
+            const { jobs, openIds, warning, throttled } = await request.load();
+            if (throttled && request.ats) opts.throttled?.add(request.ats);
             if (warning) {
                 stats.error = warning;
                 stats.partial = true;
@@ -380,6 +382,7 @@ export async function runJobSearch(
             const message = error instanceof Error ? error.message : String(error);
             stats.error = message;
             if (error instanceof HttpError && error.status === 404) stats.notFound = true;
+            if (error instanceof HttpError && error.status === 429 && request.ats) opts.throttled?.add(request.ats);
             result.errors.push(`${request.label}: ${message}`);
             return [];
         }
@@ -799,14 +802,6 @@ export async function runJobSearch(
     );
 }
 
-/** La frase del resumen sobre las cerradas; va siempre al final. */
-function closedNote(closed: number): string {
-    if (closed === 0) return "";
-    return closed === 1
-        ? " 1 oferta que seguías ya no está publicada y se descartó."
-        : ` ${closed} ofertas que seguías ya no están publicadas y se descartaron.`;
-}
-
 /**
  * Lo que la búsqueda anterior anotó de cada board, leído con cuidado: viene de una columna JSON. La anterior es la
  * última que llegó a consultar alguna fuente: una corrida que se cortó o falló queda guardada sin fuentes y no dice
@@ -903,10 +898,10 @@ export async function runAndRecord(
     settings: SearchSettingsInput,
     cache?: FetchCache,
     trigger: RunTrigger = "CRON",
-    opts: { signal?: AbortSignal; deadline?: number } = {}
+    opts: Pick<SearchRunOptions, "signal" | "deadline" | "throttled"> = {}
 ): Promise<SearchRunResult> {
     const startedAt = Date.now();
-    const result = await runJobSearch(profileId, settings, cache, { signal: opts.signal, deadline: opts.deadline });
+    const result = await runJobSearch(profileId, settings, cache, opts);
     // Si el tope venció en el último paso, el cron ya la dio por cortada y lo dejó anotado: no se pisa con el resumen
     opts.signal?.throwIfAborted();
     const durationMs = Date.now() - startedAt;
@@ -925,26 +920,10 @@ export async function runAndRecord(
     return result;
 }
 
-/**
- * Con la búsqueda ya guardada, revisa las ofertas de la cola que no son de las empresas que se acaban de leer, en el
- * tiempo que le quede al perfil. Las que cierra se suman a la cuenta de cerradas del resumen.
- */
-async function closeDeadAfterSearch(profileId: string, result: SearchRunResult, deadline: number, signal: AbortSignal): Promise<void> {
-    const left = deadline - CLOSE_DEAD_MARGIN_MS - Date.now();
-    if (left < CHECK_TIMEOUT_MS) return;
-    const closed = await closeDeadPostings(profileId, {
-        signal: AbortSignal.any([signal, AbortSignal.timeout(left)]),
-        reviewedBoards: result.reviewedBoards,
-    });
-    if (closed === 0) return;
-    const search = result.summary.slice(0, result.summary.length - closedNote(result.closed).length);
-    await prisma.jobSearchSettings.update({
-        where: { profileId },
-        data: { lastResult: search + closedNote(result.closed + closed) },
-    });
-}
-
-export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { status: "SKIPPED" | "TIMEOUT" | "FAILED" };
+/** `summary` es el resumen que quedó guardado; con `closed` y `reviewedBoards` sigue la revisión de ./closeDead.ts. */
+export type ScheduledSearchOutcome =
+    | ({ status: "DONE" } & Pick<SearchRunResult, "created" | "closed" | "summary" | "reviewedBoards">)
+    | { status: "SKIPPED" | "TIMEOUT" | "FAILED" };
 
 /**
  * La búsqueda de un perfil dentro del cron. Nunca tira: un perfil que falla no frena a los demás.
@@ -956,11 +935,13 @@ export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { sta
  *
  * `timeoutMs` es el tope del perfil: pasado ese tiempo se lo suelta y la búsqueda colgada deja de escribir.
  * La corrida que se corta o falla también queda en las estadísticas (saveFailedSearchRun), con lo que pasó.
+ * En `throttled` se anotan los ATS que contestaron 429, termine bien o no.
  */
 export async function runScheduledSearch(
     settings: SearchSettingsInput & { profileId: string; lastRunAt: Date | null },
     cache: FetchCache,
-    timeoutMs: number
+    timeoutMs: number,
+    throttled?: Set<AtsSource>
 ): Promise<ScheduledSearchOutcome> {
     const { profileId } = settings;
     try {
@@ -988,16 +969,13 @@ export async function runScheduledSearch(
             reject(error);
         }, timeoutMs);
     });
-    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline });
+    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline, throttled });
     // Si se la suelta por tiempo, cuando termine (cortada) nadie la espera: que no quede como error sin atender
     run.catch(() => undefined);
     try {
         const result = await Promise.race([run, timeout]);
-        // La búsqueda ya terminó y quedó guardada: lo que pase acá no la cambia
-        await Promise.race([closeDeadAfterSearch(profileId, result, deadline, controller.signal), timeout]).catch((error) =>
-            console.error(`Dead postings not closed for ${profileId}:`, error)
-        );
-        return { status: "DONE", created: result.created };
+        const { created, closed, summary, reviewedBoards } = result;
+        return { status: "DONE", created, closed, summary, reviewedBoards };
     } catch (error) {
         console.error(`Job search failed for ${profileId}:`, error);
         // La fecha ya se movió con la reserva: que el resultado viejo no quede como si fuera de hoy

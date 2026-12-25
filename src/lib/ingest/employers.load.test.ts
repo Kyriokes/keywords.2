@@ -14,6 +14,9 @@ describe("directorio que no carga", () => {
     it("canonicalBoard devuelve la empresa como está", async () => {
         const board = parseAtsBoard("ashby:deepl")!;
         expect(await canonicalBoard(board)).toEqual(board);
-        expect(await otherSpelling(board)).toBeNull();
+    });
+
+    it("otherSpelling dice que no se sabe, que no es lo mismo que no haya otra", async () => {
+        expect(await otherSpelling(parseAtsBoard("ashby:deepl")!)).toBeUndefined();
     });
 });

@@ -142,15 +142,16 @@ export async function canonicalBoard(board: AtsBoard): Promise<AtsBoard> {
 }
 
 /**
- * La otra escritura que tiene el directorio para esta empresa, para reintentar cuando la guardada da 404: null si no
- * figura, si es la misma, si hay más de una distinta o si el directorio no carga.
+ * La otra escritura que tiene el directorio para esta empresa, para reintentar cuando la guardada da 404. null: no hay
+ * otra. undefined: no se puede saber, porque hay más de una distinta o el directorio no carga.
  */
-export async function otherSpelling(board: AtsBoard): Promise<AtsBoard | null> {
+export async function otherSpelling(board: AtsBoard): Promise<AtsBoard | null | undefined> {
     try {
         const others = ((await loadDirectory()).spellings.get(board.key) ?? []).filter((known) => known !== board.board);
+        if (others.length > 1) return undefined;
         return others.length === 1 ? { ...board, board: others[0] } : null;
     } catch (error) {
         console.error("No se pudo leer el directorio de empresas", error);
-        return null;
+        return undefined;
     }
 }

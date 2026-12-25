@@ -7,7 +7,9 @@ vi.mock("./employers", () => ({ otherSpelling }));
 
 // Respuestas reales del 2026-12-25, recortadas (la de una oferta abierta de Workable no se pudo ver)
 import real from "./fixtures/liveness.json";
-import { checkPosting, inspectPosting, postingRefFromUrl, postingRefOf, type PostingRef } from "./liveness";
+import { checkPosting as checkPostings, inspectPosting, postingRefFromUrl, postingRefsOf, type PostingRef } from "./liveness";
+
+const checkPosting = (ref: PostingRef, signal?: AbortSignal) => checkPostings([ref], signal);
 
 const LEVER_ID = "09e6f66a-5061-456d-a067-9161ed365d60";
 const ASHBY_ID = "d3bc1ced-3ce4-4086-a050-555055dbb1ff";
@@ -100,13 +102,26 @@ describe("postingRefFromUrl", () => {
         expect(postingRefFromUrl(`https://boards.greenhouse.io/acme/jobs/1?x=${"a".repeat(5_000)}`)).toBeNull();
     });
 
-    it("de una oferta vale el formulario y, si no dice cuál es, la publicación", () => {
+    describe("los avisos de una oferta", () => {
         const lever = `https://jobs.lever.co/acme/${LEVER_ID}`;
         const greenhouse = "https://boards.greenhouse.io/acme/jobs/1";
-        expect(postingRefOf({ applyUrl: lever, link: greenhouse })?.source).toBe("lever");
-        expect(postingRefOf({ applyUrl: "https://acme.com/form", link: greenhouse })?.source).toBe("greenhouse");
-        expect(postingRefOf({ applyUrl: null, link: greenhouse })?.source).toBe("greenhouse");
-        expect(postingRefOf({ applyUrl: null, link: null })).toBeNull();
+        const sources = (offer: { applyUrl: string | null; link: string | null }) => postingRefsOf(offer).map(({ source }) => source);
+
+        it("la publicación vale sola únicamente si no hay formulario", () => {
+            expect(sources({ applyUrl: null, link: greenhouse })).toEqual(["greenhouse"]);
+            expect(sources({ applyUrl: null, link: null })).toEqual([]);
+            // El formulario está en un sitio al que no se le puede preguntar: puede seguir abierto
+            expect(sources({ applyUrl: "https://acme.com/form", link: greenhouse })).toEqual([]);
+            expect(sources({ applyUrl: "", link: greenhouse })).toEqual([]);
+        });
+
+        it("si los dos links dicen avisos distintos, cuentan los dos", () => {
+            expect(sources({ applyUrl: lever, link: greenhouse })).toEqual(["lever", "greenhouse"]);
+            expect(sources({ applyUrl: `${lever}/apply`, link: lever })).toEqual(["lever"]);
+            expect(sources({ applyUrl: lever, link: "https://remotive.com/1" })).toEqual(["lever"]);
+            // Otra escritura puede ser otra empresa: ante la duda, tienen que faltar las dos
+            expect(sources({ applyUrl: lever, link: lever.replace("acme", "Acme") })).toEqual(["lever", "lever"]);
+        });
     });
 });
 
@@ -166,11 +181,40 @@ describe("checkPosting", () => {
         await expect(checkPosting(ref, AbortSignal.abort())).resolves.toBe("UNKNOWN");
     });
 
-    it.each([404, 410])("Greenhouse y Workable: %s es cerrada", async (status) => {
+    it.each([404, 410])("Greenhouse y Workable: un %s que dice que no está es cerrada", async (status) => {
         answers[GREENHOUSE_API] = { ...real.greenhouseGone, status };
         answers[WORKABLE_API] = { ...real.workableGone, status };
         await expect(checkPosting(GREENHOUSE)).resolves.toBe("CLOSED");
         await expect(checkPosting(WORKABLE)).resolves.toBe("CLOSED");
+    });
+
+    describe("un 404 cualquiera no es prueba", () => {
+        const PROOFS: [string, PostingRef, string, { status: number; body: string }][] = [
+            ["greenhouse", GREENHOUSE, GREENHOUSE_API, real.greenhouseGone],
+            ["lever", LEVER, LEVER_API, real.leverGone],
+            ["workable", WORKABLE, WORKABLE_API, real.workableGone],
+        ];
+        beforeEach(() => {
+            answers[LEVER_PAGE] = { status: 404 };
+        });
+
+        it.each(PROOFS)("%s: solo vale con el texto del portal", async (_name, ref, url, gone) => {
+            answers[url] = gone;
+            await expect(checkPosting(ref)).resolves.toBe("CLOSED");
+            const others = ["", "Not Found", "<html>404</html>", "{}", "null", '{"error":"Route not found"}', `${gone.body} ${"x".repeat(5_000)}`, `<p>${gone.body}</p>`];
+            for (const status of [404, 410]) {
+                for (const body of others) {
+                    answers[url] = { status, body };
+                    await expect(checkPosting(ref), `${status} ${body.slice(0, 40)}`).resolves.toBe("UNKNOWN");
+                }
+            }
+        });
+
+        it.each(PROOFS)("%s: no vale si vino de una redirección", async (_name, ref, url, gone) => {
+            answers[url] = { status: 301, location: "/mudado" };
+            answers[new URL("/mudado", url).href] = gone;
+            await expect(checkPosting(ref)).resolves.toBe("UNKNOWN");
+        });
     });
 
     it("una respuesta que habla de otra publicación no dice nada", async () => {
@@ -185,8 +229,8 @@ describe("checkPosting", () => {
             answers[LEVER_API] = real.leverGone;
         });
 
-        it.each([404, 410])("cerrada si la página también da %s", async (status) => {
-            answers[LEVER_PAGE] = { status };
+        it("cerrada si la página también da 404", async () => {
+            answers[LEVER_PAGE] = { status: 404 };
             await expect(checkPosting(LEVER)).resolves.toBe("CLOSED");
             expect(asked()).toEqual([LEVER_API, LEVER_PAGE]);
         });
@@ -197,7 +241,8 @@ describe("checkPosting", () => {
         });
 
         it("si la página no se puede leer o manda a otro dominio, no se sabe", async () => {
-            for (const answer of [{ status: 403 }, { status: 429 }, { status: 503 }, { status: 302, location: "https://acme.com/404" }, new TypeError("x")]) {
+            answers["https://jobs.lever.co/inicio"] = { status: 404 };
+            for (const answer of [{ status: 403 }, { status: 410 }, { status: 429 }, { status: 503 }, { status: 302, location: "/inicio" }, { status: 302, location: "https://acme.com/404" }, new TypeError("x")]) {
                 answers[LEVER_PAGE] = answer;
                 await expect(checkPosting(LEVER)).resolves.toBe("UNKNOWN");
             }
@@ -237,6 +282,11 @@ describe("checkPosting", () => {
             await expect(checkPosting(typed)).resolves.toBe("CLOSED");
             // Con la del directorio, la página sigue abierta: es un aviso confidencial
             answers[LEVER_PAGE] = { body: "<h1>Dev</h1>" };
+            await expect(checkPosting(typed)).resolves.toBe("UNKNOWN");
+        });
+
+        it("si no se puede saber si hay otra escritura, no está cerrada", async () => {
+            otherSpelling.mockResolvedValue(undefined);
             await expect(checkPosting(typed)).resolves.toBe("UNKNOWN");
         });
 
@@ -288,7 +338,37 @@ describe("checkPosting", () => {
     });
 });
 
+describe("checkPosting de una oferta con dos avisos", () => {
+    it("cerrada solo si lo están los dos", async () => {
+        const open = { body: real.greenhouseOpen };
+        const doubt = { status: 503 };
+        const cases: [Answer, Answer, string][] = [
+            [real.workableGone, real.greenhouseGone, "CLOSED"],
+            [real.workableGone, open, "OPEN"],
+            [real.workableGone, doubt, "UNKNOWN"],
+            [doubt, real.greenhouseGone, "UNKNOWN"],
+            [{ body: { state: "published" } }, real.greenhouseGone, "OPEN"],
+        ];
+        for (const [workable, greenhouse, liveness] of cases) {
+            answers = { [WORKABLE_API]: workable, [GREENHOUSE_API]: greenhouse };
+            await expect(checkPostings([WORKABLE, GREENHOUSE])).resolves.toBe(liveness);
+        }
+        await expect(checkPostings([])).resolves.toBe("UNKNOWN");
+    });
+});
+
 describe("inspectPosting", () => {
+    it("sin pedidos disponibles no pregunta, tampoco por la otra escritura", async () => {
+        let left = 1;
+        const takeRequest = () => left-- > 0;
+        otherSpelling.mockImplementation(async (board) => ({ ...board, board: "Acme" }));
+        answers[WORKABLE_API] = real.workableGone;
+        await expect(inspectPosting(WORKABLE, { takeRequest })).resolves.toEqual({ liveness: "UNKNOWN", throttled: true });
+        expect(asked()).toEqual([WORKABLE_API]);
+        await expect(inspectPosting(WORKABLE, { takeRequest })).resolves.toEqual({ liveness: "UNKNOWN", throttled: true });
+        expect(asked()).toEqual([WORKABLE_API]);
+    });
+
     it("avisa si el portal pidió que se le pida menos", async () => {
         answers[WORKABLE_API] = real.workableThrottled;
         await expect(inspectPosting(WORKABLE)).resolves.toEqual({ liveness: "UNKNOWN", throttled: true });

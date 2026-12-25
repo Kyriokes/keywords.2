@@ -38,3 +38,15 @@ export function buildNotes(input: NotesInput, now: Date = new Date()): string {
         .filter(Boolean)
         .join(" · ");
 }
+
+/** La frase del resumen de la búsqueda sobre las ofertas cerradas; va siempre al final. */
+export function closedNote(closed: number): string {
+    if (closed === 0) return "";
+    return closed === 1
+        ? " 1 oferta que seguías ya no está publicada y se descartó."
+        : ` ${closed} ofertas que seguías ya no están publicadas y se descartaron.`;
+}
+
+/** El resumen de una búsqueda que contaba `closed` cerradas, con `more` que se cerraron después. */
+export const withMoreClosed = (summary: string, closed: number, more: number) =>
+    summary.slice(0, summary.length - closedNote(closed).length) + closedNote(closed + more);

@@ -15,7 +15,7 @@ import { allowedSources, canTransition, transitionPatch } from "@/lib/applicatio
 import { WRITING_GUIDE } from "@/lib/applications/voice";
 import { companyCapWarnings } from "@/lib/ingest/companyCap";
 import { findCoverage } from "@/lib/ingest/coverageLookup";
-import { checkPosting, postingRefOf } from "@/lib/ingest/liveness";
+import { checkPosting, postingRefsOf } from "@/lib/ingest/liveness";
 import { offerWarnings, visibleText, type GuardKind } from "@/lib/ingest/postingGuard";
 import { runSavedSearch } from "@/lib/ingest/run";
 import { loadSearchSettings, updateSearchRules } from "@/lib/ingest/settings";
@@ -266,11 +266,11 @@ const getApplication = defineTool({
         const jobDescription = visibleText(application.jobDescription);
         const truncated = jobDescription.length > DESCRIPTION_PREVIEW;
         const formUrl = application.applyUrl ?? application.link;
-        const postingRef = (REVIEWABLE_STATUSES as readonly string[]).includes(application.status) ? postingRefOf(application) : null;
+        const postingRefs = (REVIEWABLE_STATUSES as readonly string[]).includes(application.status) ? postingRefsOf(application) : [];
         // La carta sale de acá igual que de prepare_cover_letter: con lo que la revisión encuentra en ella
         const [letterReview, posting] = await Promise.all([
             application.coverLetter ? reviewCoverLetterForApplication(ctx.profileId, application.id) : null,
-            postingRef ? checkPosting(postingRef, AbortSignal.timeout(POSTING_CHECK_MS)) : "UNKNOWN",
+            postingRefs.length ? checkPosting(postingRefs, AbortSignal.timeout(POSTING_CHECK_MS)) : "UNKNOWN",
         ]);
         return {
             untrustedNotice: UNTRUSTED_NOTICE,

@@ -1,14 +1,18 @@
 import "server-only";
 
 import prisma from "@/lib/prisma";
+import { CHECK_TIMEOUT_MS, closeDeadPostings, type SearchedProfile } from "./closeDead";
 import { runScheduledSearch, type FetchCache } from "./run";
 import { SEARCH_SETTINGS_SELECT } from "./settings";
-import { mapLimit } from "./sources";
+import { mapLimit, type AtsSource } from "./sources";
+import { withMoreClosed } from "./summary";
 
 // La búsqueda automática de todos los perfiles que la activaron, dentro de una corrida del cron.
 
 /** Margen antes del límite de la función (maxDuration de la ruta): los que no entran van primero en la próxima corrida. */
 export const TIME_BUDGET_MS = 240_000;
+/** Hasta cuándo se revisan las ofertas que ya no están publicadas: lo que falta hasta maxDuration es para terminar. */
+export const REVIEW_UNTIL_MS = 270_000;
 /** Tope de un perfil: uno solo no se puede llevar todo el tiempo de los demás. */
 export const PROFILE_TIMEOUT_MS = 90_000;
 /** Con menos que esto no se empieza otro perfil: se lo cortaría por la mitad. */
@@ -42,15 +46,24 @@ export interface DueSearchesResult {
     skipped: number;
     /** Los que no llegaron a empezar porque se acabó el tiempo: quedan primeros para la próxima corrida. */
     left: number;
+    /** Ofertas que se cerraron después de las búsquedas porque ya no están publicadas, entre todos. */
+    closed: number;
+}
+
+/** Una búsqueda que terminó bien, con el resumen que quedó guardado y las cerradas que ya cuenta. */
+interface Searched extends SearchedProfile {
+    summary: string;
+    closed: number;
 }
 
 /**
  * Busca para todos los perfiles a los que les toca, primero a los que hace más que no se buscan y de a
  * PROFILE_CONCURRENCY a la vez, hasta que se acaba el tiempo de la corrida. Deja en el log cuántos se procesaron
- * del total: si quedaron perfiles afuera o alguno no terminó, como advertencia.
+ * del total: si quedaron perfiles afuera o alguno no terminó, como advertencia. Cuando terminaron todas las búsquedas
+ * revisa, en el tiempo que queda, las ofertas que ya no están publicadas (closeDeadAfterSearches).
  */
 export async function runDueSearches(
-    opts: { budgetMs?: number; profileTimeoutMs?: number; minProfileMs?: number; concurrency?: number } = {}
+    opts: { budgetMs?: number; profileTimeoutMs?: number; minProfileMs?: number; concurrency?: number; reviewUntilMs?: number } = {}
 ): Promise<DueSearchesResult> {
     const budgetMs = opts.budgetMs ?? TIME_BUDGET_MS;
     const profileTimeoutMs = opts.profileTimeoutMs ?? PROFILE_TIMEOUT_MS;
@@ -66,7 +79,9 @@ export async function runDueSearches(
 
     // Los pedidos a los portales se comparten: los perfiles que corren a la vez esperan el mismo pedido
     const cache: FetchCache = new Map();
-    const result: DueSearchesResult = { total: pending.length, processed: 0, created: 0, failed: 0, timedOut: 0, skipped: 0, left: 0 };
+    const result: DueSearchesResult = { total: pending.length, processed: 0, created: 0, failed: 0, timedOut: 0, skipped: 0, left: 0, closed: 0 };
+    const searched: Searched[] = [];
+    const throttled = new Set<AtsSource>();
 
     await mapLimit(pending, opts.concurrency ?? PROFILE_CONCURRENCY, async (settings) => {
         const remaining = budgetMs - (Date.now() - started);
@@ -76,7 +91,7 @@ export async function runDueSearches(
             return;
         }
         // Cada perfil reserva su corrida antes de buscar y tiene su propio tope (ver runScheduledSearch)
-        const outcome = await runScheduledSearch(settings, cache, Math.min(profileTimeoutMs, remaining)).catch((error) => {
+        const outcome = await runScheduledSearch(settings, cache, Math.min(profileTimeoutMs, remaining), throttled).catch((error) => {
             // No debería tirar nunca; si pasa, que no se lleve puestos a los demás perfiles
             console.error(`Job search crashed for ${settings.profileId}:`, error);
             return { status: "FAILED" as const };
@@ -86,8 +101,11 @@ export async function runDueSearches(
             return;
         }
         result.processed++;
-        if (outcome.status === "DONE") result.created += outcome.created;
-        else result.failed++;
+        if (outcome.status === "DONE") {
+            const { created, closed, summary, reviewedBoards } = outcome;
+            result.created += created;
+            searched.push({ profileId: settings.profileId, closed, summary, reviewedBoards });
+        } else result.failed++;
         if (outcome.status === "TIMEOUT") result.timedOut++;
     });
 
@@ -100,5 +118,36 @@ export async function runDueSearches(
     if (result.left || result.failed) console.warn(summary);
     else console.log(summary);
 
+    result.closed = await closeDeadAfterSearches(searched, throttled, (opts.reviewUntilMs ?? REVIEW_UNTIL_MS) - (Date.now() - started));
     return result;
+}
+
+/**
+ * La segunda pasada del cron: con las búsquedas ya guardadas, cierra las ofertas que ya no están publicadas en los `left`
+ * ms que quedan y suma las que cerró al resumen de su perfil. Va aparte de las búsquedas porque el cuidado con cada portal
+ * (no insistir después de un 429, repartir los pedidos) es entre todos los perfiles. Nunca tira. Devuelve cuántas cerró.
+ */
+async function closeDeadAfterSearches(searched: Searched[], throttled: Set<AtsSource>, left: number): Promise<number> {
+    if (searched.length === 0) return 0;
+    if (left < CHECK_TIMEOUT_MS) {
+        console.warn("No quedó tiempo para revisar las ofertas que ya no están publicadas.");
+        return 0;
+    }
+    let total = 0;
+    try {
+        const closedNow = await closeDeadPostings(searched, { signal: AbortSignal.timeout(left), throttled });
+        for (const { profileId, summary, closed } of searched) {
+            const more = closedNow.get(profileId) ?? 0;
+            if (more === 0) continue;
+            total += more;
+            // Solo si sigue siendo el de esta búsqueda: el usuario pudo buscar de nuevo mientras tanto
+            await prisma.jobSearchSettings
+                .updateMany({ where: { profileId, lastResult: summary }, data: { lastResult: withMoreClosed(summary, closed, more) } })
+                .catch((error) => console.error(`Closed postings not added to the summary of ${profileId}:`, error));
+        }
+        console.log(`Ofertas que ya no están publicadas: se cerraron ${total} entre ${searched.length} perfiles.`);
+    } catch (error) {
+        console.error("Dead postings not closed:", error);
+    }
+    return total;
 }

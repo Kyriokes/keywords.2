@@ -205,7 +205,7 @@ model JobApplication {
   skipDetail String? // Qué lo motivó: la tecnología, la empresa o la frase ("Go", "alemán")
   approvedBy String? // Quién la aprobó: USER, AGENT o AUTO; valores en src/lib/applications/status.ts (APPROVAL_ORIGINS)
 
-  // Si la oferta sigue publicada (src/lib/ingest/closeDead.ts). Se escriben con SQL directo, para no mover updatedAt
+  // Si la oferta sigue publicada (src/lib/ingest/closeDead.ts). La revisión las escribe con SQL directo, para no mover updatedAt
   linkCheckedAt DateTime? // Última vez que se le preguntó al portal
   linkMissedAt  DateTime? // Desde cuándo falta; se cierra si vuelve a faltar 12 horas después
 

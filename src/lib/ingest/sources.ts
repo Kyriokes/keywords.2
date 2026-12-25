@@ -632,11 +632,18 @@ function redirectTarget(from: string, location: string | null): string {
     return target.href;
 }
 
+/** Tope de lo que se lee de un 404 o un 410: alcanza para el aviso corto de una API; el de una página web no interesa. */
+const MAX_GONE_BYTES = 1_000;
+
 /** El portal contestó, pero con un error: `status` dice cuál sin tener que leer el mensaje. */
 export class HttpError extends Error {
     constructor(
         readonly status: number,
-        message: string
+        message: string,
+        /** Lo que dice la respuesta, solo en un 404 o un 410 y si es corta; si no, "". */
+        readonly body = "",
+        /** Contestó otra dirección que la que se pidió. */
+        readonly redirected = false
     ) {
         super(message);
     }
@@ -657,8 +664,10 @@ async function fetchSameSite(url: string, headers: Record<string, string>, abort
         const post = body === undefined ? {} : { method: "POST", body };
         const response = await fetch(current, { ...post, headers, signal, cache: "no-store", redirect: "manual" });
         if (!REDIRECT_STATUSES.has(response.status)) {
-            if (!response.ok) throw new HttpError(response.status, `${response.status} ${response.statusText} (${url})`);
-            return response;
+            if (response.ok) return response;
+            const gone = response.status === 404 || response.status === 410;
+            const said = gone ? await readBody(response, MAX_GONE_BYTES, url).catch(() => "") : "";
+            throw new HttpError(response.status, `${response.status} ${response.statusText} (${url})`, said, hops > 0);
         }
         await response.body?.cancel().catch(() => undefined);
         if (hops >= MAX_REDIRECTS) throw new Error(`Demasiadas redirecciones (${url})`);
@@ -847,6 +856,8 @@ export interface AtsListing {
     openIds: string[] | null;
     /** La fuente no pudo leer todo: las ofertas que trae valen, y esto se anota como su problema. */
     warning?: string;
+    /** El portal contestó 429 a una parte del pedido: conviene no pedirle más por un rato. */
+    throttled?: boolean;
     /** Lo que faltó fue solo por tiempo: no se comparte con otras búsquedas ni se guarda. */
     outOfTime?: boolean;
 }
@@ -939,8 +950,12 @@ export async function fetchAtsBoard(source: AtsSource, board: string, abort?: Ab
                 .filter((id): id is string => !!id)
                 .slice(0, SMARTRECRUITERS_MAX_DETAILS);
             // De a pocos: 40 pedidos juntos a la misma API por cada empresa era castigarla
+            let throttled = false;
             const details = await mapLimit(ids, SMARTRECRUITERS_CONCURRENCY, (id) =>
-                getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch(() => null)
+                getJson(`https://api.smartrecruiters.com/v1/companies/${name}/postings/${encodeURIComponent(id)}`).catch((error) => {
+                    if (error instanceof HttpError && error.status === 429) throttled = true;
+                    return null;
+                })
             );
             // Si los detalles faltan porque la búsqueda se cortó, lo que hay está incompleto: no vale como respuesta
             abort?.throwIfAborted();
@@ -955,6 +970,7 @@ export async function fetchAtsBoard(source: AtsSource, board: string, abort?: Ab
             return {
                 jobs: details.flatMap((detail) => parseSmartRecruitersPosting(detail, board) ?? []),
                 openIds: openIdsOf(source, board, postings, total),
+                throttled,
             };
         }
     }

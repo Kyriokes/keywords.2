@@ -406,6 +406,19 @@ describe("sueldo publicado", () => {
 });
 
 describe("Workable y SmartRecruiters", () => {
+    it("SmartRecruiters: avisa si le frenaron los detalles, que faltan sin que falle el pedido", async () => {
+        const detailStatus = async (status: number) => {
+            const answer = (url: string) => (url.includes("?") ? Response.json({ totalFound: 1, content: [{ id: "7" }] }) : new Response("", { status }));
+            vi.stubGlobal("fetch", vi.fn(async (url: string) => answer(url)));
+            const listing = await fetchAtsBoard("smartrecruiters", "Endava");
+            vi.unstubAllGlobals();
+            return listing;
+        };
+
+        expect(await detailStatus(429)).toEqual({ jobs: [], openIds: ["endava:7"], throttled: true });
+        expect(await detailStatus(500)).toEqual({ jobs: [], openIds: ["endava:7"], throttled: false });
+    });
+
     it("Workable: ofertas de la cuenta con sus países y si son remotas", () => {
         const jobs = parseWorkable(
             {
@@ -598,6 +611,19 @@ describe("redirecciones de los portales", () => {
 
         expect(error).toBeInstanceOf(HttpError);
         expect(error).toMatchObject({ status: 404, message: `404 Not Found (${BOARD_URL})` });
+    });
+
+    it("de un 404 o un 410 guarda qué dijo el portal, si es corto, y si vino de una redirección", async () => {
+        const failure = async (...responses: Response[]) => {
+            stubFetch(...responses);
+            return fetchAtsBoard("greenhouse", "acme").catch((caught: unknown) => caught);
+        };
+
+        expect(await failure(new Response("no está", { status: 410 }))).toMatchObject({ status: 410, body: "no está", redirected: false });
+        expect(await failure(redirect("/v2/boards/acme"), new Response("no está", { status: 404 }))).toMatchObject({ body: "no está", redirected: true });
+        // Más que el tope: el pedido falla igual que siempre, sin el texto
+        expect(await failure(new Response("x".repeat(5_000), { status: 404 }))).toMatchObject({ status: 404, body: "" });
+        expect(await failure(new Response("caído", { status: 503 }))).toMatchObject({ status: 503, body: "" });
     });
 
     it("no deja que fetch siga las redirecciones por su cuenta", async () => {

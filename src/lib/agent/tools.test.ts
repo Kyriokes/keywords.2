@@ -621,7 +621,7 @@ describe("agentTools", () => {
                 checkPosting.mockResolvedValue(liveness);
                 expect(await postingOf()).toBe(liveness);
             }
-            expect(checkPosting).toHaveBeenCalledWith({ source: "greenhouse", board: "acme", id: "7" }, expect.any(AbortSignal));
+            expect(checkPosting).toHaveBeenCalledWith([{ source: "greenhouse", board: "acme", id: "7" }], expect.any(AbortSignal));
             expect(timeout).toHaveBeenCalledWith(5_000);
             for (const write of [db.jobApplication.update, db.jobApplication.updateMany, db.$executeRaw, skip.skipApplications]) expect(write).not.toHaveBeenCalled();
             timeout.mockRestore();
@@ -636,6 +636,8 @@ describe("agentTools", () => {
 
         it("si el link no es de un portal al que se le pueda preguntar, no se sabe", async () => {
             expect(await postingOf({ applyUrl: "https://acme.com/form" })).toBe("UNKNOWN");
+            // El aviso cerrado no dice nada del formulario
+            expect(await postingOf({ applyUrl: "https://acme.com/form", link: row.applyUrl })).toBe("UNKNOWN");
             expect(await postingOf({ applyUrl: null, link: null })).toBe("UNKNOWN");
             expect(checkPosting).not.toHaveBeenCalled();
         });

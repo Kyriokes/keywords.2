@@ -109,10 +109,20 @@ export function postingRefFromUrl(url: string): PostingRef | null {
     return { source, board: decodeURIComponent(company) + (hostname === "jobs.eu.lever.co" ? "@eu" : ""), id };
 }
 
-/** La publicación de una oferta: la del formulario y, si ese link no dice cuál es, la de `link`. */
-export function postingRefOf(offer: { applyUrl: string | null; link: string | null }): PostingRef | null {
-    return (offer.applyUrl ? postingRefFromUrl(offer.applyUrl) : null) ?? (offer.link ? postingRefFromUrl(offer.link) : null);
+/**
+ * Los avisos de una oferta: el del formulario y, si `link` dice otro, también ese. Con un formulario que no se sabe de qué
+ * aviso es no hay ninguno: que `link` ya no esté no dice que el formulario se haya cerrado.
+ */
+export function postingRefsOf(offer: { applyUrl: string | null; link: string | null }): PostingRef[] {
+    const posted = offer.link ? postingRefFromUrl(offer.link) : null;
+    if (offer.applyUrl === null) return posted ? [posted] : [];
+    const form = postingRefFromUrl(offer.applyUrl);
+    if (!form) return [];
+    return posted && postingKey(posted) !== postingKey(form) ? [form, posted] : [form];
 }
+
+/** La empresa va como está escrita: hay ATS que distinguen mayúsculas, y dos escrituras pueden ser dos empresas. */
+export const postingKey = ({ source, board, id }: PostingRef) => `${source}:${board}:${id}`;
 
 /** Un link sin "https://" delante: "jobs.lever.co/acme". Un nombre con punto ("booking.com") no lleva barra. */
 const BARE_LINK = /^[a-z0-9-]+(\.[a-z0-9-]+)+\//i;

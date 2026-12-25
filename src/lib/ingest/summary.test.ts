@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildNotes, publishedAgo } from "./summary";
+import { buildNotes, closedNote, publishedAgo, withMoreClosed } from "./summary";
 
 const now = new Date("2026-10-20T15:00:00.000Z");
 
@@ -29,5 +29,14 @@ describe("buildNotes", () => {
     it("sin extras queda como antes", () => {
         expect(buildNotes({ summary: "Remoto", score: 100, missing: [], warnings: [] }, now)).toBe("Remoto · match 100%");
         expect(buildNotes({ summary: "", score: 45, missing: [], warnings: [] }, now)).toBe("match 45%");
+    });
+});
+
+describe("las cerradas en el resumen de la búsqueda", () => {
+    it("se suman en una sola frase, al final", () => {
+        const search = "4 ofertas revisadas, 2 nuevas en la cola.";
+        expect(withMoreClosed(search, 0, 1)).toBe(`${search} 1 oferta que seguías ya no está publicada y se descartó.`);
+        expect(withMoreClosed(search + closedNote(1), 1, 2)).toBe(`${search} 3 ofertas que seguías ya no están publicadas y se descartaron.`);
+        expect(withMoreClosed(search + closedNote(3), 3, 0)).toBe(search + closedNote(3));
     });
 });
