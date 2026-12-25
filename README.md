@@ -133,13 +133,21 @@ pnpm test
 ### 8. Match por requisitos (opcional, apagado)
 El match con el CV cuenta igual todas las tecnologías que nombra el aviso. Con `MATCH_BY_REQUIREMENTS=1` mira primero lo que el aviso exige: si reconoce 3 obligatorias o más, es el porcentaje de esas que están en el CV, y las deseables no restan. Con menos, o si el aviso no separa secciones, sigue contando todas. Con cualquier otro valor o sin la variable, nada cambia.
 
-Antes de encenderlo, mirá qué cambiaría con tus últimas 300 ofertas guardadas. El script solo lee:
+Antes de encenderlo, mirá qué cambiaría con tus últimas 300 ofertas guardadas. El script solo lee. Para que mire tus ofertas de verdad, el `DATABASE_URL` de `.env` tiene que apuntar a la base de producción; con la local compara lo que haya ahí.
+
+En Linux o macOS:
 ```bash
-PROFILE_ID=<id de tu perfil> npx tsx --env-file=.env scripts/compare-match.ts
+EMAIL=<el email de tu cuenta> npx tsx --env-file=.env scripts/compare-match.ts
 ```
+En Windows, con PowerShell:
+```powershell
+$env:EMAIL="<el email de tu cuenta>"; npx tsx --env-file=.env scripts/compare-match.ts
+```
+- En lugar de `EMAIL` se puede pasar `PROFILE_ID`; si están los dos, vale `PROFILE_ID`.
+- Debajo de cada cambio grande dice qué tecnologías leyó como obligatorias y cuáles como deseables: si alguna está mal, ese número no sirve.
 - Encendido, el match mínimo para entrar a la cola usa el número nuevo. Para aprobar sola una oferta tienen que llegar al mínimo los dos, el nuevo y el de siempre.
 - Vale para todos los usuarios y para las ofertas que entren desde ese momento: el match ya guardado no se recalcula.
-- La nota de cada oferta nueva separa "falta" (lo obligatorio) de "deseable", esté encendido o no.
+- La nota de cada oferta nueva separa "falta" (lo obligatorio), "deseable" y "también nombra" (lo que el aviso menciona sin dejar claro si lo exige), esté encendido o no. Si el aviso no separa nada, "falta" lista todo, como siempre.
 - Entre alternativas ("React o Vue") cuentan todas: tener una sola no alcanza para el 100%.
 
 ## 📦 Publicar esta versión
