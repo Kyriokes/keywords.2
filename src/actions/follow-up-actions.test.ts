@@ -253,6 +253,49 @@ describe("recordFollowUp", () => {
         expect(count("a")).toBe(2);
     });
 
+    describe("con algo de la empresa entre los dos", () => {
+        const sent = () => events.filter(({ type }) => type === "FOLLOW_UP").map(({ note }) => note);
+
+        it.each(["OTHER", "INTERVIEW"] as const)("seguimiento, respuesta (%s) y seguimiento: se anotan los dos, cada uno con su nota", async (reply) => {
+            addApp("a", "APPLIED", 9);
+            await recordFollowUp("a", "Pregunté cómo seguía");
+            vi.setSystemTime(NOW.getTime() + 60_000);
+            await recordReply("a", reply);
+            vi.setSystemTime(NOW.getTime() + 120_000);
+
+            expect(await recordFollowUp("a", "Les contesté")).toEqual({ ok: true, data: undefined });
+            expect(sent()).toEqual(["Pregunté cómo seguía", "Les contesté"]);
+            // Y el siguiente clic vuelve a ser el mismo
+            await recordFollowUp("a");
+            expect(sent()).toHaveLength(2);
+        });
+
+        it("también si solo cambió el estado, pero no por lo que pasó antes del primero", async () => {
+            addApp("a", "INTERVIEW", 9);
+            addEvent({ type: "REPLY", createdAt: new Date(NOW.getTime() - 60_000) });
+            await recordFollowUp("a");
+            await recordFollowUp("a");
+            expect(sent()).toHaveLength(1);
+
+            vi.setSystemTime(NOW.getTime() + 60_000);
+            addEvent({ status: "INTERVIEW" });
+            vi.setSystemTime(NOW.getTime() + 120_000);
+            await recordFollowUp("a");
+            expect(sent()).toHaveLength(2);
+        });
+
+        it("si la respuesta se deshizo, es otra vez el mismo clic", async () => {
+            addApp("a", "APPLIED", 9);
+            await recordFollowUp("a");
+            vi.setSystemTime(NOW.getTime() + 60_000);
+            const saved = await recordReply("a", "OTHER");
+            if (!saved.ok) throw new Error(saved.message);
+            await undoReply("a", saved.data.replyId);
+            await recordFollowUp("a");
+            expect(sent()).toHaveLength(1);
+        });
+    });
+
     it("sin la fecha de envío guardada, una entrevista por delante también frena", async () => {
         addApp("a", "INTERVIEW", 9);
         apps[0].appliedAt = null;
