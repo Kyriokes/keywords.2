@@ -130,6 +130,18 @@ pnpm test
 - Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 - Cuando la corrida diaria terminó de buscar para todos los perfiles, en el tiempo que le queda pregunta a Greenhouse, Lever, Workable y SmartRecruiters si las ofertas por aprobar y aprobadas siguen publicadas, se siga o no a la empresa. Descarta las que faltan dos veces con 12 horas o más de diferencia, y las suma al resumen de la búsqueda. Ante la duda no cierra nada. "Buscar ahora" y `search_now` no hacen esta revisión.
 
+### 8. Match por requisitos (opcional, apagado)
+El match con el CV cuenta igual todas las tecnologías que nombra el aviso. Con `MATCH_BY_REQUIREMENTS=1` mira primero lo que el aviso exige: si reconoce 3 obligatorias o más, es el porcentaje de esas que están en el CV, y las deseables no restan. Con menos, o si el aviso no separa secciones, da lo mismo que hoy. Con cualquier otro valor o sin la variable, nada cambia.
+
+Antes de encenderlo, mirá qué cambiaría con tus últimas 300 ofertas guardadas. El script solo lee:
+```bash
+PROFILE_ID=<id de tu perfil> npx tsx --env-file=.env scripts/compare-match.ts
+```
+- Encendido, el match mínimo para entrar a la cola usa el número nuevo. Para aprobar sola una oferta tienen que llegar al mínimo los dos, el nuevo y el de siempre.
+- Vale para todos los usuarios y para las ofertas que entren desde ese momento: el match ya guardado no se recalcula.
+- La nota de cada oferta nueva separa "falta" (lo obligatorio) de "deseable", esté encendido o no.
+- Entre alternativas ("React o Vue") cuentan todas: tener una sola no alcanza para el 100%.
+
 ## 📦 Publicar esta versión
 El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae tres: `20261223120000_application_event` (la tabla `ApplicationEvent`), `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`; además completa la fecha de envío que les falta a postulaciones viejas) y `20261225120000_job_application_link_check` (dos fechas vacías en `JobApplication`, para saber si una oferta sigue publicada). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas; sin la tercera no se puede cargar ninguna oferta (ni a mano, ni desde el agente, ni en la búsqueda, que se corta con la primera que quiere guardar) y el agente no puede leer una oferta ni registrar su resultado. Por eso **las migraciones van antes del deploy**. Las tres solo agregan y completan vacíos, así que el código anterior sigue andando con ellas aplicadas.
 
