@@ -3,7 +3,7 @@ import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { matchText, type AliasIndex } from "@/lib/keywords/core";
 import { loadSeed } from "../../../prisma/dictionary/seed-data";
 import bumeranDetail from "./fixtures/bumeran-detail.json";
-import { REQUIREMENT_LINES } from "./fixtures/requirementLines";
+import { CLOSING_LINES, REQUIREMENT_LINES } from "./fixtures/requirementLines";
 import { REQUIREMENT_POSTINGS } from "./fixtures/requirementPostings";
 import { htmlToText } from "./html";
 import { requirementsSection, splitRequirements } from "./stack";
@@ -133,6 +133,41 @@ describe("splitRequirements", () => {
         ["Java, bonus if you know Kafka", ["Apache Kafka"]],
         ["Kafka isn't required", ["Apache Kafka"]],
         ["Kafka, sin ser excluyente", ["Apache Kafka"]],
+        ["Java, Kafka será valorado", ["Apache Kafka"]],
+        ["Java; Kafka y Docker serán valorados", ["Apache Kafka", "Docker"]],
+        ["Java, Kafka es valorado", ["Apache Kafka"]],
+        ["Java, Kafka no es requisito", ["Apache Kafka"]],
+        ["Java, Kafka will be valued", ["Apache Kafka"]],
+        ["Java, Kafka welcome", ["Apache Kafka"]],
+        ["Java, Kafka is also welcome", ["Apache Kafka"]],
+        ["Java, no hace falta Kafka, SQL", ["Apache Kafka"]],
+        ["Java, Kafka no hace falta", ["Apache Kafka"]],
+        // Lo que no hace falta termina en la coma, y "welcome" también es un saludo
+        ["No es requisito tener título, Java y SQL", []],
+        ["Welcome to our Java team, SQL", []],
+        // Una exigencia al principio de la oración no la anula una marca plural del final
+        ["Must have Java and SQL, Docker and Kafka are nice to have", ["Docker", "Apache Kafka"]],
+        ["Excluyente: Java y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        ["Se requiere Java y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        ["Must know Java and SQL, Docker and Kafka are a plus", ["Docker", "Apache Kafka"]],
+        ["Deben manejar Java y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        ["Imprescindible Java y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        ["Required: Java and SQL, Docker and Kafka are optional", ["Docker", "Apache Kafka"]],
+        ["Expert in Java and SQL, Docker and Kafka are a plus", ["Docker", "Apache Kafka"]],
+        ["Must have Java and SQL and Docker are nice to have", ["Docker"]],
+        ["Java, Spring Boot, Docker and Kubernetes are a plus", ["Java", "Spring Boot", "Docker", "Kubernetes"]],
+        // Si lo de antes de la coma ya cerró su lista con "y", lo del final es otra
+        ["Looking for Java and SQL, Docker and Kafka are a plus", ["Docker", "Apache Kafka"]],
+        ["Buen nivel de Java y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        ["Uso diario de Java, Spring Boot y SQL, Docker y Kafka deseables", ["Docker", "Apache Kafka"]],
+        // "Los últimos" nunca es toda la lista
+        ["Java, SQL, Docker y Kafka (los dos últimos deseables)", ["Docker", "Apache Kafka"]],
+        ["Java, SQL, Docker y Kafka, los últimos dos deseables", ["Docker", "Apache Kafka"]],
+        ["Java, SQL, Docker y Kafka (los últimos deseables)", []],
+        ["Java and SQL (the last two are optional)", []],
+        ["Java, SQL, Docker and Kafka (the last one is a plus)", ["Apache Kafka"]],
+        // Dos pedidos en el último grupo: la marca es del segundo
+        ["Conocimientos sólidos de React y TypeScript y conocimientos de GraphQL y Docker son deseables", ["GraphQL", "Docker"]],
     ])("en los requisitos, de %j solo es deseable %j", (line, preferred) => {
         const result = split(`Requisitos\n- ${line}`);
         expect(result.preferred).toEqual([...preferred].sort());
@@ -177,6 +212,46 @@ describe("splitRequirements", () => {
         expect(split(`**Deseables**\n- Docker\n\n${title}\n- Java\n- SQL`).preferred).toEqual(["Docker"]);
     });
 
+    it.each([
+        ["You will need solid experience with Java and Spring Boot.", []],
+        ["Buscamos alguien con experiencia en Java y Spring Boot.", []],
+        ["Mínimo 3 años de experiencia en Java.", []],
+        ["We're looking for a Java developer.", []],
+        ["Our stack is Java and Kafka.", []],
+        ["En Acme trabajamos con Java.", []],
+        ["Java, Spring Boot y SQL en el día a día", []],
+        // Con marca propia, vale la marca
+        ["Trabajamos con Java y Kafka es un plus.", ["Apache Kafka"]],
+    ])("una oración después de los deseables no sigue siendo deseable: %j", (sentence, own) => {
+        const preferred = ["Docker", "Redis", ...own].sort();
+        for (const text of [`Deseables\n- Docker\n- Redis\n\n${sentence}`, `Deseables\n- Docker\n- Redis\n${sentence}`, `Deseables\nDocker\nRedis\n\n${sentence}`]) {
+            // El último caso, sin viñetas, solo se cierra con lo que se lee como oración
+            if (!/^Deseables\n-/.test(text) && !sentence.endsWith(".")) continue;
+            expect(split(text)).toEqual({ required: [], preferred });
+        }
+        expect(split(htmlToText(`<h3>Deseables</h3><ul><li>Docker</li><li>Redis</li></ul><p>${sentence}</p>`))).toEqual({ required: [], preferred });
+    });
+
+    it("una oración que cierra los deseables no afirma nada de lo que sigue", () => {
+        expect(split("Deseables\n- Docker\n\nEl equipo usa:\n- Java").preferred).toEqual(["Docker"]);
+        expect(split("Deseables\n- Docker\n\nTe vas a sumar a un equipo nuevo.\n- Java").preferred).toEqual(["Docker"]);
+        expect(split("## Deseables\n- Docker\n\n**Buscamos a alguien que sepa Java**\n- Go").preferred).toEqual(["Docker"]);
+        expect(split("Deseables\n- Docker\n\nEs excluyente saber Java.")).toEqual({ required: ["Java"], preferred: ["Docker"] });
+    });
+
+    it.each(["Desarrollo de APIs en Java para clientes de todo el mundo", "Role based in Madrid using Java daily", "El equipo programa en Java", "Java es fundamental"])(
+        "en los deseables sin viñetas, %j se lee como una oración",
+        (sentence) => {
+            expect(split(`Deseables:\nDocker\nRedis\n${sentence}`)).toEqual({ required: [], preferred: ["Docker", "Redis"] });
+        }
+    );
+
+    it("los ítems cortos sin viñeta y los que siguen en otro renglón son de los deseables", () => {
+        expect(split("Deseables\nDocker\nKafka.\n\nConocimientos de Redis").preferred).toEqual(["Apache Kafka", "Docker", "Redis"]);
+        expect(split("Deseables\n- Experiencia con Docker\n  y con Kafka\n- Redis").preferred).toEqual(["Apache Kafka", "Docker", "Redis"]);
+        expect(split("Deseables: Docker. Kafka. Conocimientos de Redis.").preferred).toEqual(["Apache Kafka", "Docker", "Redis"]);
+    });
+
     it("un subtítulo adentro de los deseables no los cierra", () => {
         expect(split("## Deseables\n### Backend\n- Go\n### Frontend\n- React").preferred).toEqual(["Go", "React"]);
         expect(split("Deseables\n\nBackend\n- Go").preferred).toEqual(["Go"]);
@@ -187,7 +262,7 @@ describe("splitRequirements", () => {
         expect(split("Requisitos:\n- Java\n\nNice to have: any of these\n- Kafka\n- Go")).toEqual({ required: ["Java"], preferred: ["Apache Kafka", "Go"] });
     });
 
-    it.each(REQUIREMENT_LINES.map((line) => [line.text, line] as const))("renglón para medir, %j", (_text, line) => {
+    it.each([...REQUIREMENT_LINES, ...CLOSING_LINES].map((line) => [line.text, line] as const))("renglón para medir, %j", (_text, line) => {
         expect(split(line.text)).toEqual({ required: [...line.required].sort(), preferred: [...line.preferred].sort() });
     });
 

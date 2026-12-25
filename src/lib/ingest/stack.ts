@@ -1,6 +1,6 @@
 // Dónde dice la oferta qué pide: la sección de requisitos, y qué de eso es obligatorio. Funciones puras, sin diccionario.
 import { headingKind, opensOtherPart, titleShape, type SectionKind } from "./requirementLabels";
-import { introKind, splitByMarks, startsRequiring, type MarkKind } from "./requirementMarks";
+import { introKind, isStatement, splitByMarks, startsRequiring, type MarkKind } from "./requirementMarks";
 
 /** Encabezados con los que las ofertas presentan los requisitos, en inglés y en castellano. */
 const REQUIREMENTS_HEADING =
@@ -117,6 +117,7 @@ export function splitRequirements(description: string): { required: string; pref
             } else {
                 // "Se requiere experiencia en Java." exige eso; lo que venga después, solo si lo dice
                 if (!line.bullet && startsRequiring(sentence) && (section as Section | null)?.kind !== "required") open("mixed");
+                else if (leavesPreferred(sentence, i, sentence === sentences[0])) open("mixed");
                 if (section) (section as Section).hasBullets ||= line.bullet;
                 add(sentence);
             }
@@ -126,6 +127,23 @@ export function splitRequirements(description: string): { required: string; pref
     /** true si después del renglón viene una lista que es suya, y no la que ya venía. */
     function presentsList(i: number, before: Section | null): boolean {
         return nextIsBullet[i] && (!before?.hasBullets || !lines[i - 1]?.text);
+    }
+
+    /**
+     * true si un renglón sin viñeta ya no es de los deseables ("Buscamos alguien con experiencia en Java."). Después
+     * de una lista con viñetas, cualquiera que no sea la continuación del ítem anterior. En una lista sin viñetas, en
+     * el mismo renglón o con formato de subtítulo de adentro, solo lo que se lee como una oración.
+     */
+    function leavesPreferred(sentence: string, i: number, startsLine: boolean): boolean {
+        const line = lines[i];
+        if (section?.kind !== "preferred" || section.length === 0 || line.bullet) return false;
+        if (!section.hasBullets || isNested(line, section)) return isStatement(sentence);
+        return !(startsLine && lines[i - 1]?.text && /^\p{Ll}/u.test(sentence));
+    }
+
+    /** true si el formato del renglón lo pone como subtítulo adentro de la sección ("###" bajo "##"). */
+    function isNested(line: Line, parent: Section): boolean {
+        return line.rank > parent.rank && line.rank < PLAIN_RANK;
     }
 
     /** Qué abre un título que no es de requisitos: otra parte del aviso, una lista sin clase, o nada (null) si no la cierra. */
@@ -139,8 +157,7 @@ export function splitRequirements(description: string): { required: string; pref
         const presentsNext = section.hasBullets && nextIsBullet[i] && (hasSeparator || !lines[i - 1]?.text || !lines[i + 1]?.text);
         if (section.kind === "preferred") {
             // Ante la duda no sigue siendo deseable. Un subtítulo es de los deseables si va pegado al encabezado o si su formato lo dice
-            const nested = section.length === 0 || (line.rank > section.rank && line.rank < PLAIN_RANK);
-            if (nested) return null;
+            if (section.length === 0 || isNested(line, section)) return null;
             if (shape === "topic") return "mixed";
             return alone && (line.rank < PLAIN_RANK || presentsNext || hasSeparator) ? "other" : null;
         }
