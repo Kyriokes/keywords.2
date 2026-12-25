@@ -32,6 +32,10 @@ describe("findStart", () => {
 
     it("mientras no se toque, la hora leída de la invitación es ese instante exacto, también si se repite", () => {
         expect(findStart("2026-11-01T01:30", NEW_YORK, [second])).toEqual({ at: second, kind: "EXACT" });
+        // Si las dos sirven, vale la primera: la de la invitación va antes que la guardada
+        const first = new Date("2026-11-01T05:30:00.000Z");
+        expect(findStart("2026-11-01T01:30", NEW_YORK, [second, first])).toEqual({ at: second, kind: "EXACT" });
+        expect(findStart("2026-11-01T01:30", NEW_YORK, [first, second])).toEqual({ at: first, kind: "EXACT" });
     });
 
     it("sin un instante conocido, o si se cambió el día, la hora o la zona, vale lo escrito", () => {

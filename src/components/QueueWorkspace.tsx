@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
 import { Textarea } from '@/components/ui/textarea'
-import { createUnsavedRegistry, type UnsavedKind, type UnsavedRegistry, type UnsavedWork } from '@/lib/unsavedWork'
+import { createUnsavedRegistry, WORK_LABELS, type UnsavedRegistry, type UnsavedWork } from '@/lib/unsavedWork'
 import { LoadedAtContext } from '@/lib/useClock'
 
 const UnsavedContext = createContext<UnsavedRegistry | null>(null)
@@ -26,14 +26,6 @@ export function useUnsavedWork(work: UnsavedWork | null): string {
     useEffect(() => registry.track(key, work))
     useEffect(() => () => registry.leave(key), [registry, key])
     return key
-}
-
-const LOST_LABELS: Record<UnsavedKind, string> = {
-    draft: 'el borrador del mensaje',
-    reply: 'el resumen de la respuesta',
-    interview: 'la entrevista que estabas cargando',
-    contact: 'el contacto que estabas cargando',
-    letter: 'la carta de presentación',
 }
 
 interface LostWork {
@@ -59,7 +51,7 @@ function LostWorkNotice({ work, onClose }: { work: UnsavedWork; onClose: () => v
             <p id={titleId} className="flex gap-2 font-medium">
                 <TriangleAlert className="mt-0.5 size-4 shrink-0 text-yellow-600" />
                 <span className="min-w-0 break-words">
-                    Quedó sin guardar {LOST_LABELS[work.kind]}
+                    Quedó sin guardar {WORK_LABELS[work.kind]}
                     {work.name && ` de ${work.name}`}
                 </span>
             </p>
@@ -94,7 +86,7 @@ export function QueueWorkspace({ loadedAt, children }: { loadedAt: string; child
             onLost: (work) => {
                 const id = ++count
                 setLost((current) => [...current, { id, work }])
-                toast.warning(`Quedó sin guardar ${LOST_LABELS[work.kind]}`, {
+                toast.warning(`Quedó sin guardar ${WORK_LABELS[work.kind]}`, {
                     description: 'La postulación cambió mientras escribías. El texto está arriba en esta página.',
                     action: { label: 'Ver', onClick: focusRegion },
                 })

@@ -4,7 +4,7 @@
 
 /** En qué parte de la página está escrito: qué se puede ir con cada acción depende de eso. */
 export type UnsavedPlace = "follow-up" | "queue" | "notice" | "other";
-export type UnsavedKind = "draft" | "reply" | "interview" | "contact" | "letter";
+export type UnsavedKind = "draft" | "reply" | "interview" | "contact" | "letter" | "note" | "skip" | "mail";
 
 export interface UnsavedOwner {
     place: UnsavedPlace;
@@ -31,7 +31,7 @@ const FORM_QUESTION: LossQuestion = {
     confirmLabel: "Seguir igual",
 };
 
-/** Qué se pregunta por cada cosa, en el orden en que se pregunta. */
+/** Qué se pregunta por cada cosa, en el orden en que se nombran. */
 export const LOSS_QUESTIONS: Record<UnsavedKind, LossQuestion> = {
     draft: {
         title: "¿Seguir sin copiar lo que editaste?",
@@ -50,16 +50,57 @@ export const LOSS_QUESTIONS: Record<UnsavedKind, LossQuestion> = {
         description: "Editaste la carta de presentación y no la guardaste: tus cambios se pierden.",
         confirmLabel: "Seguir igual",
     },
+    note: {
+        title: "¿Seguir sin anotar la nota?",
+        description: 'Escribiste una nota en "Ya escribí" y no la anotaste: se pierde.',
+        confirmLabel: "Seguir igual",
+    },
+    skip: {
+        title: "¿Seguir sin descartarla?",
+        description: "Escribiste un detalle para descartarla y no la descartaste: se pierde.",
+        confirmLabel: "Seguir igual",
+    },
+    mail: {
+        title: "¿Seguir sin usar el mail que pegaste?",
+        description: 'Todavía no tocaste "Reconocer": si lo querés usar, vas a tener que pegarlo de nuevo.',
+        confirmLabel: "Seguir igual",
+    },
 };
 
 const KINDS = Object.keys(LOSS_QUESTIONS) as UnsavedKind[];
 
+/** Cómo se nombra cada cosa dentro de una oración. */
+export const WORK_LABELS: Record<UnsavedKind, string> = {
+    draft: "el borrador del mensaje",
+    interview: "la entrevista que estabas cargando",
+    contact: "el contacto que estabas cargando",
+    reply: "el resumen de la respuesta",
+    letter: "la carta de presentación",
+    note: 'la nota de "Ya escribí"',
+    skip: "el detalle del descarte",
+    mail: "el mail que pegaste",
+};
+
+const listFormatter = new Intl.ListFormat("es", { type: "conjunction" });
+
+/** Lo que se puede ir con una acción. Sin `applicationIds`, todo lo de esa parte de la página. */
+export interface LossScope {
+    place: UnsavedPlace;
+    applicationIds?: readonly string[];
+}
+
+/** Se llama al terminar la acción, con si salió bien. */
+export type FinishAction = (succeeded: boolean) => void;
+
 interface Entry {
     work: UnsavedWork;
-    /** El usuario aceptó perder este texto, o lo descartó. */
-    accepted: boolean;
-    /** Se está guardando: si se va antes de la respuesta, no se sabe todavía si se perdió. */
-    saving: boolean;
+    /**
+     * Se puede ir sin aviso: "accepted", el usuario aceptó perderlo con una acción que salió bien, y vale hasta la
+     * lista nueva; "done", se guardó o lo descartó.
+     */
+    gone: "accepted" | "done" | null;
+    /** Acciones en curso que lo guardan o se lo llevan: si se va antes de la respuesta, no se sabe todavía si se perdió. */
+    pending: number;
     left: boolean;
 }
 
@@ -71,10 +112,27 @@ interface RegistryOptions {
 
 export function createUnsavedRegistry({ ask, onLost }: RegistryOptions) {
     const entries = new Map<string, Entry>();
+    /** Cuántas listas llegaron. */
+    let lists = 0;
     let isOpen = true;
 
-    const report = (work: UnsavedWork) => {
-        if (isOpen) onLost(work);
+    /** Avisa si se fue y no hay motivo para callarlo. El mail pegado no se devuelve: es largo y no lo escribió el usuario. */
+    const reportIfLost = ({ left, gone, pending, work }: Entry) => {
+        if (left && !gone && pending === 0 && isOpen && work.kind !== "mail") onLost(work);
+    };
+
+    /** Empieza una acción sobre lo que hay escrito ahora: lo que se escriba después no es parte de ella. */
+    const begin = (entry: Entry, gone: "accepted" | "done"): FinishAction => {
+        const { text } = entry.work;
+        const listsBefore = lists;
+        entry.pending++;
+        return (succeeded) => {
+            entry.pending--;
+            // Si sigue ahí con la lista nueva, la acción no se lo llevó
+            const stayed = gone === "accepted" && !entry.left && lists > listsBefore;
+            if (succeeded && !stayed && entry.work.text === text) entry.gone = gone;
+            reportIfLost(entry);
+        };
     };
 
     return {
@@ -82,49 +140,52 @@ export function createUnsavedRegistry({ ask, onLost }: RegistryOptions) {
         track(key: string, work: UnsavedWork | null) {
             if (!work) return void entries.delete(key);
             const entry = entries.get(key);
-            if (!entry) return void entries.set(key, { work, accepted: false, saving: false, left: false });
-            // Aceptó perder lo que había, no lo que escribió después
-            if (entry.work.text !== work.text) entry.accepted = false;
+            if (!entry) return void entries.set(key, { work, gone: null, pending: 0, left: false });
+            if (entry.work.text !== work.text) entry.gone = null;
             entry.work = work;
         },
 
         /**
-         * Pregunta por lo que se perdería en esas postulaciones y en esa parte de la página. true si se puede seguir.
+         * Pregunta, una sola vez, por todo lo que se perdería en esos lugares. null si el usuario no quiere seguir; si
+         * sigue, lo que devuelve se llama al terminar la acción: aceptar vale solo para ella, y si falla se olvida.
          * `except` es lo que se está guardando.
          */
         async confirmLoss(
-            { place, applicationIds }: { place: UnsavedPlace; applicationIds?: readonly string[] },
+            scopes: readonly LossScope[],
             { except, questions }: { except?: string; questions?: Partial<Record<UnsavedKind, LossQuestion>> } = {}
-        ): Promise<boolean> {
-            const atRisk = [...entries]
-                .filter(([key, { work }]) => key !== except && work.place === place && (!applicationIds || applicationIds.includes(work.applicationId ?? "")))
-                .map(([, entry]) => entry);
-            const asked = new Set(
-                KINDS.filter((kind) => atRisk.some(({ work }) => work.kind === kind)).map((kind) => questions?.[kind] ?? LOSS_QUESTIONS[kind])
+        ): Promise<FinishAction | null> {
+            const atRisk = [...entries].filter(
+                ([key, { work }]) =>
+                    key !== except &&
+                    scopes.some(({ place, applicationIds }) => work.place === place && (!applicationIds || applicationIds.includes(work.applicationId ?? "")))
             );
-            for (const question of asked) {
-                if (!(await ask({ ...question, destructive: true }))) return false;
+            const kinds = KINDS.filter((kind) => atRisk.some(([, { work }]) => work.kind === kind));
+            if (kinds.length > 0) {
+                const question: LossQuestion =
+                    kinds.length === 1
+                        ? (questions?.[kinds[0]] ?? LOSS_QUESTIONS[kinds[0]])
+                        : {
+                              title: "¿Seguir sin guardar lo que escribiste?",
+                              description: `Se pierde ${listFormatter.format(kinds.map((kind) => WORK_LABELS[kind]))}.`,
+                              confirmLabel: "Seguir igual",
+                          };
+                if (!(await ask({ ...question, destructive: true }))) return null;
             }
-            for (const entry of atRisk) entry.accepted = true;
-            return true;
+            // Lo que se fue mientras preguntaba ya se avisó
+            const finishers = atRisk.filter(([key, entry]) => entries.get(key) === entry).map(([, entry]) => begin(entry, "accepted"));
+            return (succeeded) => finishers.forEach((finish) => finish(succeeded));
         },
 
         /** El usuario lo canceló: se puede ir sin aviso. */
         discard(key: string) {
             const entry = entries.get(key);
-            if (entry) entry.accepted = true;
+            if (entry) entry.gone = "done";
         },
 
         /** Empieza a guardarse. Lo que devuelve se llama al terminar, con si se guardó. */
-        saving(key: string): (saved: boolean) => void {
+        saving(key: string): FinishAction {
             const entry = entries.get(key);
-            if (!entry) return () => {};
-            entry.saving = true;
-            return (saved) => {
-                entry.saving = false;
-                if (saved) entry.accepted = true;
-                else if (entry.left) report(entry.work);
-            };
+            return entry ? begin(entry, "done") : () => {};
         },
 
         /** Se fue de la pantalla. */
@@ -133,12 +194,13 @@ export function createUnsavedRegistry({ ask, onLost }: RegistryOptions) {
             if (!entry) return;
             entries.delete(key);
             entry.left = true;
-            if (!entry.saving && !entry.accepted) report(entry.work);
+            reportIfLost(entry);
         },
 
-        /** Llegó la lista nueva: lo que aceptó perder con el cambio anterior y sigue ahí vuelve a contar. */
+        /** Llegó la lista nueva: lo que aceptó perder con la acción anterior y sigue ahí vuelve a contar. */
         settle() {
-            for (const entry of entries.values()) entry.accepted = false;
+            lists++;
+            for (const entry of entries.values()) if (entry.gone === "accepted") entry.gone = null;
         },
 
         /** Con la página cerrada no se avisa nada: el usuario se fue a otra. */

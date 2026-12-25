@@ -170,15 +170,20 @@ function InterviewRow({ interview, application, clock, titleId, isEditing, onEdi
             destructive: true,
         })
         // Puede mover la tarjeta de "Para seguir", también si se borra desde "Enviadas"
-        if (!confirmed || !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [application.id] }))) return
+        const release = confirmed && (await unsaved.confirmLoss([{ place: 'follow-up', applicationIds: [application.id] }]))
+        if (!release) return
         startTransition(async () => {
+            let isDone = false
             try {
                 const result = await removeInterview(interview.id)
+                isDone = result.ok
                 if (result.ok) toast.success('Entrevista borrada')
                 else toast.error(result.message)
                 if (needsRefresh(result)) onRemoved()
             } catch {
                 toast.error('No se pudo borrar la entrevista')
+            } finally {
+                release(isDone)
             }
         })
     }

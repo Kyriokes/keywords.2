@@ -3,6 +3,7 @@
 import { useId, useRef, useState, useTransition, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { CalendarCheck, FileInput, Loader2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { OutdatedNotice, useEditedCopy } from '@/components/EditedCopy'
 import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -12,6 +13,7 @@ import { Textarea } from '@/components/ui/textarea'
 import { addInterview, editInterview } from '@/actions/interview-actions'
 import { parseIcs, type IcsEvent } from '@/lib/applications/ics'
 import { DEFAULT_DURATION_MINUTES, findStart, nextRound, type InterviewItem } from '@/lib/applications/interview'
+import { edit, startEdit } from '@/lib/editedCopy'
 import type { UnsavedOwner } from '@/lib/unsavedWork'
 import type { Clock } from '@/lib/useClock'
 import { LIMITS } from '@/lib/validation'
@@ -45,10 +47,12 @@ function initialValues(edited: InterviewItem | null, interviews: InterviewItem[]
 }
 
 /** Lo escrito en texto, por si hay que devolvérselo al usuario. */
-function describeValues({ date, time, timeZone, duration, platform, meetingUrl, notes }: Values): string {
+function describeValues({ date, time, timeZone, duration, round, platform, meetingUrl, notes }: Values): string {
     const zone = timeZone && `(${zoneCity(timeZone)})`
-    return [[date, time, zone].filter(Boolean).join(' '), duration && `${duration} minutos`, platform, meetingUrl, notes].filter(Boolean).join('\n')
+    return [[date, time, zone].filter(Boolean).join(' '), duration && `${duration} minutos`, round && `Ronda ${round}`, platform, meetingUrl, notes].filter(Boolean).join('\n')
 }
+
+const sameValues = (a: Values, b: Values) => (Object.keys(a) as (keyof Values)[]).every((key) => a[key] === b[key])
 
 /** Lo que hay que mirar de una invitación antes de guardar. */
 function invitationWarnings(event: IcsEvent): string[] {
@@ -214,13 +218,15 @@ interface InterviewFormProps {
 
 /** Cargar o editar una entrevista. Nada se guarda hasta que el usuario lo confirma, tampoco con una invitación. */
 export function InterviewForm({ applicationId, owner, interviews, edited, clock, onSaved, onCancel }: InterviewFormProps) {
-    const [initial] = useState(() => initialValues(edited, interviews, clock.timeZone))
-    const [values, setValues] = useState(initial)
+    // La misma entrevista se edita desde "Para seguir" y desde "Enviadas"
+    const [copy, setCopy] = useEditedCopy(initialValues(edited, interviews, clock.timeZone), sameValues, { isNew: !edited })
+    const { saved, value: values } = copy
+    const change = (next: (current: Values) => Values) => setCopy((current) => edit(current, next(current.value), sameValues))
     const [busy, startTransition] = useTransition()
     // Dos clics en el mismo instante llegan antes de que el botón se deshabilite
     const saving = useRef(false)
     const statusId = useId()
-    const isDirty = (Object.keys(initial) as (keyof Values)[]).some((key) => values[key] !== initial[key])
+    const isDirty = !sameValues(values, saved)
 
     const unsaved = useUnsaved()
     const key = useUnsavedWork(isDirty ? { ...owner, kind: 'interview', text: describeValues(values) } : null)
@@ -229,11 +235,11 @@ export function InterviewForm({ applicationId, owner, interviews, edited, clock,
 
     const set = (key: keyof Values) => (event: ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
         const { value } = event.target
-        setValues((current) => ({ ...current, [key]: value }))
+        change((current) => ({ ...current, [key]: value }))
     }
 
     const readInvitation = (event: IcsEvent, previous: IcsEvent | null) => {
-        setValues((current) => fromInvitation(event, previous, current, clock.timeZone))
+        change((current) => fromInvitation(event, previous, current, clock.timeZone))
         setInvited(event.timeZone && !event.allDay ? event.startsAt : null)
     }
 
@@ -242,8 +248,9 @@ export function InterviewForm({ applicationId, owner, interviews, edited, clock,
         onCancel()
     }
 
-    const isSameTime = edited !== null && (['date', 'time', 'timeZone'] as const).every((key) => values[key] === initial[key])
-    const known = [edited && new Date(edited.startsAt), invited].filter((at) => at !== null)
+    const isSameTime = edited !== null && (['date', 'time', 'timeZone'] as const).every((key) => values[key] === saved[key])
+    // Si las dos caen en la hora que se repite, vale la de la invitación, que es lo último que dijo la empresa
+    const known = [invited, edited && new Date(edited.startsAt)].filter((at) => at !== null)
     const found = findStart(`${values.date}T${values.time}`, values.timeZone, known)
     const isMissing = found?.kind === 'MISSING'
 
@@ -252,7 +259,8 @@ export function InterviewForm({ applicationId, owner, interviews, edited, clock,
         if (saving.current || !found || isMissing) return
         saving.current = true
         // La fecha puede mover la tarjeta de "Para seguir", también si se carga desde "Enviadas". Los otros datos, no
-        if (!isSameTime && !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [applicationId] }, { except: key }))) {
+        const release = await unsaved.confirmLoss(isSameTime ? [] : [{ place: 'follow-up', applicationIds: [applicationId] }], { except: key })
+        if (!release) {
             saving.current = false
             return
         }
@@ -284,6 +292,7 @@ export function InterviewForm({ applicationId, owner, interviews, edited, clock,
             } finally {
                 saving.current = false
                 finish(isSaved)
+                release(isSaved)
                 if (isSaved) onSaved()
             }
         })
@@ -321,6 +330,17 @@ export function InterviewForm({ applicationId, owner, interviews, edited, clock,
                     {(id) => <Textarea id={id} value={values.notes} onChange={set('notes')} maxLength={LIMITS.interviewNotes} />}
                 </Field>
             </div>
+            {copy.isOutdated && !busy && (
+                <OutdatedNotice
+                    saved={describeValues(saved)}
+                    onUse={() => {
+                        setCopy(startEdit(saved))
+                        setInvited(null)
+                    }}
+                >
+                    La entrevista guardada cambió mientras la editabas.
+                </OutdatedNotice>
+            )}
             <div className="flex flex-wrap gap-2">
                 <Button type="submit" size="sm" disabled={busy || isMissing}>
                     {busy ? <Loader2 className="size-4 animate-spin" /> : <CalendarCheck className="size-4" />}

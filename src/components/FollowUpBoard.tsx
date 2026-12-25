@@ -6,7 +6,7 @@ import { toast } from 'sonner'
 import { FollowUpDraftPanel, useFollowUpDraft } from '@/components/FollowUpDraftPanel'
 import { InterviewCard } from '@/components/InterviewCard'
 import { InterviewForm } from '@/components/InterviewForm'
-import { useUnsaved } from '@/components/QueueWorkspace'
+import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { ReplyPanel, usePastedReply, type JustSaved } from '@/components/ReplyPanel'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -20,7 +20,7 @@ import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applic
 import type { PeopleData } from '@/lib/applications/interviewQuery'
 import { candidateName, savedReplyText } from '@/lib/applications/replyView'
 import { canTransition, needsRefresh } from '@/lib/applications/transitions'
-import type { UnsavedOwner } from '@/lib/unsavedWork'
+import type { FinishAction, LossScope, UnsavedOwner } from '@/lib/unsavedWork'
 import { useClock, useHydrated } from '@/lib/useClock'
 import { LIMITS, type ActionResult, type ApplicationStatusValue } from '@/lib/validation'
 
@@ -36,16 +36,23 @@ const REPLIES: { status: ApplicationStatusValue; label: string; icon: typeof X; 
 const dayFormatter = new Intl.DateTimeFormat('es', { day: 'numeric', month: 'long' })
 
 /** Corre un cambio en el servidor. Las listas llegan con la página ya actualizada: acá no se guarda ninguna copia. */
-type RunAction = (action: () => Promise<ActionResult<unknown>>, onSaved: () => void) => void
+type RunAction = (action: () => Promise<ActionResult<unknown>>, onSaved: () => void, finish: FinishAction) => void
+
+interface NoteFormProps {
+    note: string
+    onChange: (note: string) => void
+    busy: boolean
+    onSave: () => void
+    onCancel: () => void
+}
 
 /** Con una nota opcional para acordarse de qué se escribió. */
-function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: string) => void; onCancel: () => void }) {
-    const [note, setNote] = useState('')
+function NoteForm({ note, onChange, busy, onSave, onCancel }: NoteFormProps) {
     const id = useId()
 
     const submit = (event: FormEvent) => {
         event.preventDefault()
-        onSave(note)
+        onSave()
     }
 
     return (
@@ -53,7 +60,7 @@ function NoteForm({ busy, onSave, onCancel }: { busy: boolean; onSave: (note: st
             <label htmlFor={id} className="block">
                 Nota (opcional): a quién le escribiste o qué le dijiste
             </label>
-            <Input id={id} value={note} onChange={(event) => setNote(event.target.value)} maxLength={LIMITS.followUpNote} autoFocus />
+            <Input id={id} value={note} onChange={(event) => onChange(event.target.value)} maxLength={LIMITS.followUpNote} readOnly={busy} autoFocus />
             <div className="flex flex-wrap gap-2">
                 <Button type="submit" size="sm" disabled={busy}>
                     {busy ? <Loader2 className="size-4 animate-spin" /> : <MailCheck className="size-4" />}
@@ -81,6 +88,9 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
     const unsaved = useUnsaved()
     const owner: UnsavedOwner = { place: 'follow-up', applicationId: item.id, name: candidateName(item) }
     const draft = useFollowUpDraft(item, owner, onDone)
+    // Vive acá y no en el formulario: cambiar de panel no la pierde
+    const [note, setNote] = useState('')
+    const noteKey = useUnsavedWork(note.trim() ? { ...owner, kind: 'note', text: note } : null)
     const reply = usePastedReply({
         fixed: item,
         owner,
@@ -100,40 +110,58 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
 
     const here = { place: 'follow-up', applicationIds: [item.id] } as const
 
-    const run: RunAction = (action, onSaved) =>
+    const run: RunAction = (action, onSaved, finish) =>
         startTransition(async () => {
+            let isDone = false
             try {
                 const result = await action()
+                isDone = result.ok
                 if (result.ok) onSaved()
                 else toast.error(result.message)
                 // Con un rechazo porque ya había cambiado, la tarjeta también se va de la lista
                 if (needsRefresh(result)) onDone()
             } catch {
                 toast.error('No se pudo guardar el cambio')
+            } finally {
+                finish(isDone)
             }
         })
 
-    // Cualquiera de estos cambios saca la tarjeta de la lista, y con ella el borrador
-    const changeStatus = async (status: ApplicationStatusValue, onSaved: () => void) => {
-        if (await unsaved.confirmLoss(here)) run(() => updateApplicationStatus(item.id, status), onSaved)
+    // Cualquiera de estos cambios saca la tarjeta de la lista, y con ella lo que tenga escrito
+    const changeStatus = async (status: ApplicationStatusValue, onSaved: () => void, scopes: readonly LossScope[] = [here]) => {
+        const release = await unsaved.confirmLoss(scopes)
+        if (release) run(() => updateApplicationStatus(item.id, status), onSaved, release)
     }
 
     /** Lo que contestó la empresa, sin pegar el mail. Una entrevista lo dice en el aviso, que ofrece cargar la fecha. */
     const markReply = async ({ status, done }: (typeof REPLIES)[number]) => {
         if (status !== 'INTERVIEW') return changeStatus(status, () => toast.success(done))
-        if (!(await unsaved.confirmLoss({ place: 'notice' }))) return
-        await changeStatus(status, () =>
+        const showNotice = () =>
             onReplySaved({ applicationId: item.id, replyId: null, canUndo: false, isInterview: true, text: savedReplyText('INTERVIEW', item, false) })
-        )
+        // Ese aviso reemplaza al anterior
+        await changeStatus(status, showNotice, [here, { place: 'notice' }])
     }
 
-    const saveNote = async (note: string) => {
+    const saveNote = async () => {
         const draftQuestion = {
             title: '¿Anotarlo sin copiar lo que editaste?',
             description: 'Queda anotado que escribiste, pero KeyWords no guarda el texto del mensaje: tus cambios se pierden.',
             confirmLabel: 'Anotar igual',
         }
-        if (await unsaved.confirmLoss(here, { questions: { draft: draftQuestion } })) run(() => recordFollowUp(item.id, note), () => toast.success('Anotado'))
+        const release = await unsaved.confirmLoss([here], { except: noteKey, questions: { draft: draftQuestion } })
+        if (!release) return
+        const finish = unsaved.saving(noteKey)
+        run(
+            () => recordFollowUp(item.id, note),
+            () => {
+                toast.success('Anotado')
+                setNote('')
+            },
+            (isDone) => {
+                finish(isDone)
+                release(isDone)
+            }
+        )
     }
 
     // El foco no se pierde con el formulario: vuelve a los botones de la tarjeta
@@ -142,6 +170,11 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
     const closePanel = () => {
         setPanel(null)
         if (panel) focusOpener(panel)
+    }
+
+    const cancelNote = () => {
+        setNote('')
+        closePanel()
     }
 
     const closeReply = async () => {
@@ -248,7 +281,7 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
             </div>
 
             {draft.isOpen && <FollowUpDraftPanel item={item} draft={draft} onClose={closeDraft} />}
-            {panel === 'note' && <NoteForm busy={busy} onSave={saveNote} onCancel={closePanel} />}
+            {panel === 'note' && <NoteForm note={note} onChange={setNote} busy={busy} onSave={saveNote} onCancel={cancelNote} />}
             {panel === 'reply' && (
                 <div role="group" aria-label="Qué te respondieron" className="space-y-4 rounded-md border p-3">
                     {!reply.found && (
@@ -326,10 +359,13 @@ function ColdList({ list, people, onDone, onReplySaved }: { list: FollowUpList }
             description: 'Quedan como "Sin respuesta". Si alguna empresa contesta más adelante, la encontrás en "Mis postulaciones".',
             confirmLabel: `Cerrar ${count}`,
         })
-        if (!confirmed || !(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: ids }))) return
+        const release = confirmed && (await unsaved.confirmLoss([{ place: 'follow-up', applicationIds: ids }]))
+        if (!release) return
         startTransition(async () => {
+            let isDone = false
             try {
                 const result = await closeWithoutReply(ids)
+                isDone = result.ok
                 if (!result.ok) return void toast.error(result.message)
                 const { closed, interrupted } = result.data
                 if (interrupted) {
@@ -347,6 +383,8 @@ function ColdList({ list, people, onDone, onReplySaved }: { list: FollowUpList }
                 onDone()
             } catch {
                 toast.error('No se pudieron cerrar')
+            } finally {
+                release(isDone)
             }
         })
     }
@@ -445,22 +483,29 @@ function SavedReplyNotice({ saved, people, onClose }: SavedReplyNoticeProps) {
     const isLoading = saved !== null && loadingFor === saved
 
     const close = async () => {
-        if (await unsaved.confirmLoss({ place: 'notice' })) onClose()
+        const release = await unsaved.confirmLoss([{ place: 'notice' }])
+        if (!release) return
+        onClose()
+        release(true)
     }
 
     const undo = async ({ applicationId, replyId }: JustSaved) => {
         // Si la tarjeta sigue en la lista, deshacer la puede sacar con lo que tenga escrito
-        if (!replyId || !(await unsaved.confirmLoss({ place: 'notice' }))) return
-        if (!(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [applicationId] }))) return
+        const release = replyId && (await unsaved.confirmLoss([{ place: 'notice' }, { place: 'follow-up', applicationIds: [applicationId] }]))
+        if (!release) return
         startTransition(async () => {
+            let isDone = false
             try {
                 const result = await undoReply(applicationId, replyId)
+                isDone = result.ok
                 if (result.ok) toast.success('Deshecho: quedó como estaba')
                 else toast.error(result.message)
                 // Después de borrar la entrevista se puede deshacer: el aviso la espera
                 if (result.ok || result.code !== 'INTERVIEW_LOADED') onClose()
             } catch {
                 toast.error('No se pudo deshacer. Probá de nuevo.')
+            } finally {
+                release(isDone)
             }
         })
     }

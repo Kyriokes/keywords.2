@@ -14,7 +14,7 @@ import type { ReplyCandidate } from '@/lib/applications/followUpQuery'
 import { classifyReply, matchReply, summarizeReply, type ReplyKind } from '@/lib/applications/reply'
 import { candidateName, findCandidates, replyEffect, replyHeadline, replyOptions, savedReplyText, REPLY_CHOICES, type ReplyChoice } from '@/lib/applications/replyView'
 import { STATUS_LABELS, isApplicationStatus } from '@/lib/applications/status'
-import { LOSS_QUESTIONS, type UnsavedOwner } from '@/lib/unsavedWork'
+import { LOSS_QUESTIONS, type UnsavedOwner, type UnsavedWork } from '@/lib/unsavedWork'
 import { needsRefresh } from '@/lib/applications/transitions'
 import { LIMITS } from '@/lib/validation'
 
@@ -74,10 +74,13 @@ export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
     const application = known.find(({ id }) => id === applicationId) ?? null
     const isDirty = found !== null && choice !== 'RECEIPT' && note !== found.summary && note.trim() !== ''
     const unsaved = useUnsaved()
-    const key = useUnsavedWork(isDirty ? { ...owner, kind: 'reply', text: note } : null)
+    let work: UnsavedWork | null = null
+    if (isDirty) work = { ...owner, kind: 'reply', text: note }
+    else if (!found && text.trim()) work = { ...owner, kind: 'mail', text }
+    const key = useUnsavedWork(work)
 
-    /** true si se puede seguir: no hay un resumen editado, o el usuario acepta perderlo. */
-    const confirmLoss = async () => !isDirty || (await confirmAction({ ...LOSS_QUESTIONS.reply, destructive: true }))
+    /** true si se puede seguir: no hay un mail sin reconocer ni un resumen editado, o el usuario acepta perderlo. */
+    const confirmLoss = async () => !work || (await confirmAction({ ...LOSS_QUESTIONS[work.kind], destructive: true }))
 
     const recognize = () =>
         startTransition(async () => {
@@ -114,7 +117,7 @@ export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
         setReturned(false)
     }
 
-    /** true si se cerró: con el resumen editado, primero pregunta. */
+    /** true si se cerró: con algo que se pierde, primero pregunta. */
     const close = async () => {
         if (!(await confirmLoss())) return false
         reset()
@@ -125,10 +128,8 @@ export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
         if (saving.current || !choice || choice === 'RECEIPT' || !application) return
         saving.current = true
         // Su tarjeta se puede ir de la lista, y este aviso reemplaza al anterior
-        const confirmed =
-            (await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [application.id] }, { except: key })) &&
-            (await unsaved.confirmLoss({ place: 'notice' }))
-        if (!confirmed) {
+        const release = await unsaved.confirmLoss([{ place: 'follow-up', applicationIds: [application.id] }, { place: 'notice' }], { except: key })
+        if (!release) {
             saving.current = false
             return
         }
@@ -157,6 +158,7 @@ export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
             } finally {
                 saving.current = false
                 finish(isSaved)
+                release(isSaved)
             }
         })
     }

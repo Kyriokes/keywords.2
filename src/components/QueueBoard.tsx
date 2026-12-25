@@ -1,8 +1,9 @@
 'use client'
 
-import { useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { Check, CheckCheck, ExternalLink, Loader2, MailX, PhoneCall, RotateCcw, Send, Sparkles, TriangleAlert, X } from 'lucide-react'
 import { toast } from 'sonner'
+import { OutdatedNotice, useEditedCopy } from '@/components/EditedCopy'
 import { InterviewCard } from '@/components/InterviewCard'
 import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Badge } from '@/components/ui/badge'
@@ -24,6 +25,7 @@ import {
     type QueueItem,
 } from '@/actions/queue-actions'
 import { bulkApprovalDescription, selectBulkApproval } from '@/lib/applications/bulkSelection'
+import { edit, markSaved, startEdit } from '@/lib/editedCopy'
 import { SKIP_REASONS, SKIP_REASON_LABELS, isSkipReason, type SkipReason } from '@/lib/applications/skipReasons'
 import { approvalNote } from '@/lib/applications/status'
 import type { PeopleData } from '@/lib/applications/interviewQuery'
@@ -87,21 +89,38 @@ const ACTIONS: Record<string, StatusAction[]> = Object.fromEntries(
 
 type QueueCardVariant = 'pending' | 'submitted'
 type OnStatus = (item: QueueItem, status: ApplicationStatusValue) => void
-type OnSkip = (item: QueueItem, reason: SkipReason | undefined, detail: string | undefined) => Promise<void>
+/** `form` es con qué nombre está anotado el detalle a medio escribir. Devuelve si se descartó. */
+type OnSkip = (item: QueueItem, reason: SkipReason | undefined, detail: string | undefined, form: string) => Promise<boolean>
+
+interface SkipFormProps {
+    owner: UnsavedOwner
+    onSkip: (reason: SkipReason | undefined, detail: string | undefined, form: string) => Promise<boolean>
+    onCancel: () => void
+}
 
 /** Descartar pide el motivo: con eso KeyWords aprende qué no traer más. */
-function SkipForm({ onSkip, onCancel }: { onSkip: (reason: SkipReason | undefined, detail: string | undefined) => Promise<void>; onCancel: () => void }) {
+function SkipForm({ owner, onSkip, onCancel }: SkipFormProps) {
     const [reason, setReason] = useState<SkipReason | ''>('')
     const [detail, setDetail] = useState('')
     const [busy, setBusy] = useState(false)
+    const unsaved = useUnsaved()
+    const key = useUnsavedWork(detail.trim() ? { ...owner, kind: 'skip', text: detail } : null)
 
     const submit = async () => {
+        const finish = unsaved.saving(key)
+        let isSkipped = false
         setBusy(true)
         try {
-            await onSkip(reason || undefined, detail.trim() || undefined)
+            isSkipped = await onSkip(reason || undefined, detail.trim() || undefined, key)
         } finally {
             setBusy(false)
+            finish(isSkipped)
         }
+    }
+
+    const cancel = () => {
+        unsaved.discard(key)
+        onCancel()
     }
 
     const detailPlaceholder = reason === 'TECH' ? 'Qué tecnología (Go, PHP, Java…)' : reason === 'COMPANY' ? 'Empresa (si no es la de la oferta)' : reason === 'LANGUAGE' ? 'Qué idioma (alemán, portugués…)' : 'Detalle (opcional)'
@@ -125,7 +144,7 @@ function SkipForm({ onSkip, onCancel }: { onSkip: (reason: SkipReason | undefine
                 {busy ? <Loader2 className="size-4 animate-spin" /> : <X className="size-4" />}
                 Descartar
             </Button>
-            <Button size="sm" variant="outline" onClick={onCancel} disabled={busy}>
+            <Button size="sm" variant="outline" onClick={cancel} disabled={busy}>
                 Cancelar
             </Button>
             {(reason === 'TECH' || reason === 'COMPANY') && (
@@ -143,33 +162,42 @@ const STATUSES_WITH_ACTIONS: Record<QueueCardVariant, string[]> = {
 
 const RESULT_BADGES: Record<string, string> = { INTERVIEW: 'Entrevista', REJECTED: 'Rechazada', NO_RESPONSE: 'Sin respuesta' }
 
+const sameLetter = (a: string, b: string) => a.trim() === b.trim()
+
 /** Carta de una oferta pendiente: la que Claude va a usar. Se puede generar con la IA y editar. */
 function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwner }) {
-    const [saved, setSaved] = useState(item.coverLetter ?? '')
-    const [text, setText] = useState(saved)
+    // Claude también la escribe, y la misma oferta puede estar abierta en otra ventana
+    const [letter, setLetter] = useEditedCopy(item.coverLetter ?? '', sameLetter)
+    const { saved, value: text } = letter
+    const [isOpen, setIsOpen] = useState(false)
     const [busy, setBusy] = useState<'save' | 'generate' | null>(null)
     // Lo que la revisión automática encontró en la carta guardada (otro idioma, tecnologías que el CV no respalda,
-    // links ajenos). No viaja con la cola: se pide al abrir la carta y se actualiza al generarla o guardarla.
-    const [warnings, setWarnings] = useState<string[]>([])
-    const reviewed = useRef(false)
-    const isDirty = text.trim() !== '' && text.trim() !== saved.trim()
-    useUnsavedWork(isDirty ? { ...owner, kind: 'letter', text } : null)
+    // links ajenos). No viaja con la cola: se pide con la carta abierta, cada vez que cambia la guardada. `letter` dice
+    // de cuál son: las de otra no se muestran.
+    const [review, setReview] = useState<{ letter: string; warnings: string[] }>({ letter: '', warnings: [] })
+    const reviewed = useRef('')
+    const warnings = review.letter === saved ? review.warnings : []
+    const isDirty = text.trim() !== '' && !sameLetter(text, saved)
+    const unsaved = useUnsaved()
+    const key = useUnsavedWork(isDirty ? { ...owner, kind: 'letter', text } : null)
 
-    const review = async () => {
-        reviewed.current = true
-        try {
-            const result = await reviewApplicationCoverLetter(item.id)
-            if (result.ok) setWarnings(result.data.warnings)
-        } catch {
-            // Sin la revisión la carta se puede seguir leyendo y editando
-        }
-    }
+    useEffect(() => {
+        if (!isOpen || !saved || reviewed.current === saved) return
+        reviewed.current = saved
+        reviewApplicationCoverLetter(item.id)
+            .then((result) => {
+                if (result.ok) setReview({ letter: saved, warnings: result.data.warnings })
+            })
+            .catch(() => {
+                // Sin la revisión la carta se puede seguir leyendo y editando
+            })
+    }, [isOpen, saved, item.id])
 
     const generate = async () => {
-        if (saved) {
+        if (saved || isDirty) {
             const confirmed = await confirmAction({
                 title: '¿Reemplazar la carta actual?',
-                description: 'La IA escribe una nueva y la que tenés guardada se pierde.',
+                description: `La IA escribe una nueva y se pierde ${[saved && 'la que tenés guardada', isDirty && 'lo que editaste'].filter(Boolean).join(' y ')}.`,
                 confirmLabel: 'Reemplazar',
                 destructive: true,
             })
@@ -179,10 +207,10 @@ function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwn
         try {
             const result = await generateApplicationCoverLetter(item.id)
             if (!result.ok) return void toast.error(result.message)
-            setSaved(result.data.text)
-            setText(result.data.text)
-            setWarnings(result.data.warnings)
-            reviewed.current = true
+            const generated = result.data.text
+            reviewed.current = generated
+            setReview({ letter: generated, warnings: result.data.warnings })
+            setLetter((current) => ({ ...markSaved(current, generated), value: generated }))
         } catch {
             toast.error('No se pudo generar la carta')
         } finally {
@@ -191,28 +219,25 @@ function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwn
     }
 
     const save = async () => {
+        const finish = unsaved.saving(key)
+        let isSaved = false
         setBusy('save')
         try {
             const result = await saveApplicationCoverLetter(item.id, text)
             if (!result.ok) return void toast.error(result.message)
-            setSaved(text.trim())
+            isSaved = true
+            setLetter((current) => markSaved(current, text.trim()))
             toast.success('Carta guardada')
-            // La carta cambió: lo que se avisaba puede haberse corregido, o aparecer algo nuevo
-            void review()
         } catch {
             toast.error('No se pudo guardar la carta')
         } finally {
             setBusy(null)
+            finish(isSaved)
         }
     }
 
     return (
-        <details
-            className="text-sm"
-            onToggle={(event) => {
-                if (event.currentTarget.open && saved && !reviewed.current) void review()
-            }}
-        >
+        <details className="text-sm" onToggle={(event) => setIsOpen(event.currentTarget.open)}>
             <summary className="cursor-pointer font-medium">
                 Carta de presentación {saved ? '' : '(sin generar)'}
             </summary>
@@ -231,11 +256,26 @@ function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwn
                     </div>
                 )}
                 {saved || text ? (
-                    <Textarea value={text} onChange={(event) => setText(event.target.value)} className="min-h-48" />
+                    <Textarea
+                        value={text}
+                        onChange={(event) => {
+                            const { value } = event.target
+                            setLetter((current) => edit(current, value, sameLetter))
+                        }}
+                        readOnly={busy === 'generate'}
+                        aria-label="Carta de presentación"
+                        className="min-h-48"
+                    />
                 ) : (
                     <p className="text-muted-foreground">
                         Todavía no hay carta. Claude la genera solo si el formulario tiene campo de carta; también podés generarla ahora.
                     </p>
+                )}
+                {/* Con un pedido en curso la lista nueva puede traer la propia antes que la respuesta */}
+                {letter.isOutdated && busy === null && (
+                    <OutdatedNotice saved={saved} onUse={() => setLetter(startEdit(saved))}>
+                        La carta guardada cambió mientras la editabas.
+                    </OutdatedNotice>
                 )}
                 <div className="flex flex-wrap gap-2">
                     {isDirty && (
@@ -355,7 +395,7 @@ function QueueCard({ item, variant, people, onStatus, onSkip }: QueueCardProps) 
             )}
 
             {skipping && onSkip ? (
-                <SkipForm onSkip={(reason, detail) => onSkip(item, reason, detail)} onCancel={() => setSkipping(false)} />
+                <SkipForm owner={owner} onSkip={(reason, detail, form) => onSkip(item, reason, detail, form)} onCancel={() => setSkipping(false)} />
             ) : (
                 actions && (
                     <div className="flex flex-wrap gap-2">
@@ -390,11 +430,14 @@ function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (i
             confirmLabel: `Aprobar ${count}`,
         })
         // Cambian de pestaña, con la carta que se esté editando
-        if (!confirmed || !(await unsaved.confirmLoss({ place: 'queue', applicationIds: selection.ids }))) return
+        const release = confirmed && (await unsaved.confirmLoss([{ place: 'queue', applicationIds: selection.ids }]))
+        if (!release) return
+        let isDone = false
         setBusy(true)
         try {
             const result = await approveQueueByScore(minScore, selection.ids)
             if (!result.ok) return void toast.error(result.message)
+            isDone = true
             const { approved } = result.data
             await onApproved(selection.ids, approved)
             if (approved === count) toast.success(`Aprobaste ${approved}.`)
@@ -403,6 +446,7 @@ function BulkApprove({ ready, onApproved }: { ready: QueueItem[]; onApproved: (i
             toast.error('No se pudieron aprobar')
         } finally {
             setBusy(false)
+            release(isDone)
         }
     }
 
@@ -467,11 +511,17 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
         setSubmitted(initial.submitted)
     }
 
-    const skipItem: OnSkip = async (item, reason, detail) => {
-        if (!(await unsaved.confirmLoss({ place: 'queue', applicationIds: [item.id] }))) return
+    const skipItem: OnSkip = async (item, reason, detail, form) => {
+        const release = await unsaved.confirmLoss([{ place: 'queue', applicationIds: [item.id] }], { except: form })
+        if (!release) return false
+        let isDone = false
         try {
             const result = await skipApplication(item.id, reason, detail)
-            if (!result.ok) return void toast.error(result.message)
+            isDone = result.ok
+            if (!result.ok) {
+                toast.error(result.message)
+                return false
+            }
             setPending((current) => current.filter((entry) => entry.id !== item.id))
             toast.success('Descartada')
             for (const learned of result.data.learned) {
@@ -481,14 +531,20 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
             }
         } catch {
             toast.error('No se pudo descartar')
+        } finally {
+            release(isDone)
         }
+        return isDone
     }
 
     const changeStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
         // La tarjeta cambia de pestaña o se va, con la carta que se esté editando
-        if (!(await unsaved.confirmLoss({ place: 'queue', applicationIds: [item.id] }))) return
+        const release = await unsaved.confirmLoss([{ place: 'queue', applicationIds: [item.id] }])
+        if (!release) return
+        let isDone = false
         try {
             const result = await updateApplicationStatus(item.id, status)
+            isDone = result.ok
             if (!result.ok) return void toast.error(result.message)
             // Lo que sale de los estados de la cola desaparece de esta vista. Lo que el usuario aprueba acá queda
             // aprobado por él, y lo que devuelve a la cola ya no tiene quién lo aprobó (igual que en el servidor)
@@ -505,18 +561,25 @@ export function QueueBoard({ initial, people }: { initial: QueueData; people: Pe
             }
         } catch {
             toast.error('No se pudo cambiar el estado')
+        } finally {
+            release(isDone)
         }
     }
 
     // Una enviada sigue en su lista: solo cambia la respuesta de la empresa. La que se va es la de "Para seguir"
     const changeSubmittedStatus = async (item: QueueItem, status: ApplicationStatusValue) => {
-        if (!(await unsaved.confirmLoss({ place: 'follow-up', applicationIds: [item.id] }))) return
+        const release = await unsaved.confirmLoss([{ place: 'follow-up', applicationIds: [item.id] }])
+        if (!release) return
+        let isDone = false
         try {
             const result = await updateApplicationStatus(item.id, status)
+            isDone = result.ok
             if (!result.ok) return void toast.error(result.message)
             setSubmitted((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status } : entry)))
         } catch {
             toast.error('No se pudo cambiar el estado')
+        } finally {
+            release(isDone)
         }
     }
 

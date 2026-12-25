@@ -3,6 +3,7 @@
 import { useId, useRef, useState, useTransition, type FormEvent } from 'react'
 import { Loader2, Pencil, Trash2, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
+import { OutdatedNotice, useEditedCopy } from '@/components/EditedCopy'
 import { useUnsaved, useUnsavedWork } from '@/components/QueueWorkspace'
 import { Button } from '@/components/ui/button'
 import { confirmAction } from '@/components/ui/confirm-dialog'
@@ -13,10 +14,21 @@ import { addContact, editContact, moveContact, removeContact } from '@/actions/i
 import { CONTACT_ROLE_LABELS, type ContactItem } from '@/lib/applications/interview'
 import { CONTACT_ROLES, type ContactRole } from '@/lib/applications/interviewKinds'
 import type { SavedContact } from '@/lib/applications/interviewRecord'
+import { edit, startEdit } from '@/lib/editedCopy'
 import type { UnsavedOwner } from '@/lib/unsavedWork'
 import { LIMITS } from '@/lib/validation'
 
 const roleOf = (role: string): ContactRole => CONTACT_ROLES.find((known) => known === role) ?? 'OTHER'
+
+interface Values {
+    name: string
+    company: string
+    email: string
+    role: ContactRole
+}
+
+const sameValues = (a: Values, b: Values) => (Object.keys(a) as (keyof Values)[]).every((key) => a[key] === b[key])
+const describeValues = ({ name, email, company, role }: Values) => [name, email, company, CONTACT_ROLE_LABELS[role]].filter(Boolean).join('\n')
 
 interface ContactFormProps {
     /** En qué postulación se carga; null al editar uno que quedó sin postulación. */
@@ -28,21 +40,18 @@ interface ContactFormProps {
 }
 
 function ContactForm({ applicationId, company, edited, owner, onClose }: ContactFormProps) {
-    const [initial] = useState(() => ({ name: edited?.name ?? '', company: edited?.company ?? company ?? '', email: edited?.email ?? '', role: roleOf(edited?.role ?? 'RECRUITER') }))
-    const [values, setValues] = useState(initial)
+    const incoming = { name: edited?.name ?? '', company: edited?.company ?? company ?? '', email: edited?.email ?? '', role: roleOf(edited?.role ?? 'RECRUITER') }
+    const [copy, setCopy] = useEditedCopy<Values>(incoming, sameValues, { isNew: !edited })
+    const { saved, value: values } = copy
     const [repeated, setRepeated] = useState<SavedContact['repeated']>(null)
     const [busy, startTransition] = useTransition()
     const saving = useRef(false)
     const id = useId()
-    const isDirty = (Object.keys(initial) as (keyof typeof initial)[]).some((key) => values[key] !== initial[key])
-
     const unsaved = useUnsaved()
-    const key = useUnsavedWork(
-        isDirty ? { ...owner, kind: 'contact', text: [values.name, values.email, values.company, CONTACT_ROLE_LABELS[values.role]].filter(Boolean).join('\n') } : null
-    )
+    const key = useUnsavedWork(sameValues(values, saved) ? null : { ...owner, kind: 'contact', text: describeValues(values) })
 
-    const set = (change: Partial<typeof initial>) => {
-        setValues((current) => ({ ...current, ...change }))
+    const set = (change: Partial<Values>) => {
+        setCopy((current) => edit(current, { ...current.value, ...change }, sameValues))
         setRepeated(null)
     }
 
@@ -143,6 +152,11 @@ function ContactForm({ applicationId, company, edited, owner, onClose }: Contact
                     </div>
                 )}
             </div>
+            {copy.isOutdated && !busy && (
+                <OutdatedNotice saved={describeValues(saved)} onUse={() => setCopy(startEdit(saved))}>
+                    El contacto guardado cambió mientras lo editabas.
+                </OutdatedNotice>
+            )}
             <div className="flex flex-wrap gap-2">
                 <Button type="submit" size="sm" disabled={busy}>
                     {busy && <Loader2 className="size-4 animate-spin" />}
