@@ -38,6 +38,8 @@ const companyCap = vi.hoisted(() => ({ companyCapWarnings: vi.fn() }));
 vi.mock("@/lib/ingest/companyCap", () => companyCap);
 const coverage = vi.hoisted(() => ({ findCoverage: vi.fn() }));
 vi.mock("@/lib/ingest/coverageLookup", () => coverage);
+const checkPosting = vi.hoisted(() => vi.fn<typeof import("@/lib/ingest/liveness").checkPosting>());
+vi.mock("@/lib/ingest/liveness", async (original) => ({ ...(await original<typeof import("@/lib/ingest/liveness")>()), checkPosting }));
 const storage = vi.hoisted(() => ({ hasStorageFor: vi.fn() }));
 vi.mock("@/lib/storageQuota", async (original) => ({ ...(await original<object>()), hasStorageFor: storage.hasStorageFor }));
 
@@ -64,6 +66,7 @@ beforeEach(() => {
     vi.clearAllMocks();
     db.$transaction.mockImplementation(async (fn: (tx: typeof db) => Promise<unknown>) => fn(db));
     storage.hasStorageFor.mockResolvedValue(true);
+    checkPosting.mockResolvedValue("OPEN");
     companyCap.companyCapWarnings.mockResolvedValue([]);
     db.applicationAnswer.groupBy.mockResolvedValue([]);
     db.applicationAnswer.findMany.mockResolvedValue([]);
@@ -599,6 +602,47 @@ describe("agentTools", () => {
         expect(fromAts.destination).toEqual({ host: "jobs.lever.co", knownAts: true });
         expect(withoutLink.destination).toEqual({ host: null, knownAts: false });
         expect(fromAts.untrustedFields).toContain("destination");
+    });
+
+    describe("get_application dice si la oferta sigue publicada", () => {
+        const row = {
+            id: "app-1", jobTitle: "Dev", company: "Acme", status: "APPROVED", link: "https://remotive.com/1", applyUrl: "https://boards.greenhouse.io/acme/jobs/7",
+            applyMode: "EXTERNAL_FORM", score: 70, notes: null, jobDescription: "React", coverLetter: null, answers: [], cvVariant: null,
+        };
+        const postingOf = async (fields: Record<string, unknown> = {}) => {
+            db.jobApplication.findFirst.mockResolvedValue({ ...row, ...fields });
+            return JSON.parse((await callTool("get_application", { id: "app-1" })).text).posting;
+        };
+
+        it("lo pregunta en el momento, con 5 segundos de tope, y no guarda nada", async () => {
+            const timeout = vi.spyOn(AbortSignal, "timeout");
+            for (const liveness of ["OPEN", "CLOSED", "UNKNOWN"] as const) {
+                checkPosting.mockResolvedValue(liveness);
+                expect(await postingOf()).toBe(liveness);
+            }
+            expect(checkPosting).toHaveBeenCalledWith({ source: "greenhouse", board: "acme", id: "7" }, expect.any(AbortSignal));
+            expect(timeout).toHaveBeenCalledWith(5_000);
+            for (const write of [db.jobApplication.update, db.jobApplication.updateMany, db.$executeRaw, skip.skipApplications]) expect(write).not.toHaveBeenCalled();
+            timeout.mockRestore();
+        });
+
+        it("solo para las que todavía se pueden enviar", async () => {
+            for (const status of ["READY", "APPROVED", "NEEDS_USER"]) expect(await postingOf({ status }), status).toBe("OPEN");
+            checkPosting.mockClear();
+            for (const status of ["SAVED", "SKIPPED", "APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"]) expect(await postingOf({ status }), status).toBe("UNKNOWN");
+            expect(checkPosting).not.toHaveBeenCalled();
+        });
+
+        it("si el link no es de un portal al que se le pueda preguntar, no se sabe", async () => {
+            expect(await postingOf({ applyUrl: "https://acme.com/form" })).toBe("UNKNOWN");
+            expect(await postingOf({ applyUrl: null, link: null })).toBe("UNKNOWN");
+            expect(checkPosting).not.toHaveBeenCalled();
+        });
+
+        it("la descripción dice qué hacer con una cerrada", () => {
+            const { description } = agentTools.find((tool) => tool.name === "get_application")!;
+            expect(description).toMatch(/posting[^:]*:.*CLOSED[^.]*no abras el formulario, avisale al usuario y dejá que decida/);
+        });
     });
 
     it("get_queue trae el destino de cada oferta", async () => {
