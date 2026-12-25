@@ -143,7 +143,7 @@ export function usePastedReply({ fixed, owner, onDone }: ReplyOptions) {
                     // Lo dice el aviso con "Deshacer", que se queda más que un toast
                     reset()
                     const { replyId, alreadySaved, canUndo } = result.data
-                    onDone({ applicationId: application.id, replyId, canUndo, isInterview: choice === 'INTERVIEW', text: savedReplyText(choice, application, alreadySaved) })
+                    onDone({ applicationId: application.id, replyId, canUndo, isInterview: choice === 'INTERVIEW', text: savedReplyText(choice, application, { alreadySaved, canUndo }) })
                 } else {
                     toast.error(result.message)
                     // La lista con la que se reconoció quedó vieja: hay que volver a mirarla. Un resumen editado no se

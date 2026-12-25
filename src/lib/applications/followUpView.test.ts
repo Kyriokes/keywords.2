@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FollowUpItem, FollowUpItemState } from "./followUpQuery";
-import { FOLLOW_UP_LIST_SIZE, followUpText, groupFollowUps, orderFollowUps } from "./followUpView";
+import { canNoteFollowUp, FOLLOW_UP_LIST_SIZE, followUpText, groupFollowUps, orderFollowUps } from "./followUpView";
 
 const state = (overrides: Partial<FollowUpItemState> = {}): FollowUpItemState => ({
     urgency: "OVERDUE",
@@ -74,7 +74,42 @@ describe("followUpText con la fecha de la entrevista", () => {
     });
 });
 
+describe("canNoteFollowUp", () => {
+    const NOW = new Date("2026-12-24T12:00:00.000Z");
+    const can = (overrides: Partial<FollowUpItemState>, now: Date | undefined = NOW) => canNoteFollowUp(state(overrides), now);
+
+    it("siempre que ya toca o está fría", () => {
+        for (const urgency of ["URGENT", "OVERDUE", "COLD"] as const) expect(canNoteFollowUp(state({ urgency }), undefined)).toBe(true);
+    });
+
+    it("el mismo día de la respuesta", () => {
+        expect(can({ urgency: "WAITING", lastFact: "REPLY", daysSinceFact: 0 })).toBe(true);
+    });
+
+    it("el mismo día de la entrevista, cuando ya empezó; antes no, y sin saber la hora tampoco", () => {
+        const waiting = { urgency: "WAITING", lastFact: "INTERVIEW" } as const;
+        expect(can({ ...waiting, interviewAt: "2026-12-24T11:00:00.000Z" })).toBe(true);
+        expect(can({ ...waiting, interviewAt: "2026-12-24T12:00:01.000Z" })).toBe(false);
+        expect(canNoteFollowUp(state({ ...waiting, interviewAt: "2026-12-24T11:00:00.000Z" }), undefined)).toBe(false);
+    });
+});
+
 describe("groupFollowUps", () => {
+    it("las recién respondidas se ven aparte, sin contarse entre las que esperan; ya contestadas esperan como las demás", () => {
+        const replied = (id: string, overrides: Partial<FollowUpItemState> = {}) => item(id, { urgency: "WAITING", lastFact: "REPLY", daysSinceFact: 0, dueAt: "2026-12-25T10:00:00.000Z", ...overrides });
+        const items = [
+            replied("antes"),
+            replied("última", { dueAt: "2026-12-25T11:00:00.000Z" }),
+            replied("contestada", { count: 1, dueAt: "2026-12-27T10:00:00.000Z" }),
+            item("vencida"),
+        ];
+        const view = groupFollowUps(items);
+        expect(view.replied.items.map(({ id }) => id)).toEqual(["última", "antes"]);
+        expect(view.replied.total).toBe(2);
+        expect(view.waiting).toEqual({ count: 1, nextDueAt: "2026-12-27T10:00:00.000Z" });
+        expect(view.today.items.map(({ id }) => id)).toEqual(["vencida"]);
+    });
+
     it("las que tienen la entrevista cargada y esperan se ven aparte, por fecha, y no se cuentan entre las que esperan", () => {
         const upcoming = (id: string, interviewAt: string) => item(id, { urgency: "WAITING", lastFact: "INTERVIEW", interviewAt, dueAt: "2026-12-26T12:00:00.000Z" });
         const view = groupFollowUps([

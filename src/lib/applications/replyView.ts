@@ -49,10 +49,10 @@ export function replyHeadline(kind: ReplyKind, application: Named | null): strin
     return `${GUESSES[kind]} ${application.company ? "de" : "por"} ${candidateName(application)}.`;
 }
 
-/** Lo que queda a la vista después de confirmar, al lado de "Deshacer". */
-export function savedReplyText(reply: RecordedReply, { company, jobTitle }: Named, alreadySaved: boolean): string {
+/** Lo que queda a la vista después de confirmar, al lado de "Deshacer" si se puede. */
+export function savedReplyText(reply: RecordedReply, { company, jobTitle }: Named, { alreadySaved, canUndo } = { alreadySaved: false, canUndo: false }): string {
     const from = company ? `de ${company}` : `por ${jobTitle}`;
-    if (alreadySaved) return `Ya habías anotado una respuesta igual ${from} hace un momento.`;
+    if (alreadySaved) return `Ya habías anotado una respuesta igual ${from} hace un momento.${canUndo ? " Si la deshacés, se borra la que ya estaba." : ""}`;
     // "Globex S.A." ya trae su punto
     return `Anotaste ${SAVED[reply]} ${from}`.replace(/\.?$/, ".");
 }

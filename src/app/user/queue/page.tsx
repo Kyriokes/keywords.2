@@ -24,7 +24,7 @@ export default async function QueuePage() {
     const loadedAt = new Date().toISOString();
     const followUpView = groupFollowUps(followUps);
     // Solo lo de las que se ven: el resto no viaja
-    const shown = [queue.submitted, followUpView.today.items, followUpView.interviews.items, followUpView.cold.items].flat();
+    const shown = [queue.submitted, followUpView.today.items, followUpView.replied.items, followUpView.interviews.items, followUpView.cold.items].flat();
     const people = await getApplicationPeople([...new Set(shown.map(({ id }) => id))]);
 
     return (

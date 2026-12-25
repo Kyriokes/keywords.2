@@ -16,6 +16,8 @@ export interface FollowUpList {
 export interface FollowUpView {
     /** Las que conviene escribir hoy: urgentes y vencidas. */
     today: FollowUpList;
+    /** Las que la empresa contestó hace menos de un día y el usuario no: todavía no apuran, pero ya puede haber escrito. */
+    replied: FollowUpList;
     /** Las que esperan una entrevista con fecha cargada, de la más cercana a la más lejana. */
     interviews: FollowUpList;
     /** Las demás que todavía no: solo cuántas son y cuándo toca la próxima, si a alguna le queda un mensaje por mandar. */
@@ -55,11 +57,20 @@ const isCold = ({ state }: FollowUpItem) => state.urgency === "COLD";
 /** Si espera una entrevista cargada, o que pase el día para agradecerla. Una ya agradecida espera como las demás. */
 export const hasInterviewAhead = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.interviewAt !== null && state.count === 0;
 
+const isJustReplied = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.lastFact === "REPLY" && state.count === 0;
+
+/** Si se ofrece "Ya escribí": cuando toca, y también antes si la empresa ya contestó o la entrevista ya empezó. */
+export function canNoteFollowUp({ urgency, lastFact, interviewAt }: FollowUpItemState, now: Date | undefined): boolean {
+    if (urgency !== "WAITING" || lastFact === "REPLY") return true;
+    return interviewAt !== null && now !== undefined && Date.parse(interviewAt) <= now.getTime();
+}
+
 export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
-    const waiting = items.filter((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item));
+    const waiting = items.filter((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item) && !isJustReplied(item));
     const dueDates = waiting.flatMap(({ state }) => state.dueAt ?? []).sort();
     return {
         today: toList(items.filter(isForToday), compareFollowUps),
+        replied: toList(items.filter(isJustReplied), compareFollowUps),
         interviews: toList(items.filter(hasInterviewAhead), (a, b) => (a.state.interviewAt ?? "").localeCompare(b.state.interviewAt ?? "")),
         waiting: { count: waiting.length, nextDueAt: dueDates[0] ?? null },
         cold: toList(items.filter(isCold), compareCold),

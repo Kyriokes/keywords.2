@@ -16,7 +16,7 @@ import { updateApplicationStatus } from '@/actions/application-actions'
 import { closeWithoutReply, recordFollowUp, undoReply } from '@/actions/follow-up-actions'
 import { CLOSE_AFTER_DAYS } from '@/lib/applications/followUp'
 import type { FollowUpItem } from '@/lib/applications/followUpQuery'
-import { followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
+import { canNoteFollowUp, followUpText, type FollowUpList, type FollowUpView } from '@/lib/applications/followUpView'
 import type { PeopleData } from '@/lib/applications/interviewQuery'
 import { candidateName, savedReplyText } from '@/lib/applications/replyView'
 import { canTransition, needsRefresh } from '@/lib/applications/transitions'
@@ -105,7 +105,6 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
     const titleId = useId()
     const openerRef = useRef<HTMLDivElement>(null)
     const clock = useClock()
-    // Con la entrevista por delante no hay a quién escribirle todavía
     const isWaiting = item.state.urgency === 'WAITING'
 
     const here = { place: 'follow-up', applicationIds: [item.id] } as const
@@ -137,7 +136,7 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
     const markReply = async ({ status, done }: (typeof REPLIES)[number]) => {
         if (status !== 'INTERVIEW') return changeStatus(status, () => toast.success(done))
         const showNotice = () =>
-            onReplySaved({ applicationId: item.id, replyId: null, canUndo: false, isInterview: true, text: savedReplyText('INTERVIEW', item, false) })
+            onReplySaved({ applicationId: item.id, replyId: null, canUndo: false, isInterview: true, text: savedReplyText('INTERVIEW', item) })
         // Ese aviso reemplaza al anterior
         await changeStatus(status, showNotice, [here, { place: 'notice' }])
     }
@@ -236,7 +235,7 @@ function FollowUpCard({ item, people, onDone, onReplySaved, select }: FollowUpCa
                         Preparar mensaje
                     </Button>
                 )}
-                {!isWaiting && (
+                {canNoteFollowUp(item.state, clock?.now) && (
                     <Button
                         size="sm"
                         variant={draft.plan || item.state.urgency === 'COLD' ? 'outline' : 'default'}
@@ -562,8 +561,9 @@ function SavedReplyNotice({ saved, people, onClose }: SavedReplyNoticeProps) {
  * cada acción la vuelve a pedir, y así esta sección y la cola de abajo siempre dicen lo mismo.
  */
 export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpView; people: PeopleData['byApplication']; canPasteReply: boolean }) {
-    const { today, interviews, waiting, cold } = view
+    const { today, replied, interviews, waiting, cold } = view
     const hydrated = useHydrated()
+    const repliedId = useId()
     const agendaId = useId()
     const headingId = useId()
     const headingRef = useRef<HTMLHeadingElement>(null)
@@ -610,6 +610,15 @@ export function FollowUpBoard({ view, people, canPasteReply }: { view: FollowUpV
                 <CardList list={today}>
                     {(item) => <FollowUpCard key={item.id} item={item} people={people} onDone={focusHeading} onReplySaved={setSaved} />}
                 </CardList>
+            )}
+
+            {replied.total > 0 && (
+                <section aria-labelledby={repliedId} className="space-y-3">
+                    <h3 id={repliedId} className="font-semibold">Recién te respondieron ({replied.total})</h3>
+                    <CardList list={replied}>
+                        {(item) => <FollowUpCard key={item.id} item={item} people={people} onDone={focusHeading} onReplySaved={setSaved} />}
+                    </CardList>
+                </section>
             )}
 
             {interviews.total > 0 && (
