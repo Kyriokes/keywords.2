@@ -23,6 +23,10 @@
 - **Historial Inmutable:** Mantiene un registro exacto del título y la descripción original del trabajo en el momento de la postulación.
 - **Historial de Estados:** Guarda por qué estados pasó cada postulación y cuándo, así una entrevista que terminó en rechazo sigue contando.
 - **Búsqueda Diaria de Ofertas:** Revisa los portales que marques (entre ellos Bumeran y ZonaJobs) y las empresas que sigas en Greenhouse, Lever, Ashby, Workable, SmartRecruiters y HiringRoom, que se pueden buscar por nombre. Al cargar a mano una oferta que no había traído, explica por qué.
+- **Para Seguir:** Dice a qué empresas conviene escribirles hoy, cuáles esperan y cuáles ya no vale la pena insistir. Prepara el borrador del mensaje con IA; lo mandás vos y acá queda anotado.
+- **Respuestas de las Empresas:** Pegás el mail y reconoce si es un rechazo, una entrevista, una oferta o un pedido, y de qué postulación. En la web el mail no sale del navegador: se guarda un resumen corto que confirmás, no el mail.
+- **Entrevistas y Contactos:** Carga la entrevista a mano o desde una invitación `.ics`, con la zona horaria de la empresa, y la agrega a tu calendario. También guarda con quién hablaste en cada una.
+- **Herramientas para Claude:** Por el servidor MCP, Claude ve a quién escribirle (`get_follow_ups`), busca una postulación (`find_application`), reconoce una respuesta (`match_reply`) y, con tu confirmación, anota mensajes (`record_follow_up`), respuestas (`record_reply`) y entrevistas (`save_interview`). No manda mails.
 
 ### 3. Análisis de Match con IA
 - **Análisis de Brechas (Gap Analysis):** Compara el CV procesado contra la descripción del trabajo para identificar palabras clave y habilidades faltantes.
@@ -126,7 +130,11 @@ pnpm test
 - Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 
 ## 📦 Publicar esta versión
-El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae dos: `20261223120000_application_event` (la tabla `ApplicationEvent`) y `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas. Por eso **las migraciones van antes del deploy**. Las dos solo agregan, así que el código anterior sigue andando con ellas aplicadas. Con `DATABASE_URL` apuntando a producción:
+El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae dos: `20261223120000_application_event` (la tabla `ApplicationEvent`) y `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`; además completa la fecha de envío que les falta a postulaciones viejas). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas. Por eso **las migraciones van antes del deploy**. Las dos solo agregan y completan vacíos, así que el código anterior sigue andando con ellas aplicadas.
+
+La fecha de envío que se completa es la de carga de cada postulación, igual que en las nuevas, y solo en las que figuran como enviadas, en entrevista o rechazadas. Las estadísticas no cambian. En la pantalla, las viejas pasan a verse en "Enviadas" y en "Para seguir": las de hace más de un mes, entre las frías, y las de más de 60 días sin movimiento se pueden cerrar juntas.
+
+Con `DATABASE_URL` apuntando a producción:
 
 1. Mirá en qué estado está la base:
    ```bash
@@ -137,7 +145,7 @@ El build (`prisma generate && next build`) no aplica migraciones, y esta versió
    pnpm exec prisma migrate deploy
    ```
 3. Publicá el código.
-4. Corré una vez más el SQL de la primera, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3. La de entrevistas y contactos no hace falta repetirla.
+4. Corré una vez más el SQL de la primera, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3. La de entrevistas y contactos no hace falta repetirla: el código anterior ya guarda la fecha de envío de las nuevas.
    ```bash
    pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
    ```

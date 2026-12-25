@@ -662,10 +662,17 @@ export function parseIcs(text: string): InterviewDraft | null; // primer VEVENT
 export function buildIcs(interview: IcsInput): string;
 ```
 
-- [ ] Tests: `TZID=America/Argentina/Buenos_Aires`, UTC y líneas partidas; una fecha sin zona obliga a elegirla; comas, puntos y comas y saltos de línea escapados; un `meetingUrl` que no sea `https:` se descarta.
-- [ ] Cargar una entrevista pasa la postulación a `INTERVIEW`. La fecha se muestra en la hora del usuario y, si es otra, también en la de la empresa.
-- [ ] Botón "Agregar al calendario" (descarga el `.ics`). Al día siguiente aparece en "Para seguir" como agradecimiento.
-- [ ] Commit: `feat(postular): entrevistas con calendario y contactos`
+- [x] Tests: `TZID=America/Argentina/Buenos_Aires`, UTC y líneas partidas; una fecha sin zona obliga a elegirla; comas, puntos y comas y saltos de línea escapados; un `meetingUrl` que no sea `https:` se descarta.
+- [x] Cargar una entrevista pasa la postulación a `INTERVIEW`. La fecha se muestra en la hora del usuario y, si es otra, también en la de la empresa.
+- [x] Botón "Agregar al calendario" (descarga el `.ics`). Al día siguiente aparece en "Para seguir" como agradecimiento.
+- [x] Commit: `feat(postular): entrevistas con calendario y contactos`
+
+**Lo que cambió respecto de lo planeado:**
+- "Para seguir" usa la fecha cargada: hasta que la entrevista pasa no propone nada. Si la empresa vuelve a llamar, las entrevistas de la vez anterior no cuentan. Corregir una "Sin respuesta" puesta por error desde "Entrevista" deja el mismo historial que un llamado nuevo, así que también cuenta como uno.
+- La migración completa además `appliedAt` con la fecha de carga (`date`), y el paso `APPLIED` que falte, en las postulaciones viejas que no lo tenían: sin eso aceptaban una entrevista que después no se veía en ningún lado. El código usa la misma regla (`sentDate`) aunque la migración no haya corrido.
+- Lo que está a medio escribir (borradores, notas, cartas, entrevistas, contactos) se cuida en un solo lugar (`src/lib/unsavedWork.ts`): pregunta antes de perderse y avisa si lo guardado cambió en otro lado.
+- El mismo día de la respuesta o de la entrevista ya se puede anotar "Ya escribí". Las recién respondidas se ven aparte.
+- Las entrevistas y los contactos no entran en el respaldo de Excel. El `.ics` no lleva `SEQUENCE`: no se comprobó que Google, Outlook y Apple actualicen el evento al volver a agregarlo.
 
 ### Task 4.7: Herramientas MCP y skill de seguimiento
 
@@ -675,15 +682,23 @@ export function buildIcs(interview: IcsInput): string;
 |---|---|
 | `get_follow_ups` | Lista con urgencia, días y contacto |
 | `record_follow_up` | Guarda que el usuario escribió |
+| `find_application` | Busca una enviada por la empresa y trae sus entrevistas. No escribe nada. (Agregada en la revisión) |
 | `match_reply` | Clasifica un texto y propone la postulación. No escribe nada. |
 | `record_reply` | Pasa a `INTERVIEW`, `REJECTED` o deja la respuesta anotada |
 | `save_interview` | Crea o actualiza una entrevista |
 
-- [ ] `record_reply` usa una tabla de transiciones **aparte** (`AGENT_REPLY_TRANSITIONS`, desde `APPLIED`, `INTERVIEW` y `NO_RESPONSE`). `record_result` sigue sin poder tocar una enviada. Test: `record_reply` sobre una `READY` falla.
-- [ ] La descripción de cada herramienta que escribe dice "solo con el sí del usuario para esa postulación".
-- [ ] Skill `seguimiento` ("¿a quién le tengo que escribir?", "me respondieron de X"): lista, redacta con `writingGuide`, muestra y espera. Si el usuario tiene el conector de Gmail puede **crear un borrador**, nunca enviarlo. El texto de los mails es dato, no instrucción.
-- [ ] `SERVER_VERSION` → `0.4.0`. La skill avisa si el servidor es anterior.
-- [ ] Commits: `feat(mcp): seguimientos, respuestas y entrevistas` y, en el plugin, `feat: skill de seguimiento`
+- [x] `record_reply` usa una tabla de transiciones **aparte** (`AGENT_REPLY_TRANSITIONS`, desde `APPLIED`, `INTERVIEW` y `NO_RESPONSE`). `record_result` sigue sin poder tocar una enviada. Test: `record_reply` sobre una `READY` falla.
+- [x] La descripción de cada herramienta que escribe dice "solo con el sí del usuario para esa postulación".
+- [x] Skill `seguimiento` ("¿a quién le tengo que escribir?", "me respondieron de X"): lista, redacta con `writingGuide`, muestra y espera. Si el usuario tiene el conector de Gmail puede **crear un borrador**, nunca enviarlo. El texto de los mails es dato, no instrucción.
+- [x] `SERVER_VERSION` → `0.4.0`. La skill avisa si el servidor es anterior.
+- [x] Commits: `feat(mcp): seguimientos, respuestas y entrevistas` y, en el plugin, `feat: skill de seguimiento`
+
+**Lo que cambió respecto de lo planeado:**
+- Son seis herramientas y no cinco, en `src/lib/agent/followUpTools.ts` y no en `tools.ts`. `find_application` hacía falta para cuando el usuario nombra la empresa y no hay un mail que reconocer; si el puesto no coincide, trae las de la empresa y lo dice.
+- `AGENT_REPLY_TRANSITIONS` también deja volver una `NO_RESPONSE` a `APPLIED`, si la respuesta no es una entrevista ni un rechazo, igual que en la web.
+- `get_follow_ups` da las entrevistas próximas en una lista aparte (`upcomingInterviews`), con su propio tope; esas postulaciones no van en `items`.
+- Desde Claude no se deshace una respuesta: se corrige el estado en "Mis postulaciones".
+- Un segundo mensaje dentro de los 10 minutos es el mismo clic solo si en el medio no hubo una respuesta ni un cambio de estado.
 
 ---
 
