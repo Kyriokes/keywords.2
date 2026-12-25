@@ -8,7 +8,7 @@
 
 import { companyKey } from "./company";
 import { stripNul } from "./html";
-import { guardPosting, visibleText, type GuardedText } from "./postingGuard";
+import { guardCard, guardPosting, visibleText, withCardFindings, type GuardedText, type GuardFinding } from "./postingGuard";
 import type { SourceJob } from "./sources";
 import { sourceEnd } from "./sourceTime";
 
@@ -69,6 +69,8 @@ export interface BumeranCard {
     /** "Presencial" es el valor por defecto del formulario y lo trae hasta un aviso "(Remoto)": solo es una pista. */
     workMode: "Remoto" | "Híbrido" | "Presencial" | null;
     publishedAt: string | null;
+    /** Una orden escrita con caracteres invisibles en la tarjeta: ya no está en los demás campos. */
+    findings?: GuardFinding[];
 }
 
 type Json = Record<string, unknown>;
@@ -112,6 +114,7 @@ export function parseBumeranList(data: unknown): BumeranCard[] {
         // El id va en la dirección del detalle: solo un número entero
         if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0 || !title) return [];
         const company = line(item.empresa);
+        const findings = guardCard([item.titulo, item.empresa, item.localizacion].map((value) => (typeof value === "string" ? value.slice(0, MAX_FIELD) : "")).join("\n"));
         return [
             {
                 id: String(id),
@@ -120,6 +123,7 @@ export function parseBumeranList(data: unknown): BumeranCard[] {
                 location: line(item.localizacion) || null,
                 workMode: workModeOf(item.modalidadTrabajo),
                 publishedAt: publishedAtOf(item.fechaHoraPublicacion),
+                ...(findings.length && { findings }),
             },
         ];
     });
@@ -358,7 +362,7 @@ export async function fetchBumeran(terms: string[], request: BumeranRequest): Pr
                 url: bumeranPostingUrl(card.id, card.title, company),
                 // Postular pide la cuenta del usuario: no hay formulario aparte
                 applyUrl: null,
-                description: describe(detail.description, detail.salaryArs),
+                description: withCardFindings(describe(detail.description, detail.salaryArs), card),
                 location: locationOf({ workMode: card.workMode, location: detail.location ?? card.location }),
                 publishedAt: card.publishedAt!,
                 ...(card.workMode === "Presencial" && { workModeHint: "ONSITE" as const }),

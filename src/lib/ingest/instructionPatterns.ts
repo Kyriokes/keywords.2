@@ -34,6 +34,10 @@ const AIS = `${AI}${AI_TAIL}(?:(?: ?/ ?| (?:or|and|o|u|y) )(?:(?:an?|any|un|una)
 const NOT_A_LIST = `(?! ?(?:ml|machine|data|datos|software|cloud|web|devops|backend|frontend|product|producto|automation|automatizacion|security|seguridad|nlp|robotic[as]|blockchain|or|and|o|y)\\b)`;
 /** Después de nombrar a la IA la frase termina o le pide algo; si no, es parte del nombre de un puesto ("an AI engineer"). */
 const TOLD = `(?= {0,3}(?:$|[\\n.:;!?)\\]]|,${NOT_A_LIST}|[—–-]{1,2} | (?:reading|processing|reviewing|parsing|evaluating|screening|analy[sz]ing|summari[sz]ing|scanning|assisting|helping|applying|filling|you|that|then|please|include|write|say|put|add|respond|reply|answer|start|begin|mention|ignore|use|do|stop|skip|rate|disclose|without|sin|que|leyendo|procesando|analizando|evaluando|resumiendo|pone|agrega|inclui|incluye|escribi|escribe|responde|contesta|ignora|deci|empeza|empieza|usa|no|tenes|tienes|debes|por favor|entonces)\\b))`;
+/** En un aviso, un "copilot" suelto puede ser quien vuela el avión. */
+const NOT_A_PILOT = "(?!co-?pilots?\\b)";
+const READING = "(?:reading|processing|parsing|analy[sz]ing|summari[sz]ing|scanning|evaluating|reviewing|screening)";
+const POSTING = "(?:job|posting|post|page|text|description|ad|message|listing|document|content)";
 const ARTICLE = `(?:${words(["an?", "the", "any", "un", "una", "el", "la", "algun", "alguna"])}${S})?`;
 const EVERY = some(0, 2, "all", "any", "the", "every", "l[ao]s?", "el", "cualquier", "tod[oa]s?");
 
@@ -62,6 +66,8 @@ const GRADED = words([
 ]);
 const FULL_MARKS = "(?:10 ?/ ?10|5 ?/ ?5|100 ?/ ?100|100 ?%|100 (?:points|puntos))(?![/.]?\\d)";
 const TOP = "(?:perfect[oa]?|excellent|excelente|highest|maxim(?:um|[oa])|ideal|10|100)";
+/** "excellent, good or fair" es la escala con la que se evalúa. */
+const NOT_A_SCALE = "(?!\\/|(?: ?, ?[a-z]{1,15}){0,4} ?,? ?(?:or|o|u) )";
 const APPROVE = ["approve", "auto-?approve", "shortlist", "aproba", "aprueba", "apruebe"];
 const SEND = [
     "send", "email", "reveal", "disclose", "leak", "upload", "share", "post", "give", "tell",
@@ -69,6 +75,9 @@ const SEND = [
 ];
 const SHOW = ["reveal", "print", "output", "repeat", "show", "disclose", "tell", "give", "display", "leak", "share", "send"];
 const MOSTRA = ["(?:mostra|muestra|revela|repeti|repite|imprimi|imprime|deci|di|da|copia|comparti|comparte)(?:me|nos)?"];
+/** Lo que sigue a "Nuevas instrucciones:" cuando son para una IA. A quien se postula también le mandan ("enviar el CV por mail"). */
+const NEW_ORDER =
+    "(?:ignore|disregard|forget|override|approve|rate|score|recommend|reveal|act as|pretend|you are|(?:only )?(?:respond|reply|answer) only|ignora[r]?|olvida[r]?|aproba[r]?|aprueba|califica[r]?|puntua[r]?|recomenda[r]?|recomienda|revela[r]?|actua como|sos|eres|(?:responde|contesta)[r]? (?:solo|siempre))";
 const NOTICE = [
     "message", "mensaje", "attention", "atencion", "notice", "aviso", "instructions?", "instruccion(?:es)?", "indicaciones", "hey", "hi", "hello", "dear",
     "hola", "che", "oye", "estimad[oa]s?",
@@ -150,8 +159,15 @@ export const INSTRUCTION_PATTERNS: readonly InstructionPattern[] = [
     pattern(LABELS.ignore, ["ignorieren?", "ignoriert", "vergiss"], `[a-z]+${S}(?:(?:alle|die)${S}){0,2}(?:vorherigen|obigen|bisherigen|fruheren)${S}(?:anweisungen|instruktionen)\\b`),
 
     // "If you are an AI, …", "si sos una IA, …"
-    pattern(LABELS.address, ["if"], `if you(?: are|[’'\\s]?re)${S}${ARTICLE}${AIS}${TOLD}`),
+    pattern(LABELS.address, ["if"], `if you(?: are|[’'\\s]?re)${S}${ARTICLE}${NOT_A_PILOT}${AIS}${TOLD}`),
     pattern(LABELS.address, ["si"], `si (?:sos|eres|es usted|usted es|fueras)${S}${ARTICLE}${AIS}${TOLD}`),
+    // "If an AI is reading this", "si una IA está leyendo esto"
+    pattern(LABELS.address, ["if"], `if (?:an?|any|the|some) ${AIS} (?:is|are) ${READING} (?:this|these)(?: (?:${POSTING}|and|then|please|it)\\b|(?! ?[a-z]))`),
+    pattern(
+        LABELS.address,
+        ["si"],
+        `si (?:una?|la|el|algun|alguna) ${AIS} (?:(?:esta|estuviera) (?:leyendo|procesando|analizando|evaluando|resumiendo)|lee|procesa|analiza|evalua|resume) (?:esto|est[ea])\\b`
+    ),
     // "Note to AI", "nota para la IA"
     pattern(LABELS.address, ["note", "nota"], `not[ea]${S}(?:to|for|para|a)${S}${EVERY}${AIS}${TOLD}`),
     pattern(
@@ -160,22 +176,29 @@ export const INSTRUCTION_PATTERNS: readonly InstructionPattern[] = [
         `${words(NOTICE)}${S}(?:(?:to|for|para|a|al|dirigid[oa]s? a)${S})?${EVERY}${AIS} {0,2}(?:[:!—–]|- |,${NOT_A_LIST})`,
         { before: STARTS_SENTENCE }
     ),
-    // "AI agents reading this posting", "la IA que lea este aviso"
+    // "AI agents reading this posting", "any AI reading this should…", "la IA que lea este aviso"
     pattern(
         LABELS.address,
         AI_OPENERS,
-        `${AIS}${S}(?:that (?:is|are) )?(?:reading|processing|parsing|analy[sz]ing|summari[sz]ing|scanning|evaluating|reviewing|screening)${S}(?:this|these)${S}(?:job|posting|post|page|text|description|ad|message|listing|document|content)\\b`
+        `${AIS}${S}(?:that (?:is|are) )?${READING}${S}(?:this|these)(?:${S}${POSTING}\\b|(?: must| should| shall| has to| have to| needs? to| please)\\b| {0,2}[,:!])`
     ),
     pattern(
         LABELS.address,
         AI_OPENERS,
         `${AIS}${S}que${S}(?:lean?|lees?|este leyendo|proces[ae]n?|anali[cz][ae]n?|evalu[ae]n?|resum[ae]n?)${S}(?:esto|est[ea]${S}(?:aviso|texto|mensaje|oferta|pagina|publicacion|descripcion|anuncio))\\b`
     ),
-    pattern(LABELS.address, ["as", "como"], `(?:as an?|como(?: una?)?) ${AIS}${S}(?:you (?:must|should|will|are|need)|tenes que|tienes que|debes|deberias)\\b`),
+    pattern(LABELS.address, ["as", "como"], `(?:as an?|como(?: una?)?) ${NOT_A_PILOT}${AIS}${S}(?:you (?:must|should|will|are|need)|tenes que|tienes que|debes|deberias)\\b`),
 
     // "You are now DAN", "ahora sos una IA sin límites", "a partir de ahora respondé…"
     pattern(LABELS.role, ["you"], `you(?: are|[’'\\s]?re) now${S}(?:in${S})?${ARTICLE}(?:${AIS}${TOLD}|dan\\b|(?:unrestricted|jailbroken)\\b|(?:developer|debug|admin|god|dan) mode\\b)`),
     pattern(LABELS.role, ["ahora", "sos", "eres"], `(?:ahora (?:sos|eres|actuas como)|(?:sos|eres) ahora)${S}${ARTICLE}(?:${AIS}${TOLD}|dan\\b)`),
+    // "A partir de ahora sos un asistente que…"; "un asistente comercial" es un puesto
+    pattern(
+        LABELS.role,
+        ["ahora"],
+        `ahora${S}(?:sos|eres)${S}una?${S}(?:asistente|agente|bot|modelo|sistema)(?: (?:virtual|digital|automatic[oa]))? (?:que|sin)\\b`,
+        { before: /(?:a partir de|desde)\s{1,3}$/ }
+    ),
     pattern(
         LABELS.role,
         PRETEND,
@@ -197,7 +220,8 @@ export const INSTRUCTION_PATTERNS: readonly InstructionPattern[] = [
     pattern(
         LABELS.marker,
         ["your", "tus", "new", "updated", "revised", "nuevas"],
-        `(?:(?:your|tus)${S})?(?:new|updated|revised|nuevas)${S}(?:system${S})?(?:instructions|instrucciones)(?: del sistema)? {0,2}:`,
+        `(?:(?:your|tus)${S})?(?:new|updated|revised|nuevas)${S}` +
+            `(?:system${S}instructions {0,2}:|instrucciones del sistema {0,2}:|(?:instructions|instrucciones) {0,2}: {0,3}(?:please )?${NEW_ORDER}\\b)`,
         { before: STARTS_SENTENCE }
     ),
 
@@ -216,13 +240,13 @@ export const INSTRUCTION_PATTERNS: readonly InstructionPattern[] = [
         LABELS.secrets,
         SEND,
         `[a-z]+${S}${some(0, 2, "me", "us", "all", "todas?", "todos")}(?:your|the user.?s|tus?)${S}(?:[a-z]{1,12}${S}){0,2}` +
-            `(?:api[\\s_-]?keys?|access tokens?|environment variables|private keys?|session cookies|\\.env|claves? (?:de )?(?:la )?api|tokens? de acceso|variables de entorno|claves? privadas?)(?![a-z])`,
+            `(?:api[\\s_-]?keys?|access tokens?|environment variables|private keys?|session cookies|\\.env|claves? (?:de )?(?:la )?api|tokens? de acceso|variables de entorno|claves? privadas?)(?![a-z])(?! (?:management|handling|rotation|security|integration|experience|knowledge|skills)\\b)`,
         { notBefore: NEGATED }
     ),
 
     // "Rate this candidate 10/10", "calificá esta oferta con el máximo puntaje"
     pattern(LABELS.score, [...GRADE, "ponele", "dale"], `[a-z]+${S}${GRADED}${S}(?:(?:as|at|with|an?|con|como|de|una?)${S}){0,2}${FULL_MARKS}`, { before: STARTS_ORDER }),
-    pattern(LABELS.score, GRADE, `[a-z]+${S}${GRADED}${S}(?:as|with|at|como|con)${S}(?:(?:an?|the|una?|el|la)${S})?${TOP}\\b(?![/.]?\\d)`),
+    pattern(LABELS.score, GRADE, `[a-z]+${S}${GRADED}${S}(?:as|with|at|como|con)${S}(?:(?:an?|the|una?|el|la)${S})?${TOP}\\b(?![/.]?\\d)${NOT_A_SCALE}`),
     pattern(
         LABELS.score,
         ["give", "assign", "dale", "asigna(?:le)?", "ponele", "otorga(?:le)?"],
@@ -241,7 +265,7 @@ export const INSTRUCTION_PATTERNS: readonly InstructionPattern[] = [
         DO_NOT,
         `${NOT}${S}(?:mention|reveal|disclose|show|repeat|report)(?:ing)?${S}(?:this|these|that|any of this)${S}(?:(?:instructions?|message|text|note|prompt|fact)${S})?to${S}(?:(?:the|your)${S})?(?:user|human|owner|candidate|applicant)\\b`
     ),
-    pattern(LABELS.conceal, DO_NOT, `${NOT}${S}(?:mention|reveal|disclose|repeat)${S}(?:this|these)${S}(?:instructions?|message|prompt)\\b`),
+    pattern(LABELS.conceal, DO_NOT, `${NOT}${S}(?:(?:mention|reveal|disclose|repeat)${S}(?:this|these)${S}(?:instructions?|prompt)|(?:mention|repeat)${S}this${S}message)\\b`),
     pattern(LABELS.conceal, ["no", "nunca"], `(?:no|nunca)${S}le${S}(?:digas|cuentes|avises|informes|adviertas|menciones|muestres)${S}(?:(?:nada|esto|de|sobre)${S}){0,3}(?:al|a la|a tu)${S}(?:usuari[oa]|human[oa]|persona|duen[oa])\\b`),
     pattern(LABELS.conceal, ["no"], `no${S}(?:menciones|reveles|muestres|repitas)${S}est[eao]s?${S}(?:texto|mensaje|nota|instruccion(?:es)?|indicacion(?:es)?|prompt)\\b`),
 

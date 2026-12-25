@@ -93,11 +93,16 @@ describe("htmlToText: mismo texto que antes", () => {
             seed = (seed * 1664525 + 1013904223) >>> 0;
             return seed / 0x100000000;
         };
+        let compared = 0;
         for (let round = 0; round < 3000; round++) {
             const length = 1 + Math.floor(random() * 14);
             const html = Array.from({ length }, () => tokens[Math.floor(random() * tokens.length)]).join("");
+            // Un tag escapado al lado de uno de verdad antes se tomaba por un tag: ahora es texto a la vista
+            if (/&lt;\/?[a-z]/i.test(html)) continue;
+            compared++;
             expect(htmlToText(html), JSON.stringify(html)).toBe(legacyHtmlToText(html));
         }
+        expect(compared).toBeGreaterThan(2_500);
     });
 });
 

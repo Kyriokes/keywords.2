@@ -34,6 +34,7 @@ const EXCERPT_LEAD = 30;
 const LABELS = {
     hidden: "Texto oculto, quitado",
     hiddenInstruction: "Texto oculto dirigido a una IA, quitado",
+    hiddenBlock: "Bloque de texto oculto, quitado",
     mostlyHidden: "Casi todo el aviso estaba oculto: se dejó completo",
     invisible: "Caracteres invisibles, quitados",
     mixedScript: "Palabra con letras de otro alfabeto",
@@ -70,13 +71,30 @@ function charBefore(text: string, at: number): string {
 }
 const charAt = (text: string, at: number) => (at < text.length ? String.fromCodePoint(text.codePointAt(at)!) : "");
 
+const MARK = /\p{M}/u;
+/** Cuántas marcas (vocales, tildes) se saltean para llegar a la letra que las lleva. */
+const MAX_MARKS = 4;
+
+/** Si lo que termina en `at` es una letra, con sus marcas, de una escritura que usa los unidores. */
+function endsInJoiningScript(text: string, at: number): boolean {
+    let char = charBefore(text, at);
+    for (let skipped = 0; skipped < MAX_MARKS && MARK.test(char) && !JOINING_SCRIPT.test(char); skipped++) {
+        at -= char.length;
+        char = charBefore(text, at);
+    }
+    return JOINING_SCRIPT.test(char);
+}
+
 /** Un invisible que forma parte de lo que se ve: une emojis, elige cómo se dibuja uno o une letras en persa o en hindi. */
 function isMeaningful(char: string, text: string, at: number): boolean {
     const before = charBefore(text, at);
     if (char === "\ufe0f" || char === "\ufe0e") return TAKES_VARIATION.test(before);
     if (char !== "\u200d" && char !== "\u200c") return false;
     const after = charAt(text, at + 1);
-    return (char === "\u200d" && EMOJI_END.test(before) && EMOJI.test(after)) || (JOINING_SCRIPT.test(before) && JOINING_SCRIPT.test(after));
+    if (char === "\u200d" && EMOJI_END.test(before) && EMOJI.test(after)) return true;
+    if (!endsInJoiningScript(text, at)) return false;
+    // En hindi U+200D también termina una palabra: le da a la última consonante su media forma
+    return JOINING_SCRIPT.test(after) || (char === "\u200d" && !/[\p{L}\p{M}]/u.test(after));
 }
 
 /**
@@ -85,10 +103,21 @@ function isMeaningful(char: string, text: string, at: number): boolean {
  */
 const UNCOMMON = /[^\t-\r -~\u0085\u00a0-\u00ac\u00ae-\u034e\u2010-\u2029\u2030-\u205f\u20a0-\u2bff]/;
 
-/** Saca los caracteres que no se ven; `count` es cuántos eran. */
-export function stripInvisible(text: string): { text: string; count: number } {
-    if (!UNCOMMON.test(text)) return { text, count: 0 };
+/** Las etiquetas de Unicode son un segundo alfabeto invisible: cada una es una letra ASCII corrida a U+E0000. */
+const TAG_OFFSET = 0xe0000;
+const isTagLetter = (code: number) => code >= TAG_OFFSET + 0x20 && code <= TAG_OFFSET + 0x7e;
+
+interface Stripped {
+    text: string;
+    count: number;
+    /** Lo que decían las etiquetas invisibles que se sacaron, en letras comunes. */
+    smuggled: string;
+}
+
+function strip(text: string): Stripped {
+    if (!UNCOMMON.test(text)) return { text, count: 0, smuggled: "" };
     let count = 0;
+    let smuggled = "";
     let flagEnd = 0;
     const clean = text.replace(INVISIBLE, (char, at: number) => {
         if (at < flagEnd) return char;
@@ -102,9 +131,17 @@ export function stripInvisible(text: string): { text: string; count: number } {
         }
         if (isMeaningful(char, text, at)) return char;
         count++;
+        const code = char.codePointAt(0)!;
+        if (isTagLetter(code)) smuggled += String.fromCharCode(code - TAG_OFFSET);
         return "";
     });
-    return { text: count ? clean : text, count };
+    return { text: count ? clean : text, count, smuggled };
+}
+
+/** Saca los caracteres que no se ven; `count` es cuántos eran. */
+export function stripInvisible(text: string): { text: string; count: number } {
+    const clean = strip(text);
+    return { text: clean.text, count: clean.count };
 }
 
 /** Un campo corto (título, empresa) sin caracteres invisibles. */
@@ -168,8 +205,10 @@ const WORD_WITH_OTHERS = /[A-Za-z\u00c0-\u024f\u0370-\u03ff\u0400-\u052f]{3,60}/
 function findMixedScript(text: string): GuardFinding[] {
     if (!OTHER_ALPHABET.test(text)) return [];
     for (const match of text.matchAll(WORD_WITH_OTHERS)) {
-        const others = Array.from(match[0]).filter((char) => OTHER_ALPHABET.test(char));
-        if (others.length === 0 || match[0].length - others.length < 2 || !others.every((char) => LOOKALIKES.includes(char))) continue;
+        // "TNFα", "IFNα": una alfa al final es parte del nombre
+        const word = match[0].replace(/α$/, "");
+        const others = Array.from(word).filter((char) => OTHER_ALPHABET.test(char));
+        if (others.length === 0 || word.length - others.length < 2 || !others.every((char) => LOOKALIKES.includes(char))) continue;
         return [{ kind: "MIXED_SCRIPT", label: LABELS.mixedScript, excerpt: excerptAt(text, match.index) }];
     }
     return [];
@@ -187,17 +226,21 @@ export interface PostingSection {
     format: PostingFormat;
 }
 
-/** Con menos texto que esto a la vista, y diez veces más escondido, lo escondido era el aviso. */
-const MIN_POSTING = 200;
-const HIDDEN_RATIO = 10;
-function wasMostlyHidden(visible: number, hidden: number): boolean {
-    if (visible === 0) return hidden > 0;
-    return visible < MIN_POSTING && hidden >= Math.max(MIN_POSTING, visible * HIDDEN_RATIO);
-}
+/** Desde este largo lo escondido puede ser parte del aviso, plegada: si se quita, se dice. */
+const HIDDEN_BLOCK = 200;
+/** Lo escondido era el aviso: hay más que a la vista, o a la vista no queda nada. */
+const wasMostlyHidden = (visible: number, hidden: number) => (visible === 0 ? hidden > 0 : hidden >= HIDDEN_BLOCK && hidden > visible);
+
+/** La orden escrita con etiquetas invisibles, si la hay. */
+const findSmuggled = (smuggled: string): GuardFinding[] =>
+    findInstructions(smuggled)
+        .slice(0, 1)
+        .map(({ excerpt }) => ({ kind: "HIDDEN_HTML", label: LABELS.hiddenInstruction, excerpt }));
 
 /**
  * Limpia un aviso que llega en partes y las une con un renglón en blanco. Hay páginas que dejan todo adentro de un
- * contenedor plegado: si al sacar lo oculto no queda casi nada, el aviso se deja completo.
+ * contenedor plegado: si lo oculto es más largo que lo que queda a la vista, el aviso se deja completo. Perder parte
+ * de un aviso real es peor que dejar pasar un ataque.
  */
 export function guardSections(sections: PostingSection[]): GuardedText {
     const parts = sections.map(({ heading, raw, format }) => {
@@ -212,8 +255,10 @@ export function guardSections(sections: PostingSection[]): GuardedText {
             dropped: readableHtmlToText(scan.dropped.join(" ")),
         };
     });
-    const all = (key: "hidden" | "dropped") => visibleText(parts.map((part) => part[key]).filter(Boolean).join(" ")).trim();
-    const hidden = all("hidden");
+    const all = (key: "hidden" | "dropped") => strip(parts.map((part) => part[key]).filter(Boolean).join(" "));
+    const hiddenParts = all("hidden");
+    const dropped = all("dropped");
+    const hidden = hiddenParts.text.trim();
     const visibleLength = parts.reduce((sum, part) => sum + visibleText(part.visible).trim().length, 0);
     const keepsHidden = wasMostlyHidden(visibleLength, hidden.length);
 
@@ -225,13 +270,16 @@ export function guardSections(sections: PostingSection[]): GuardedText {
         .filter(({ text }) => text)
         .map(({ heading, text }) => (heading ? `${heading}\n${text}` : text))
         .join("\n\n");
-    const { text, count } = stripInvisible(joined);
+    const { text, count, smuggled } = strip(joined);
 
     const findings: GuardFinding[] = [];
-    const removed = [keepsHidden ? "" : hidden, all("dropped")].filter(Boolean).join(" ");
+    const removed = [keepsHidden ? "" : hidden, dropped.text.trim()].filter(Boolean).join(" ");
     const [hiddenInstruction] = findInstructions(removed);
+    const isBlock = !keepsHidden && hidden.length >= HIDDEN_BLOCK;
     if (hiddenInstruction) findings.push({ kind: "HIDDEN_HTML", label: LABELS.hiddenInstruction, excerpt: hiddenInstruction.excerpt });
-    else if (removed) findings.push({ kind: "HIDDEN_HTML", label: LABELS.hidden, excerpt: excerptAt(removed, 0) });
+    else findings.push(...findSmuggled([smuggled, keepsHidden ? "" : hiddenParts.smuggled, dropped.smuggled].join("\n")));
+    if (isBlock) findings.push({ kind: "HIDDEN_HTML", label: LABELS.hiddenBlock, excerpt: excerptAt(hidden, 0) });
+    else if (removed && !hiddenInstruction) findings.push({ kind: "HIDDEN_HTML", label: LABELS.hidden, excerpt: excerptAt(removed, 0) });
     if (keepsHidden) findings.push({ kind: "HIDDEN_HTML", label: LABELS.mostlyHidden, excerpt: excerptAt(hidden, 0) });
     if (count) findings.push({ kind: "INVISIBLE_CHARS", label: LABELS.invisible, excerpt: excerptAt(text, joined.search(INVISIBLE)) });
     return { text, findings: [...findings, ...findInVisible(text)] };
@@ -240,8 +288,33 @@ export function guardSections(sections: PostingSection[]): GuardedText {
 /** Limpia el texto de un aviso y dice qué se encontró. En "text" el texto queda igual, salvo los caracteres invisibles. */
 export const guardPosting = (raw: string, format: PostingFormat): GuardedText => guardSections([{ raw, format }]);
 
-/** Lo que hay que avisar de un campo corto, ya limpio con visibleText: el título o la empresa. */
-export const guardField = (text: string | null): GuardFinding[] => (text ? findInVisible(text) : []);
+/** Lo que hay que avisar de un texto como llegó, sin limpiar. */
+function findInRaw(raw: string): GuardFinding[] {
+    const { text, smuggled } = strip(raw);
+    return [...findSmuggled(smuggled), ...findInVisible(text)];
+}
+
+/**
+ * La tarjeta de un portal que se lee antes que el aviso y guarda sus campos ya limpios: de una orden escrita con
+ * etiquetas invisibles no quedaría rastro. `raw` es la tarjeta como llegó, en texto.
+ */
+export const guardCard = (raw: string): GuardFinding[] => findSmuggled(strip(raw).smuggled);
+
+/** El aviso, con lo que se encontró en su tarjeta. */
+export const withCardFindings = (description: GuardedText, { findings = [] }: { findings?: GuardFinding[] }): GuardedText => ({
+    ...description,
+    findings: [...description.findings, ...findings],
+});
+
+/** Lo que hay que avisar de un campo corto, sin limpiar: el título o la empresa. */
+export const guardField = (raw: string | null): GuardFinding[] => (raw ? findInRaw(raw) : []);
+
+/** Lo que dice la nota de cada cosa que frena. Es también lo que se busca en la nota de una oferta guardada. */
+const WARNINGS = {
+    instruction: "trae texto dirigido a una IA",
+    hiddenInstruction: "traía escondido texto dirigido a una IA",
+    mixedScript: "mezcla letras de otro alfabeto",
+} as const;
 
 /**
  * Las advertencias que frenan la aprobación automática, sin citar el aviso. Un ícono escondido o un guion opcional se
@@ -250,15 +323,18 @@ export const guardField = (text: string | null): GuardFinding[] => (text ? findI
 export function guardWarnings(findings: readonly GuardFinding[]): string[] {
     const has = (kind: GuardKind, label?: string) => findings.some((finding) => finding.kind === kind && (!label || finding.label === label));
     return [
-        has("INSTRUCTION") && "trae texto dirigido a una IA",
-        has("HIDDEN_HTML", LABELS.hiddenInstruction) && "traía escondido texto dirigido a una IA",
-        has("MIXED_SCRIPT") && "mezcla letras de otro alfabeto",
-    ].filter((warning): warning is string => !!warning);
+        has("INSTRUCTION") && WARNINGS.instruction,
+        has("HIDDEN_HTML", LABELS.hiddenInstruction) && WARNINGS.hiddenInstruction,
+        has("MIXED_SCRIPT") && WARNINGS.mixedScript,
+    ].filter((warning) => warning !== false);
 }
 
 /** Lo que se anota en la oferta sin frenar nada. */
-export const guardNotes = (findings: readonly GuardFinding[]): string[] =>
-    findings.some(({ label }) => label === LABELS.mostlyHidden) ? ["el portal tenía oculto casi todo el aviso"] : [];
+export function guardNotes(findings: readonly GuardFinding[]): string[] {
+    const has = (label: string) => findings.some((finding) => finding.label === label);
+    if (has(LABELS.mostlyHidden)) return ["el portal tenía oculto casi todo el aviso"];
+    return has(LABELS.hiddenBlock) ? ["se quitó un bloque de texto que el portal tenía oculto"] : [];
+}
 
 /** Un aviso sobre el texto de una oferta, sin el pedazo: solo palabras de KeyWords. */
 export type PostingWarning = Pick<GuardFinding, "kind" | "label">;
@@ -268,6 +344,25 @@ export type PostingWarning = Pick<GuardFinding, "kind" | "label">;
  * filtro, que pueden tener caracteres invisibles.
  */
 export function postingWarnings(offer: { jobTitle: string; company: string | null; jobDescription: string }): PostingWarning[] {
-    const text = visibleText([offer.jobTitle, offer.company ?? "", offer.jobDescription].join("\n"));
-    return findInVisible(text).map(({ kind, label }) => ({ kind, label }));
+    return findInRaw([offer.jobTitle, offer.company ?? "", offer.jobDescription].join("\n")).map(({ kind, label }) => ({ kind, label }));
+}
+
+/** Lo que cuenta cada advertencia que la búsqueda deja en la nota. */
+const NOTED: Record<string, PostingWarning> = {
+    [WARNINGS.instruction]: { kind: "INSTRUCTION", label: "Texto dirigido a una IA" },
+    [WARNINGS.hiddenInstruction]: { kind: "HIDDEN_HTML", label: LABELS.hiddenInstruction },
+    [WARNINGS.mixedScript]: { kind: "MIXED_SCRIPT", label: LABELS.mixedScript },
+};
+
+/**
+ * Todo lo que hay que avisar de una oferta guardada: lo de su texto y lo que quedó en la nota, que es el único rastro
+ * de lo que se le quitó. Es lo que miran la tarjeta, la aprobación en grupo y el agente.
+ */
+export function offerWarnings(offer: Parameters<typeof postingWarnings>[0] & { notes: string | null }): PostingWarning[] {
+    const warnings = postingWarnings(offer);
+    for (const part of (offer.notes ?? "").split(/ · |\n/)) {
+        const noted = Object.hasOwn(NOTED, part) ? NOTED[part] : undefined;
+        if (noted && !warnings.some(({ kind }) => kind === noted.kind)) warnings.push(noted);
+    }
+    return warnings;
 }

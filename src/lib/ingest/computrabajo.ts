@@ -5,7 +5,7 @@
  */
 
 import { htmlToText } from "./html";
-import { guardPosting, visibleText, type GuardedText } from "./postingGuard";
+import { guardCard, guardPosting, visibleText, withCardFindings, type GuardedText, type GuardFinding } from "./postingGuard";
 import type { SourceJob } from "./sources";
 
 const BASE_URL = "https://ar.computrabajo.com";
@@ -58,6 +58,8 @@ export interface ComputrabajoCard {
     tags: string;
     /** Días desde la publicación; null si la fecha no se entendió. */
     ageDays: number | null;
+    /** Una orden escrita con caracteres invisibles en la tarjeta: ya no está en los demás campos. */
+    findings?: GuardFinding[];
 }
 
 const text = (html: string | undefined) => (html ? visibleText(htmlToText(html)).replace(/\s+/g, " ").trim() : "");
@@ -115,6 +117,7 @@ export function parseComputrabajoList(html: string, now: Date = new Date()): Com
         const company =
             text(body.match(/<a class="fc_base t_ellipsis"[^>]*>([\s\S]*?)<\/a>/)?.[1]) ||
             text(body.match(/<p class="dIB fs16 fc_base mt5">([\s\S]*?)<\/p>/)?.[1]);
+        const findings = guardCard(htmlToText(body));
         cards.set(id, {
             id,
             url,
@@ -123,6 +126,7 @@ export function parseComputrabajoList(html: string, now: Date = new Date()): Com
             location: text(body.match(/<p class="fs16 fc_base mt5">([\s\S]*?)<\/p>/)?.[1]) || null,
             tags: text(body.match(/<div class="fs13 mt15">([\s\S]*?)<\/div>/)?.[1]),
             ageDays: computrabajoAgeDays(body.match(/<p class="fs13 fc_aux mt15">([\s\S]*?)<\/p>/)?.[1] ?? "", now),
+            ...(findings.length && { findings }),
         });
     }
     return Array.from(cards.values());
@@ -143,7 +147,9 @@ export function parseComputrabajoDetail(html: string): GuardedText | null {
     if (marker < 0) return null;
     const from = html.lastIndexOf("<div", marker);
     let to = html.indexOf('class="posSticky_m', from);
-    if (to < 0) to = html.indexOf("Postularme", from);
+    // El corte cae adentro del tag que tiene esa clase: se corta donde empieza
+    if (to >= 0) to = html.lastIndexOf("<", to);
+    else to = html.indexOf("Postularme", from);
     if (to < 0) to = from + 30_000;
     const description = guardPosting(html.slice(from, to), "html");
     return description.text ? description : null;
@@ -204,7 +210,7 @@ export async function fetchComputrabajo(terms: string[], getText: GetText, now: 
                 url: card.url,
                 // Postular pide la cuenta del usuario: no hay formulario aparte
                 applyUrl: null,
-                description,
+                description: withCardFindings(description, card),
                 location: computrabajoLocation(card),
                 publishedAt: new Date(now.getTime() - (card.ageDays ?? 0) * DAY_MS).toISOString(),
             },

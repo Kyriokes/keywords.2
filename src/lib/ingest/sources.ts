@@ -103,6 +103,9 @@ const guarded = (raw: unknown, format: PostingFormat): GuardedText | null => {
     return text === null ? null : guardPosting(text, format);
 };
 
+/** Lo mismo con un aviso que llega en varios campos: cada uno se lee aparte, así uno mal cerrado no se come los que siguen. */
+const htmlParts = (parts: unknown[]): GuardedText => guardSections(parts.map((part) => ({ raw: str(part) ?? "", format: "html" })));
+
 /**
  * Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. El título, la empresa y la
  * ubicación los escribe quien publica: se limpian y se recortan acá, que es por donde pasan todas las fuentes, porque
@@ -122,7 +125,7 @@ function job(fields: Omit<SourceJob, "externalId" | "title" | "url" | "descripti
     const applyUrl = isWebUrl(fields.applyUrl) ? fields.applyUrl : null;
     const company = shortField(fields.company, LIMITS.company);
     // Una orden para una IA puede venir también en el título o en el nombre de la empresa
-    const findings = [...fields.description.findings, ...guardField(title), ...guardField(company)];
+    const findings = [...fields.description.findings, ...guardField(str(fields.title)), ...guardField(fields.company)];
     return {
         ...fields,
         externalId,
@@ -389,7 +392,6 @@ export function parseGetOnBoard(data: unknown): IngestedJob[] {
             const companyData = isObject(attributes.company) && isObject(attributes.company.data) ? attributes.company.data : {};
             const company = isObject(companyData.attributes) ? str(companyData.attributes.name) : null;
             const links = isObject(item.links) ? item.links : {};
-            const parts = [attributes.description, attributes.functions, attributes.desirable].map(str).filter(Boolean);
             return job({
                 source: "getonbrd",
                 externalId: item.id,
@@ -397,7 +399,7 @@ export function parseGetOnBoard(data: unknown): IngestedJob[] {
                 company,
                 url: links.public_url,
                 applyUrl: null,
-                description: guarded(parts.join("\n"), "html"),
+                description: htmlParts([attributes.description, attributes.functions, attributes.desirable]),
                 location: getOnBoardLocation(attributes),
                 // Get on Board publica el rango en USD por mes y la fecha en segundos unix
                 ...monthlyUsdRange(attributes.min_salary, attributes.max_salary, "USD", "month"),
@@ -516,9 +518,7 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
     if (!isObject(data)) return null;
     const sections = isObject(data.jobAd) && isObject(data.jobAd.sections) ? data.jobAd.sections : {};
     // La descripción de la empresa queda afuera: no son requisitos y ensucia el match
-    const parts = ["jobDescription", "qualifications", "additionalInformation"]
-        .map((key) => (isObject(sections[key]) ? str(sections[key].text) : null))
-        .filter(Boolean);
+    const parts = ["jobDescription", "qualifications", "additionalInformation"].map((key) => (isObject(sections[key]) ? sections[key].text : null));
     return job({
         source: "smartrecruiters",
         externalId: data.id === undefined ? undefined : atsId(board, data.id),
@@ -526,7 +526,7 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
         company: isObject(data.company) ? str(data.company.name) ?? board : board,
         url: data.postingUrl,
         applyUrl: str(data.applyUrl),
-        description: guarded(parts.join("\n"), "html"),
+        description: htmlParts(parts),
         location: isObject(data.location) ? smartRecruitersLocation(data.location) : null,
         publishedAt: toIsoDate(data.releasedDate),
     });

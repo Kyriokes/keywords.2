@@ -8,7 +8,7 @@
 import type { Seniority } from "@/lib/positions/rules";
 import { htmlToText } from "../html";
 import { mapLimit } from "../mapLimit";
-import { guardSections, visibleText, type GuardedText, type PostingSection } from "../postingGuard";
+import { guardCard, guardSections, visibleText, withCardFindings, type GuardedText, type GuardFinding, type PostingSection } from "../postingGuard";
 import type { AtsListing, SourceJob } from "../sources";
 
 const MAX_PAGES = 10;
@@ -45,6 +45,8 @@ export interface HiringRoomCard {
     seniority: string | null;
     /** Días desde que se publicó, aproximados: el portal solo dice "Hace 7 meses". null si no se entiende. */
     ageDays: number | null;
+    /** Una orden escrita con caracteres invisibles en la tarjeta: ya no está en los demás campos. */
+    findings?: GuardFinding[];
 }
 
 type Json = Record<string, unknown>;
@@ -95,6 +97,7 @@ export function parseHiringRoomPage(data: unknown): { cards: HiringRoomCard[]; t
         const card = html.slice(link.index, links[index + 1]?.index);
         const title = textAfter(card, /name__vacancy/, "</h4>");
         if (!title) return [];
+        const findings = guardCard(htmlToText(card));
         return [
             {
                 id: link[1],
@@ -103,6 +106,7 @@ export function parseHiringRoomPage(data: unknown): { cards: HiringRoomCard[]; t
                 workMode: textAfter(card, /hr-(?:Company|Remote)\b/, "</span>"),
                 seniority: textAfter(card, /hr-Campus/, "</span>"),
                 ageDays: hiringRoomAgeDays(textAfter(card, /vacancy-time/, "</p>") ?? ""),
+                ...(findings.length && { findings }),
             },
         ];
     });
@@ -321,7 +325,7 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
                 url,
                 // Postular pide la cuenta del usuario: no hay formulario aparte
                 applyUrl: null,
-                description,
+                description: withCardFindings(description, card),
                 // La antigüedad es aproximada y publishedAt se muestra como exacta: queda sin fecha
                 location: placeOf(card),
                 ...(seniorityHint && { seniorityHint }),

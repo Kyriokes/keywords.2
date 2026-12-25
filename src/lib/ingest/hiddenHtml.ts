@@ -3,6 +3,9 @@
  * Mira solo los estilos en línea y los atributos; no interpreta hojas de estilo ni clases. La idea y la lista de formas
  * de esconder salen de career-ops (MIT, ver THIRD_PARTY_NOTICES.md); este recorrido es propio.
  *
+ * Perder parte de un aviso real es peor que dejar pasar un ataque: ante un tag o un comentario mal cerrado no se sigue
+ * al navegador, que se llevaría todo lo que viene después; se saltea hasta el próximo ">" y el resto queda.
+ *
  * El HTML es de terceros: se recorre una sola vez, hacia adelante, y nada vuelve a mirar lo que ya pasó.
  */
 
@@ -122,25 +125,40 @@ interface Tag {
     selfClosing: boolean;
     /** Solo las que dicen si se ve. */
     attributes: Map<string, string>;
-    /** Dónde termina; el largo del HTML si no termina. */
+    /** Dónde termina. */
     end: number;
-    complete: boolean;
 }
 
 const WATCHED = new Set(["style", "hidden", "aria-hidden"]);
 const isSpace = (char: string) => char === " " || char === "\n" || char === "\t" || char === "\r" || char === "\f";
 
-/** Lee el tag que empieza en `start` ("<" o "</" y una letra) como el navegador: un ">" entre comillas no lo termina. */
-function readTag(html: string, start: number): Tag {
+/** A la comilla que abrió este valor le falta el cierre: la que lo terminó es de otro lado y en el medio quedó parte del aviso. */
+function isRunaway(value: string, after: string | undefined): boolean {
+    const firstClose = value.indexOf(">");
+    const firstOpen = value.indexOf("<");
+    // <a href="https://acme.com <p>Texto</p> <img alt="x">: el valor termina donde empezaba el de otro tag
+    if (firstOpen >= 0 && value.trimEnd().endsWith("=")) return true;
+    if (firstClose < 0) return false;
+    // <a href="https://acme.com>Somos "Acme"</a>: después de una comilla de cierre no viene una letra
+    if (after !== undefined && !isSpace(after) && after !== "/" && after !== ">") return true;
+    // Un valor que es HTML entero (data-content="<b>x</b>") abre el tag antes de cerrarlo
+    return (firstOpen < 0 || firstOpen > firstClose) && /<\/?[a-z]/i.test(value.slice(firstClose));
+}
+
+/**
+ * Lee el tag que empieza en `start` ("<" o "</" y una letra) como el navegador: un ">" entre comillas no lo termina.
+ * "UNCLOSED" si una comilla quedó sin cerrar y "ENDLESS" si se llegó al final sin encontrar dónde termina.
+ */
+function readTag(html: string, start: number): Tag | "UNCLOSED" | "ENDLESS" {
     const closing = html[start + 1] === "/";
     const nameStart = start + (closing ? 2 : 1);
     const { length } = html;
     let at = nameStart;
     while (at < length && !isSpace(html[at]) && html[at] !== "/" && html[at] !== ">") at++;
-    const tag: Tag = { name: html.slice(nameStart, at).toLowerCase(), closing, selfClosing: false, attributes: new Map(), end: length, complete: false };
+    const tag: Tag = { name: html.slice(nameStart, at).toLowerCase(), closing, selfClosing: false, attributes: new Map(), end: length };
     while (at < length) {
         const char = html[at];
-        if (char === ">") return { ...tag, end: at + 1, complete: true };
+        if (char === ">") return { ...tag, end: at + 1 };
         if (isSpace(char) || char === "/") {
             tag.selfClosing = char === "/";
             at++;
@@ -158,8 +176,9 @@ function readTag(html: string, start: number): Tag {
             const quote = html[at];
             if (quote === '"' || quote === "'") {
                 const valueEnd = html.indexOf(quote, at + 1);
-                if (valueEnd < 0) return tag;
+                if (valueEnd < 0) return "UNCLOSED";
                 value = html.slice(at + 1, valueEnd);
+                if (isRunaway(value, html[valueEnd + 1])) return "UNCLOSED";
                 at = valueEnd + 1;
             } else {
                 const valueStart = at;
@@ -170,7 +189,13 @@ function readTag(html: string, start: number): Tag {
         const name = attributeEnd - attributeStart <= 12 ? html.slice(attributeStart, attributeEnd).toLowerCase() : "";
         if (WATCHED.has(name) && !tag.attributes.has(name)) tag.attributes.set(name, value);
     }
-    return tag;
+    return "ENDLESS";
+}
+
+/** Un tag mal cerrado: el nombre y nada más. Lo que diga de cómo se ve no cuenta, porque no se sabe dónde termina. */
+function bareTag(html: string, start: number, end: number): Tag {
+    const [, slash, name] = html.slice(start, end).match(/^<(\/?)([^\s/>]+)/)!;
+    return { name: name.toLowerCase(), closing: slash === "/", selfClosing: false, attributes: new Map(), end };
 }
 
 interface Frame {
@@ -189,11 +214,11 @@ export interface HtmlScan {
     html: string;
     /** El contenido de los elementos que estaban escondidos. */
     hidden: string[];
-    /** Lo que nunca es parte del aviso aunque se destape todo: comentarios, y lo que quedó adentro de un tag sin terminar. */
+    /** Lo que nunca es parte del aviso aunque se destape todo: los comentarios. */
     dropped: string[];
 }
 
-/** Separa lo que se ve de lo que no. Con `keepHidden` los elementos escondidos se quedan y se saca solo lo de `dropped`. */
+/** Separa lo que se ve de lo que no. Con `keepHidden` queda todo, salvo los comentarios, los scripts y los estilos. */
 export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
     const root: Frame = { name: "", gone: false, invisible: false, tiny: false, blocks: 0 };
     const stack: Frame[] = [root];
@@ -232,7 +257,7 @@ export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
         if (Object.hasOwn(IMPLIED_END, tag.name)) endImplied(IMPLIED_END[tag.name]);
         const parent = current();
         if (VOID.has(tag.name)) return writeTag(raw, parent);
-        const own: Visibility = keepHidden && tag.name !== "template" ? { gone: false } : visibilityOf(tag);
+        const own: Visibility = keepHidden ? { gone: false } : visibilityOf(tag);
         // <i aria-hidden="true"/>: el navegador lo deja abierto, pero lo que sigue está a la vista
         if (own.decorative && tag.selfClosing) return;
         const frame: Frame = {
@@ -264,6 +289,27 @@ export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
     const { length } = html;
     // Sin cierre no hay para qué volver a buscarlo: cada tipo se busca hasta el final una sola vez
     const noCloser = new Set<string>();
+    /** El próximo ">", y el próximo fin de comentario: se buscan de nuevo recién cuando quedaron atrás. */
+    let bracket = -1;
+    let commentEnd: { start: number; end: number } | null = { start: -1, end: -1 };
+    const findCommentEnd = (from: number) => {
+        if (commentEnd && commentEnd.start < from) {
+            const closer = /--!?>/g;
+            closer.lastIndex = from;
+            const match = closer.exec(html);
+            commentEnd = match && { start: match.index, end: closer.lastIndex };
+        }
+        return commentEnd;
+    };
+    // Si un tag llegó hasta el final sin terminar, desde ahí ningún ">" entre comillas cuenta: cada uno volvería a recorrer todo
+    let trustsQuotes = true;
+    const tagAt = (start: number): Tag => {
+        const tag = trustsQuotes ? readTag(html, start) : readTag(html.slice(start, bracket + 1), 0);
+        if (tag === "ENDLESS") trustsQuotes = false;
+        if (typeof tag === "string") return bareTag(html, start, bracket + 1);
+        return trustsQuotes ? tag : { ...tag, end: bracket + 1 };
+    };
+
     let at = 0;
     while (at < length) {
         const next = html.indexOf("<", at);
@@ -272,19 +318,25 @@ export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
             break;
         }
         if (next > at) write(html.slice(at, next));
+        if (bracket < next) bracket = html.indexOf(">", next);
+        if (bracket < 0) {
+            // Sin ningún ">" más no queda ningún tag: es texto
+            write(html.slice(next).replace(/</g, "&lt;"));
+            break;
+        }
         if (html.startsWith("<!--", next)) {
-            const closer = /--!?>/g;
             // "<!-->" ya es un comentario entero
-            closer.lastIndex = next + 2;
-            const match = closer.exec(html);
-            const comment = html.slice(next + 4, match?.index);
+            const end = findCommentEnd(next + 2);
+            const inner = html.indexOf("<!--", next + 4);
+            // Con otro comentario adentro, el cierre es de ese y a este le falta
+            const isClosed = end !== null && (inner < 0 || inner > end.start);
+            const comment = html.slice(next + 4, isClosed ? end.start : bracket);
             if (comment.trim()) dropped.push(comment);
-            at = match ? closer.lastIndex : length;
+            at = isClosed ? end.end : bracket + 1;
             continue;
         }
         if (/[!?]/.test(html[next + 1] ?? "")) {
-            const end = html.indexOf(">", next);
-            at = end < 0 ? length : end + 1;
+            at = bracket + 1;
             continue;
         }
         if (!/^<\/?[a-z]/i.test(html.slice(next, next + 3))) {
@@ -293,12 +345,7 @@ export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
             at = next + 1;
             continue;
         }
-        const tag = readTag(html, next);
-        if (!tag.complete) {
-            const rest = html.slice(next + 1 + tag.name.length);
-            if (rest.trim()) dropped.push(rest);
-            break;
-        }
+        const tag = tagAt(next);
         at = tag.end;
         const raw = html.slice(next, tag.end);
         // Con un ">" entre comillas, quien saque los tags después lo cortaría ahí y dejaría el resto como texto
@@ -308,9 +355,9 @@ export function scanHtml(html: string, { keepHidden = false } = {}): HtmlScan {
             closer.lastIndex = tag.end;
             const match = closer.exec(html);
             if (match) {
-                at = html.indexOf(">", match.index);
-                if (at < 0) break;
-                at++;
+                const end = html.indexOf(">", match.index);
+                // Al cierre le falta el ">": lo que sigue es texto
+                at = end < 0 ? closer.lastIndex : end + 1;
                 continue;
             }
             noCloser.add(tag.name);

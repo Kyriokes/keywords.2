@@ -96,14 +96,19 @@ function replaceTags(text: string, opener: RegExp, minInner: number, replacement
     return out + text.slice(position);
 }
 
+const REAL_TAG = /<\/?[a-z]/i;
+/** Un documento con todos los tags escapados: empieza con uno, cierra alguno o corta renglones. Un tag nombrado al pasar no alcanza. */
+const ESCAPED_DOCUMENT = /^\s*&lt;[a-z]|&lt;\/[a-z]|&lt;(?:p|br|li)\b/i;
+
 /**
  * El HTML como lo lee el navegador: con tope de largo, sin caracteres nulos y, si vino con los tags escapados
- * (Greenhouse manda &lt;p&gt;), decodificado. Todo lo que mire tags o estilos tiene que partir de acá.
+ * (Greenhouse manda &lt;p&gt;), decodificado. Con tags de verdad, los escapados son texto a la vista ("&lt;template&gt;
+ * de Vue") y se quedan así. Todo lo que mire tags o estilos tiene que partir de acá.
  */
 export function readableHtml(rawHtml: string): string {
     // El tope va antes que cualquier otra cosa: todo lo que sigue recorre el texto entero
     const html = stripNul(rawHtml.length > MAX_HTML_LENGTH ? rawHtml.slice(0, MAX_HTML_LENGTH) : rawHtml);
-    return /&lt;\/?[a-z]/i.test(html) ? decodeEntities(html) : html;
+    return !REAL_TAG.test(html) && ESCAPED_DOCUMENT.test(html) ? decodeEntities(html) : html;
 }
 
 /** Lo que devuelve readableHtml, a texto plano: conserva los saltos de párrafo y las viñetas. */
