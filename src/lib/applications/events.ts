@@ -9,6 +9,9 @@ export type EventType = (typeof EVENT_TYPES)[number];
 
 export type EventActor = "USER" | "AGENT" | "SYSTEM";
 
+/** Desde dónde anota el usuario lo que pasó después de enviar: la web, o el chat con un agente. */
+export type NoteActor = Exclude<EventActor, "SYSTEM">;
+
 /** Los pasos que quedan en el historial. Los de la cola (aprobar, descartar, guardar) no se anotan. */
 const RECORDED_STATUSES: readonly ApplicationStatusValue[] = ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"];
 

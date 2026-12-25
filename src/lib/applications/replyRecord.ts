@@ -4,14 +4,13 @@ import { withProfileLock } from "@/lib/profileLock";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import type { ActionResult } from "@/lib/validation";
 import { changedMeanwhile } from "./changeStatus";
-import { EVENT_ORDER, recordStatusEvent, type EventActor, type EventType } from "./events";
+import { EVENT_ORDER, recordStatusEvent, type EventType, type NoteActor } from "./events";
 import { REPEATED_CLICK_MS } from "./followUpRecord";
 import { isAwaitingReply, replyTarget, type RecordedReply } from "./replyOutcome";
 import { STATUS_LABELS, isApplicationStatus } from "./status";
-import { canUserTransition, transitionPatch } from "./transitions";
+import { canTransition, canUserTransition, transitionPatch } from "./transitions";
 
 const TYPE: EventType = "REPLY";
-const ACTOR: EventActor = "USER";
 
 /** Hasta cuándo se puede deshacer una respuesta recién anotada. */
 const UNDO_MS = 10 * 60 * 1000;
@@ -74,9 +73,16 @@ function possibleTypes(events: SavedEvent[], reply: SavedEvent): RecordedReply[]
  * Anota lo que contestó la empresa y, si corresponde (`replyTarget`), cambia el estado: todo en la misma transacción.
  * Repetir la misma respuesta con el mismo resumen antes de los 10 minutos es el mismo clic, y no suma otra; si no se
  * puede saber si era del mismo tipo, tampoco, pero lo dice (`alreadySaved`). Para corregir una equivocada está
- * `undoSavedReply`. No mira la sesión: quien la llama ya sabe de quién es el perfil.
+ * `undoSavedReply`. No mira la sesión: quien la llama ya sabe de quién es el perfil. Un agente tiene su propia tabla de
+ * cambios (AGENT_REPLY_TRANSITIONS), y lo que anota queda a su nombre.
  */
-export async function saveReply(profileId: string, id: string, reply: RecordedReply, note: string | null): Promise<ActionResult<SavedReply>> {
+export async function saveReply(
+    profileId: string,
+    id: string,
+    reply: RecordedReply,
+    note: string | null,
+    actor: NoteActor = "USER"
+): Promise<ActionResult<SavedReply>> {
     return withProfileLock<ActionResult<SavedReply>>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id, profileId },
@@ -106,9 +112,16 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
                 return { ok: true, data: { status, replyId: event.id, alreadySaved: types.length > 1, canUndo } };
             }
         }
+        const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
         if (!isAwaitingReply(status) || (to && !canUserTransition(application, to))) {
-            const label = isApplicationStatus(status) ? STATUS_LABELS[status] : status;
             return { ok: false, code: "INVALID_STATUS", message: `La postulación está en "${label}": ahí no se anotan respuestas.` };
+        }
+        if (to && actor === "AGENT" && !canTransition("AGENT_REPLY", status, to)) {
+            return {
+                ok: false,
+                code: "INVALID_TRANSITION",
+                message: `La postulación está en "${label}" y con esa respuesta vuelve a "${STATUS_LABELS[to]}": eso lo hace el usuario en KeyWords, en "Para seguir", con "Pegar una respuesta".`,
+            };
         }
         if (note && !(await hasStorageFor(tx, profileId, textBytes(note)))) {
             return { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
@@ -132,10 +145,10 @@ export async function saveReply(profileId: string, id: string, reply: RecordedRe
             // Al reabrirla, el estado va un instante antes que la respuesta: así el seguimiento parte de la respuesta y
             // no propone agradecer una entrevista vieja. Con una entrevista nueva van a la vez, y ahí vale la entrevista
             const isReopening = reply !== "INTERVIEW" && to !== "REJECTED";
-            await recordStatusEvent(tx, id, to, ACTOR, isReopening ? new Date(now.getTime() - REOPENING_GAP_MS) : now);
+            await recordStatusEvent(tx, id, to, actor, isReopening ? new Date(now.getTime() - REOPENING_GAP_MS) : now);
         }
         const { id: replyId } = await tx.applicationEvent.create({
-            data: { applicationId: id, type: TYPE, note, actor: ACTOR, occurredAt: now },
+            data: { applicationId: id, type: TYPE, note, actor, occurredAt: now },
             select: { id: true },
         });
         return { ok: true, data: { status: to ?? status, replyId, alreadySaved: false, canUndo: true } };

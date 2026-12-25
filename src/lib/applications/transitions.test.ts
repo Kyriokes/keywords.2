@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { APPLICATION_STATUSES, type ApplicationStatusValue } from "@/lib/validation";
-import { allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
+import { AGENT_REPLY_TRANSITIONS, allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
 
 const NOW = new Date("2026-12-10T15:00:00.000Z");
 const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
@@ -143,6 +143,24 @@ describe("transiciones del agente (record_result)", () => {
                 expect(canTransition("AGENT", from, to), `${from} -> ${to}`).toBe(false);
             }
         }
+    });
+});
+
+describe("transiciones del agente con una respuesta de la empresa (record_reply)", () => {
+    it("solo desde una enviada que espera respuesta, y solo a entrevista o rechazada", () => {
+        expect(AGENT_REPLY_TRANSITIONS).toMatchObject({
+            APPLIED: ["INTERVIEW", "REJECTED"],
+            INTERVIEW: ["REJECTED"],
+            NO_RESPONSE: ["INTERVIEW", "REJECTED"],
+        });
+        for (const from of APPLICATION_STATUSES) {
+            const targets = ["APPLIED", "INTERVIEW", "NO_RESPONSE"].includes(from) ? ["INTERVIEW", "REJECTED"].filter((to) => to !== from) : [];
+            expect(allowedTargets("AGENT_REPLY", from), from).toEqual(targets);
+        }
+    });
+
+    it("no agranda lo que puede record_result", () => {
+        for (const from of ["APPLIED", "INTERVIEW", "NO_RESPONSE"] as const) expect(allowedTargets("AGENT", from), from).toEqual([]);
     });
 });
 

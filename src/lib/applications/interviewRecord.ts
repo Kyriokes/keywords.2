@@ -5,16 +5,14 @@ import { withProfileLock } from "@/lib/profileLock";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import { LIMITS, type ActionResult, type ContactInput, type InterviewInput } from "@/lib/validation";
 import { changedMeanwhile } from "./changeStatus";
-import { recordStatusEvent, type EventActor } from "./events";
-import { canAddInterview, findRepeatedContact } from "./interview";
+import { recordStatusEvent, type NoteActor } from "./events";
+import { canAddInterview, findRepeatedContact, nextRound } from "./interview";
 import type { InterviewOutcome } from "./interviewKinds";
 import { STATUS_LABELS } from "./status";
 import { transitionPatch } from "./transitions";
 
 // Lo que el usuario carga de una entrevista y de las personas de la empresa. Ninguna mira la sesión: quien las llama ya
 // sabe de quién es el perfil, y todas filtran por él.
-
-const ACTOR: EventActor = "USER";
 
 const noApplication = { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." } as const;
 const noInterview = { ok: false, code: "NOT_FOUND", message: "La entrevista ya no existe." } as const;
@@ -34,13 +32,30 @@ export interface SavedInterview {
     /** Cómo quedó la postulación. */
     status: string;
     statusChanged: boolean;
+    interview: Pick<InterviewInput, "startsAt" | "timeZone" | "round"> & { id: string };
+}
+
+/** Por qué no se cargan entrevistas en una postulación que está en ese estado, o null si se puede. */
+function statusRefusal(status: string) {
+    if (canAddInterview(status)) return null;
+    const message =
+        status === "REJECTED"
+            ? `La postulación está en "${STATUS_LABELS.REJECTED}". Si al final te llamaron, pasala primero a "${STATUS_LABELS.INTERVIEW}".`
+            : `Esta postulación no figura como enviada. Pasala primero a "${STATUS_LABELS.APPLIED}" y después cargá la entrevista.`;
+    return { ok: false, code: "INVALID_STATUS", message } as const;
 }
 
 /**
  * Carga una entrevista. Si la postulación todavía no estaba en entrevista, la pasa ahí con su paso en el historial, en
- * la misma transacción. La misma entrevista con los mismos datos no suma otra, pero también la pasa si hace falta.
+ * la misma transacción. La misma entrevista con los mismos datos no suma otra, pero también la pasa si hace falta. Sin
+ * ronda (null), es la que sigue a las cargadas.
  */
-export async function saveInterview(profileId: string, applicationId: string, input: InterviewInput): Promise<ActionResult<SavedInterview>> {
+export async function saveInterview(
+    profileId: string,
+    applicationId: string,
+    details: Omit<InterviewInput, "round"> & { round: number | null },
+    actor: NoteActor = "USER"
+): Promise<ActionResult<SavedInterview>> {
     return withProfileLock<ActionResult<SavedInterview>>(profileId, async (tx) => {
         const application = await tx.jobApplication.findFirst({
             where: { id: applicationId, profileId },
@@ -48,15 +63,11 @@ export async function saveInterview(profileId: string, applicationId: string, in
         });
         if (!application) return noApplication;
         const { status, interviews } = application;
-        if (!canAddInterview(status)) {
-            const message =
-                status === "REJECTED"
-                    ? `La postulación está en "${STATUS_LABELS.REJECTED}". Si al final te llamaron, pasala primero a "${STATUS_LABELS.INTERVIEW}".`
-                    : `Esta postulación no figura como enviada. Pasala primero a "${STATUS_LABELS.APPLIED}" y después cargá la entrevista.`;
-            return { ok: false, code: "INVALID_STATUS", message };
-        }
+        const refusal = statusRefusal(status);
+        if (refusal) return refusal;
 
-        const existing = interviews.find(({ startsAt }) => startsAt.getTime() === input.startsAt.getTime());
+        const existing = interviews.find(({ startsAt }) => startsAt.getTime() === details.startsAt.getTime());
+        const input: InterviewInput = { ...details, round: details.round ?? existing?.round ?? Math.min(nextRound(interviews), LIMITS.interviewRound) };
         if (existing && !isSameInterview(existing, input)) return sameTime;
         if (!existing && interviews.length >= LIMITS.interviewsPerApplication) {
             return { ok: false, code: "LIMIT_REACHED", message: `Llegaste a ${LIMITS.interviewsPerApplication} entrevistas en esta postulación. Borrá una para cargar otra.` };
@@ -73,12 +84,13 @@ export async function saveInterview(profileId: string, applicationId: string, in
                 data: transitionPatch(application, "INTERVIEW"),
             });
             if (count !== 1) return changedMeanwhile;
-            await recordStatusEvent(tx, applicationId, "INTERVIEW", ACTOR, now);
+            await recordStatusEvent(tx, applicationId, "INTERVIEW", actor, now);
         }
-        if (!existing) await tx.interview.create({ data: { ...input, applicationId, profileId, createdAt: now } });
+        const { id } = existing ?? (await tx.interview.create({ data: { ...input, applicationId, profileId, createdAt: now }, select: { id: true } }));
         // La volvió a cargar para este llamado
-        else if (statusChanged) await tx.interview.updateMany({ where: { id: existing.id, profileId }, data: { createdAt: now } });
-        return { ok: true, data: { status: "INTERVIEW", statusChanged } };
+        if (existing && statusChanged) await tx.interview.updateMany({ where: { id, profileId }, data: { createdAt: now } });
+        const { startsAt, timeZone, round } = input;
+        return { ok: true, data: { status: "INTERVIEW", statusChanged, interview: { id, startsAt, timeZone, round } } };
     });
 }
 
@@ -91,12 +103,45 @@ function isSameInterview(row: InterviewInput, input: InterviewInput): boolean {
 export async function updateInterview(profileId: string, id: string, input: InterviewInput): Promise<ActionResult> {
     return withProfileLock<ActionResult>(profileId, async (tx) => {
         const current = await tx.interview.findFirst({ where: { id, profileId } });
-        if (!current) return noInterview;
-        const atThatTime = await tx.interview.findMany({ where: { applicationId: current.applicationId, profileId, startsAt: input.startsAt }, select: { id: true } });
-        if (atThatTime.some((other) => other.id !== id)) return sameTime;
-        if (!(await hasStorageFor(tx, profileId, interviewBytes(input) - interviewBytes(current)))) return storageFull;
-        await tx.interview.updateMany({ where: { id, profileId }, data: input });
-        return { ok: true, data: undefined };
+        return current ? writeInterview(tx, profileId, current, input) : noInterview;
+    });
+}
+
+async function writeInterview(
+    tx: Prisma.TransactionClient,
+    profileId: string,
+    current: InterviewInput & { id: string; applicationId: string },
+    input: InterviewInput
+): Promise<ActionResult> {
+    const { id, applicationId } = current;
+    const atThatTime = await tx.interview.findMany({ where: { applicationId, profileId, startsAt: input.startsAt }, select: { id: true } });
+    if (atThatTime.some((other) => other.id !== id)) return sameTime;
+    if (!(await hasStorageFor(tx, profileId, interviewBytes(input) - interviewBytes(current)))) return storageFull;
+    await tx.interview.updateMany({ where: { id, profileId }, data: input });
+    return { ok: true, data: undefined };
+}
+
+/**
+ * Lo mismo desde un agente: cambia solo lo que viene en `changes`, porque el agente no tiene a la vista el resto. La
+ * entrevista tiene que ser de esa postulación, que es la que el usuario confirmó, y en un estado en el que se cargan.
+ */
+export async function changeInterviewForAgent(
+    profileId: string,
+    applicationId: string,
+    id: string,
+    changes: Partial<InterviewInput>
+): Promise<ActionResult<SavedInterview>> {
+    return withProfileLock<ActionResult<SavedInterview>>(profileId, async (tx) => {
+        const found = await tx.interview.findFirst({ where: { id, profileId, applicationId }, include: { application: { select: { status: true } } } });
+        if (!found) return noInterview;
+        const { application, ...current } = found;
+        const refusal = statusRefusal(application.status);
+        if (refusal) return refusal;
+
+        const { startsAt, timeZone, round, durationMinutes, platform, meetingUrl, notes } = { ...current, ...changes };
+        const written = await writeInterview(tx, profileId, current, { startsAt, timeZone, round, durationMinutes, platform, meetingUrl, notes });
+        if (!written.ok) return written;
+        return { ok: true, data: { status: application.status, statusChanged: false, interview: { id, startsAt, timeZone, round } } };
     });
 }
 

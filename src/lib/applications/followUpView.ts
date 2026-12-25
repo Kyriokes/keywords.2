@@ -50,6 +50,8 @@ const toList = (items: FollowUpItem[], compare: (a: FollowUpItem, b: FollowUpIte
     total: items.length,
 });
 
+const isForToday = ({ state }: FollowUpItem) => state.urgency === "URGENT" || state.urgency === "OVERDUE";
+const isCold = ({ state }: FollowUpItem) => state.urgency === "COLD";
 /** Si espera una entrevista cargada, o que pase el día para agradecerla. Una ya agradecida espera como las demás. */
 const hasInterviewAhead = ({ state }: FollowUpItem) => state.urgency === "WAITING" && state.interviewAt !== null && state.count === 0;
 
@@ -57,11 +59,27 @@ export function groupFollowUps(items: FollowUpItem[]): FollowUpView {
     const waiting = items.filter((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item));
     const dueDates = waiting.flatMap(({ state }) => state.dueAt ?? []).sort();
     return {
-        today: toList(items.filter(({ state }) => state.urgency === "URGENT" || state.urgency === "OVERDUE"), compareFollowUps),
+        today: toList(items.filter(isForToday), compareFollowUps),
         interviews: toList(items.filter(hasInterviewAhead), (a, b) => (a.state.interviewAt ?? "").localeCompare(b.state.interviewAt ?? "")),
         waiting: { count: waiting.length, nextDueAt: dueDates[0] ?? null },
-        cold: toList(items.filter(({ state }) => state.urgency === "COLD"), compareCold),
+        cold: toList(items.filter(isCold), compareCold),
     };
+}
+
+const compareText = (a: string | null, b: string | null) => (a === b ? 0 : a === null ? 1 : b === null ? -1 : a.localeCompare(b));
+
+/**
+ * Todas en una sola lista: las de hoy, las que esperan una entrevista, las demás que esperan (por cuándo toca escribir)
+ * y, si se piden, las frías.
+ */
+export function orderFollowUps(items: FollowUpItem[], includeCold: boolean): FollowUpItem[] {
+    const of = (matches: (item: FollowUpItem) => boolean, compare: (a: FollowUpItem, b: FollowUpItem) => number) => items.filter(matches).sort(compare);
+    return [
+        ...of(isForToday, compareFollowUps),
+        ...of(hasInterviewAhead, (a, b) => compareText(a.state.interviewAt, b.state.interviewAt)),
+        ...of((item) => item.state.urgency === "WAITING" && !hasInterviewAhead(item), (a, b) => compareText(a.state.dueAt, b.state.dueAt)),
+        ...(includeCold ? of(isCold, compareCold) : []),
+    ];
 }
 
 const daysAgo = (days: number) => (days === 0 ? "hoy" : `hace ${days} ${days === 1 ? "día" : "días"}`);

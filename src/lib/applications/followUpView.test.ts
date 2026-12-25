@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FollowUpItem, FollowUpItemState } from "./followUpQuery";
-import { FOLLOW_UP_LIST_SIZE, followUpText, groupFollowUps } from "./followUpView";
+import { FOLLOW_UP_LIST_SIZE, followUpText, groupFollowUps, orderFollowUps } from "./followUpView";
 
 const state = (overrides: Partial<FollowUpItemState> = {}): FollowUpItemState => ({
     urgency: "OVERDUE",
@@ -145,5 +145,26 @@ describe("groupFollowUps", () => {
         expect(view.today.items).toHaveLength(FOLLOW_UP_LIST_SIZE);
         expect(view.cold).toMatchObject({ total: 300 });
         expect(view.cold.items).toHaveLength(FOLLOW_UP_LIST_SIZE);
+    });
+});
+
+describe("orderFollowUps", () => {
+    const items = [
+        item("fría", { urgency: "COLD", dueAt: null }),
+        item("espera sin fecha", { urgency: "WAITING", count: 2, dueAt: null }),
+        item("espera hasta el 30", { urgency: "WAITING", dueAt: "2026-12-30T12:00:00.000Z" }),
+        item("espera hasta el 28", { urgency: "WAITING", dueAt: "2026-12-28T12:00:00.000Z" }),
+        item("entrevista", { urgency: "WAITING", lastFact: "INTERVIEW", interviewAt: "2027-01-12T18:00:00.000Z", dueAt: "2027-01-13T18:00:00.000Z" }),
+        item("vencida"),
+        item("urgente", { urgency: "URGENT", lastFact: "REPLY", daysSinceFact: 2 }),
+    ];
+    const ids = (includeCold: boolean) => orderFollowUps(items, includeCold).map(({ id }) => id);
+
+    it("primero las de hoy, después las entrevistas y al final las que esperan, por cuándo toca escribir", () => {
+        expect(ids(false)).toEqual(["urgente", "vencida", "entrevista", "espera hasta el 28", "espera hasta el 30", "espera sin fecha"]);
+    });
+
+    it("las frías van últimas y solo si se piden", () => {
+        expect(ids(true)).toEqual([...ids(false), "fría"]);
     });
 });

@@ -122,7 +122,7 @@ describe("addInterview", () => {
     it.each(["APPLIED", "NO_RESPONSE"])("en una %s la guarda y pasa la postulación a entrevista, con su paso en el historial", async (status) => {
         addApp("a", status);
 
-        expect(await addInterview("a", input())).toEqual({ ok: true, data: { status: "INTERVIEW", statusChanged: true } });
+        expect(await addInterview("a", input())).toMatchObject({ ok: true, data: { status: "INTERVIEW", statusChanged: true } });
 
         expect(interviews).toEqual([
             expect.objectContaining({
@@ -183,7 +183,7 @@ describe("addInterview", () => {
         expect(await addInterview("a", input({ notes: "Otra" }))).toMatchObject({ ok: false, code: "ALREADY_EXISTS" });
         expect([events, statusOf("a")]).toEqual([[], status]);
 
-        expect(await addInterview("a", input())).toEqual({ ok: true, data: { status: "INTERVIEW", statusChanged: true } });
+        expect(await addInterview("a", input())).toMatchObject({ ok: true, data: { status: "INTERVIEW", statusChanged: true } });
         expect([interviews.length, events.length, statusOf("a")]).toEqual([1, 1, "INTERVIEW"]);
         expect(interviews[0].createdAt).toEqual(NOW);
     });

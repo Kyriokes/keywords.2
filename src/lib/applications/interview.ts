@@ -66,7 +66,7 @@ export function splitInterviews(items: InterviewItem[], now: number): { main: In
     return { main, others: sorted.filter((item) => item !== main).reverse() };
 }
 
-export function nextRound(items: InterviewItem[]): number {
+export function nextRound(items: Pick<InterviewItem, "round">[]): number {
     return items.reduce((max, { round }) => Math.max(max, round), 0) + 1;
 }
 

@@ -4,8 +4,8 @@ import type { Prisma } from "@prisma/client";
 import { withProfileLock } from "@/lib/profileLock";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import type { ActionResult } from "@/lib/validation";
-import { recordStatusEvent, type EventActor, type EventType } from "./events";
-import { canCloseWithoutReply, isFollowUpStatus } from "./followUp";
+import { recordStatusEvent, type EventActor, type EventType, type NoteActor } from "./events";
+import { canCloseWithoutReply, followUpState, isBeforeInterview, isFollowUpStatus } from "./followUp";
 import { STATUS_LABELS } from "./status";
 import { transitionPatch } from "./transitions";
 
@@ -15,16 +15,26 @@ export const REPEATED_CLICK_MS = 10 * 60 * 1000;
 /** Cuántas se cierran por transacción: son dos escrituras por cada una, y todas juntas no entran en su límite de tiempo. */
 const CLOSE_BATCH_SIZE = 25;
 
-const ACTOR: EventActor = "USER";
+/** Cerrar de a varias se hace solo en la web. */
+const CLOSED_BY: EventActor = "USER";
 
 /**
  * Anota que el usuario le escribió a la empresa. No cambia el estado ni envía nada. Si ya hay uno anotado hace menos
  * de 10 minutos no suma otro: se mira dentro del candado, así dos clics a la vez no pasan los dos. La nota de ese
- * segundo clic va al que ya estaba si no tenía ninguna; si tenía otra no se pisa, y vuelve NOTE_NOT_SAVED.
+ * segundo clic va al que ya estaba si no tenía ninguna; si tenía otra no se pisa, y vuelve NOTE_NOT_SAVED. Con una
+ * entrevista por delante no se anota nada, igual que la web, que ahí no lo ofrece.
  */
-export async function saveFollowUp(profileId: string, id: string, note: string | null): Promise<ActionResult> {
+export async function saveFollowUp(profileId: string, id: string, note: string | null, actor: NoteActor = "USER"): Promise<ActionResult> {
     return withProfileLock<ActionResult>(profileId, async (tx) => {
-        const application = await tx.jobApplication.findFirst({ where: { id, profileId }, select: { status: true } });
+        const application = await tx.jobApplication.findFirst({
+            where: { id, profileId },
+            select: {
+                status: true,
+                appliedAt: true,
+                events: { select: { type: true, status: true, occurredAt: true, approximate: true } },
+                interviews: { select: { startsAt: true, createdAt: true } },
+            },
+        });
         if (!application) return { ok: false, code: "NOT_FOUND", message: "La postulación ya no existe." };
         if (!isFollowUpStatus(application.status)) {
             return {
@@ -35,8 +45,9 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
         }
 
         const type: EventType = "FOLLOW_UP";
+        const now = new Date();
         const recent = await tx.applicationEvent.findFirst({
-            where: { applicationId: id, type, createdAt: { gt: new Date(Date.now() - REPEATED_CLICK_MS) } },
+            where: { applicationId: id, type, createdAt: { gt: new Date(now.getTime() - REPEATED_CLICK_MS) } },
             orderBy: { createdAt: "desc" },
             select: { id: true, note: true },
         });
@@ -45,11 +56,16 @@ export async function saveFollowUp(profileId: string, id: string, note: string |
             return { ok: false, code: "NOTE_NOT_SAVED", message: "Ya lo habías anotado hace un momento; la nota nueva no se guardó." };
         }
 
+        const state = followUpState(application, now);
+        if (!recent && state && isBeforeInterview(state, now)) {
+            return { ok: false, code: "NOT_DUE", message: "Todavía no fue la entrevista: el mensaje se anota cuando ya pasó." };
+        }
+
         if (note && !(await hasStorageFor(tx, profileId, textBytes(note)))) {
             return { ok: false, code: "STORAGE_FULL", message: STORAGE_FULL_MESSAGE };
         }
         if (recent) await tx.applicationEvent.update({ where: { id: recent.id }, data: { note } });
-        else await tx.applicationEvent.create({ data: { applicationId: id, type, note, actor: ACTOR } });
+        else await tx.applicationEvent.create({ data: { applicationId: id, type, note, actor } });
         return { ok: true, data: undefined };
     });
 }
@@ -106,6 +122,6 @@ async function close(
         data: transitionPatch(application, "NO_RESPONSE"),
     });
     if (count !== 1) return false;
-    await recordStatusEvent(tx, application.id, "NO_RESPONSE", ACTOR);
+    await recordStatusEvent(tx, application.id, "NO_RESPONSE", CLOSED_BY);
     return true;
 }

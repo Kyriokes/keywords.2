@@ -43,7 +43,7 @@ const ago = (days: number) => new Date(NOW.getTime() - days * DAY_MS);
 
 let apps: AppRow[];
 let events: EventRow[];
-let interviews: { applicationId: string; createdAt: Date }[];
+let interviews: { applicationId: string; createdAt: Date; startsAt?: Date }[];
 
 /** Los filtros de Prisma que usan estas acciones: igualdad, `in` y `gt`. Cualquier otro falla el test. */
 function matches(row: Row, where: Row): boolean {
@@ -262,6 +262,18 @@ describe("recordFollowUp", () => {
             expect(await recordFollowUp(status), status).toMatchObject({ ok: false, code: "INVALID_STATUS" });
         }
         expect(events).toEqual([]);
+    });
+
+    it("con la entrevista por delante no anota nada; cuando ya fue, sí", async () => {
+        addApp("a", "INTERVIEW", 9);
+        addEvent({ status: "INTERVIEW", occurredAt: ago(2), createdAt: ago(2) });
+        interviews.push({ applicationId: "a", createdAt: ago(2), startsAt: ago(-1) });
+        expect(await recordFollowUp("a")).toMatchObject({ ok: false, code: "NOT_DUE" });
+        expect(events).toHaveLength(1);
+
+        interviews[0].startsAt = ago(0.1);
+        expect(await recordFollowUp("a")).toEqual({ ok: true, data: undefined });
+        expect(events).toHaveLength(2);
     });
 
     it("si la postulación cambió en otra pestaña, el rechazo también actualiza la página", async () => {

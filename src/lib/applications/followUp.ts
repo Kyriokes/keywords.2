@@ -146,6 +146,11 @@ export function followUpState(
     };
 }
 
+/** Si tiene una entrevista cargada que todavía no fue: hasta entonces no hay nada que escribirle a la empresa. */
+export function isBeforeInterview({ interviewAt }: Pick<FollowUpState, "interviewAt">, now: Date): boolean {
+    return interviewAt !== null && interviewAt.getTime() > now.getTime();
+}
+
 /** Cuándo pasó a entrevista desde otro estado, sin los pasos que no se observaron. */
 function calls(events: { type: string; status: string | null; occurredAt: Date; approximate: boolean }[]): number[] {
     const steps = events.filter(({ type }) => type === "STATUS").sort((a, b) => a.occurredAt.getTime() - b.occurredAt.getTime());

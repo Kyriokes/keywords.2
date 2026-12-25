@@ -60,10 +60,31 @@ const AGENT_RESULT_TRANSITIONS: TransitionTable = {
     NO_RESPONSE: [],
 };
 
-/** Quién pide el cambio: el usuario en la web o el agente al registrar un resultado. */
-export type TransitionActor = "USER" | "AGENT";
+/**
+ * Lo que el agente puede cambiar con record_reply, cuando el usuario le cuenta qué contestó la empresa. Va aparte de
+ * AGENT_RESULT_TRANSITIONS para que record_result siga sin tocar lo enviado. No reabre una "Sin respuesta" como
+ * enviada ni corrige una rechazada: eso lo hace el usuario en la web.
+ */
+export const AGENT_REPLY_TRANSITIONS: TransitionTable = {
+    READY: [],
+    APPROVED: [],
+    NEEDS_USER: [],
+    SAVED: [],
+    SKIPPED: [],
+    APPLIED: ["INTERVIEW", "REJECTED"],
+    INTERVIEW: ["REJECTED"],
+    REJECTED: [],
+    NO_RESPONSE: ["INTERVIEW", "REJECTED"],
+};
 
-const TABLES: Record<TransitionActor, TransitionTable> = { USER: USER_TRANSITIONS, AGENT: AGENT_RESULT_TRANSITIONS };
+/** Quién pide el cambio: el usuario en la web, o el agente al registrar un resultado o una respuesta de la empresa. */
+export type TransitionActor = "USER" | "AGENT" | "AGENT_REPLY";
+
+const TABLES: Record<TransitionActor, TransitionTable> = {
+    USER: USER_TRANSITIONS,
+    AGENT: AGENT_RESULT_TRANSITIONS,
+    AGENT_REPLY: AGENT_REPLY_TRANSITIONS,
+};
 
 const isKnown = (table: TransitionTable, status: string): status is ApplicationStatusValue => Object.hasOwn(table, status);
 
