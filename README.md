@@ -131,7 +131,7 @@ pnpm test
 - Cuando la corrida diaria terminó de buscar para todos los perfiles, en el tiempo que le queda pregunta a Greenhouse, Lever, Workable y SmartRecruiters si las ofertas por aprobar y aprobadas siguen publicadas, se siga o no a la empresa. Descarta las que faltan dos veces con 12 horas o más de diferencia, y las suma al resumen de la búsqueda. Ante la duda no cierra nada. "Buscar ahora" y `search_now` no hacen esta revisión.
 
 ### 8. Match por requisitos (opcional, apagado)
-El match con el CV cuenta igual todas las tecnologías que nombra el aviso. Con `MATCH_BY_REQUIREMENTS=1` mira primero lo que el aviso exige: si reconoce 3 obligatorias o más, es el porcentaje de esas que están en el CV, y las deseables no restan. Con menos, o si el aviso no separa secciones, da lo mismo que hoy. Con cualquier otro valor o sin la variable, nada cambia.
+El match con el CV cuenta igual todas las tecnologías que nombra el aviso. Con `MATCH_BY_REQUIREMENTS=1` mira primero lo que el aviso exige: si reconoce 3 obligatorias o más, es el porcentaje de esas que están en el CV, y las deseables no restan. Con menos, o si el aviso no separa secciones, sigue contando todas. Con cualquier otro valor o sin la variable, nada cambia.
 
 Antes de encenderlo, mirá qué cambiaría con tus últimas 300 ofertas guardadas. El script solo lee:
 ```bash

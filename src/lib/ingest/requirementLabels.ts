@@ -38,7 +38,7 @@ const HEADING_WORDS = wordSet(`
     puesto puntos que quien quienes requerida requeridas requerido requeridos requerimiento requerimientos requerimos requisito
     requisitos rol saber se sera seria si sobre son suma sumamos suman sumara sumaria sumarian te tecnica tecnicas tecnico tecnicos
     tecnologias tener tenes tengas ti tu tus un una valora valorable valorables valorada valorado valoramos valoran valorara
-    valoraran valoraremos valoramos vos y
+    valoraran valoraremos vos y
 `);
 
 const NEGATED =
