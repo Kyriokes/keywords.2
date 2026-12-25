@@ -1,8 +1,7 @@
 'use server'
 
-import { auth } from "@/auth"
-import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { findProfileId, requireProfileId } from "@/lib/auth-guards"
 import { parseBulkApprovalIds } from "@/lib/applications/bulkSelection"
 import { writeFollowUpDraft, type WrittenFollowUp } from "@/lib/applications/followUpMessage"
 import { findFollowUps, findReplyCandidates, hasReplyCandidates, type FollowUpItem, type ReplyCandidate } from "@/lib/applications/followUpQuery"
@@ -11,19 +10,6 @@ import { isRecordedReply, type RecordedReply } from "@/lib/applications/replyOut
 import { saveReply, undoSavedReply, type SavedReply } from "@/lib/applications/replyRecord"
 import { needsRefresh } from "@/lib/applications/transitions"
 import { firstIssueMessage, followUpNoteSchema, isRecordId, type ActionResult } from "@/lib/validation"
-
-async function findProfileId(): Promise<string | null> {
-  const session = await auth()
-  if (!session?.user?.id) return null
-  const profile = await prisma.profile.findUnique({ where: { userId: session.user.id }, select: { id: true } })
-  return profile?.id ?? null
-}
-
-async function requireProfileId(): Promise<string> {
-  const profileId = await findProfileId()
-  if (!profileId) throw new Error("Unauthorized")
-  return profileId
-}
 
 /** Las postulaciones enviadas del usuario que siguen abiertas, con cuándo conviene escribirle a la empresa. */
 export async function getFollowUps(): Promise<FollowUpItem[]> {

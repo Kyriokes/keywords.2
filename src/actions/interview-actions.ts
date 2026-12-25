@@ -1,9 +1,8 @@
 'use server'
 
 import type { z } from "zod"
-import { auth } from "@/auth"
-import prisma from "@/lib/prisma"
 import { revalidatePath } from "next/cache"
+import { findProfileId, requireProfileId } from "@/lib/auth-guards"
 import { findApplicationPeople, type PeopleData } from "@/lib/applications/interviewQuery"
 import { isInterviewOutcome, type InterviewOutcome } from "@/lib/applications/interviewKinds"
 import {
@@ -24,19 +23,6 @@ import { contactSchema, firstIssueMessage, interviewSchema, isRecordId, type Act
 /** Lo que manda el formulario: la fecha viaja como instante, en texto ISO. */
 export type InterviewForm = z.input<typeof interviewSchema>
 export type ContactForm = z.input<typeof contactSchema>
-
-async function findProfileId(): Promise<string | null> {
-  const session = await auth()
-  if (!session?.user?.id) return null
-  const profile = await prisma.profile.findUnique({ where: { userId: session.user.id }, select: { id: true } })
-  return profile?.id ?? null
-}
-
-async function requireProfileId(): Promise<string> {
-  const profileId = await findProfileId()
-  if (!profileId) throw new Error("Unauthorized")
-  return profileId
-}
 
 const invalid = (message: string) => ({ ok: false, code: "INVALID_INPUT", message }) as const
 
