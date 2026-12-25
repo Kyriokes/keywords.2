@@ -136,7 +136,7 @@ describe("hiringRoomAgeDays", () => {
 
 describe("parseHiringRoomVacancy", () => {
     it("junta las secciones con su encabezado, en texto plano", () => {
-        const text = parseHiringRoomVacancy(vacancy)!;
+        const { text } = parseHiringRoomVacancy(vacancy)!;
 
         expect(text).toMatch(/^Descripción del puesto\nBuscamos Ejecutivos de Cuentas/);
         expect(text).toContain("• Conocimiento en metodologías de venta consultiva");
@@ -147,14 +147,14 @@ describe("parseHiringRoomVacancy", () => {
     });
 
     it('"Postulación en base", sin texto, da vacío; una página que no es un aviso, null', () => {
-        expect(parseHiringRoomVacancy(emptyVacancy)).toBe("");
+        expect(parseHiringRoomVacancy(emptyVacancy)?.text).toBe("");
         expect(parseHiringRoomVacancy("<html><body><p>Página no encontrada</p></body></html>")).toBeNull();
         expect(parseHiringRoomVacancy("<style>.job-description-content{margin:0}</style><div>Error</div>")).toBeNull();
     });
 
     it("un div adentro de la descripción no la corta", () => {
         const html = '<h6>Requisitos</h6><div class="job-description-content"><div>React</div><p>Node</p></div><div>Pie</div>';
-        expect(parseHiringRoomVacancy(html)).toBe("Requisitos\nReact\nNode");
+        expect(parseHiringRoomVacancy(html)?.text).toBe("Requisitos\nReact\nNode");
     });
 });
 
@@ -224,7 +224,8 @@ describe("fetchHiringRoom", () => {
             company: "acme",
             url: `${BASE}/get_vacancy/${id(1)}`,
             applyUrl: null,
-            description: expect.stringContaining("metodologías de venta consultiva"),
+            // El aviso real trae un espacio de ancho cero
+            description: { text: expect.stringContaining("metodologías de venta consultiva"), findings: [expect.objectContaining({ kind: "INVISIBLE_CHARS" })] },
             location: "Presencial · Miraflores, Lima, Peru",
             seniorityHint: "SEMI_SENIOR",
         });
@@ -248,9 +249,9 @@ describe("fetchHiringRoom", () => {
         const reasons = async (place: string, workModes: WorkMode[]) => {
             const { request } = portal([page([card(1).replaceAll("Miraflores, Lima, Peru", place)])]);
             const [job] = (await fetchHiringRoom("acme", request)).jobs;
-            expect(job.description).toContain("FlexTime y Home Office");
+            expect(job.description.text).toContain("FlexTime y Home Office");
             const rules = { workModes, seniorityPolicy: "ANY", minScore: 0, minRelocationSalaryUsd: null } as const;
-            return checkEligibility({ ...job, seniority: null }, rules).blockers.filter((reason) => !/italiano/.test(reason));
+            return checkEligibility({ ...job, description: job.description.text, seniority: null }, rules).blockers.filter((reason) => !/italiano/.test(reason));
         };
 
         expect(await reasons("CABA, Buenos Aires, Argentina", DEFAULT_WORK_MODES)).toEqual(["Presencial"]);

@@ -7,8 +7,9 @@
  */
 
 import { companyKey } from "./company";
-import { htmlToText, stripNul } from "./html";
-import type { IngestedJob } from "./sources";
+import { stripNul } from "./html";
+import { guardPosting, visibleText, type GuardedText } from "./postingGuard";
+import type { SourceJob } from "./sources";
 import { sourceEnd } from "./sourceTime";
 
 const BASE_URL = "https://www.bumeran.com.ar";
@@ -73,7 +74,7 @@ export interface BumeranCard {
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const line = (value: unknown): string =>
-    typeof value === "string" ? stripNul(value.slice(0, MAX_FIELD)).replace(/\s+/g, " ").trim() : "";
+    typeof value === "string" ? visibleText(stripNul(value.slice(0, MAX_FIELD))).replace(/\s+/g, " ").trim() : "";
 
 /** Formas societarias: "Empresa Distribuidora Sur S.A." es un nombre, "Empresa Alimenticia" no. */
 const LEGAL_FORMS = [" s.a.", " s.a", " sa", " s.r.l.", " srl", " sas", " s.a.s."];
@@ -170,7 +171,7 @@ function placeOf(value: unknown): string | undefined {
 }
 
 interface BumeranDetail {
-    description: string;
+    description: GuardedText;
     closed: boolean;
     location?: string;
     /** El aviso oculta la empresa, aunque la lista no lo haya dicho. */
@@ -184,8 +185,8 @@ export function parseBumeranDetail(data: unknown): BumeranDetail | null {
     if (!posting) return null;
     const state = line(posting.estado).toLowerCase();
     const closed = !!state && state !== "activo";
-    const description = typeof posting.descripcion === "string" ? htmlToText(posting.descripcion) : "";
-    if (!description && !closed) return null;
+    const description = guardPosting(typeof posting.descripcion === "string" ? posting.descripcion : "", "html");
+    if (!description.text && !closed) return null;
     const salaryArs = salaryOf(posting.requisitos);
     const location = placeOf(posting.localizacion);
     const confidential = isObject(posting.empresa) && posting.empresa.confidencial === true;
@@ -246,11 +247,11 @@ const noTimeError = () => Object.assign(new Error(NO_TIME), { outOfTime: true })
 const statusOf = (error: unknown) => (isObject(error) || error instanceof Error ? (error as { status?: unknown }).status : undefined);
 
 /** La descripción con el sueldo publicado al final: como en Computrabajo, los pesos quedan en el texto del aviso. */
-function describe(description: string, salary: { min: number; max: number } | undefined): string {
+function describe(description: GuardedText, salary: { min: number; max: number } | undefined): GuardedText {
     if (!salary) return description;
     const amount = (value: number) => `$ ${value.toLocaleString("es-AR")}`;
     const range = salary.min === salary.max ? amount(salary.min) : `${amount(salary.min)} a ${amount(salary.max)}`;
-    return `${description}\n\nSueldo publicado: ${range} por mes`;
+    return { ...description, text: `${description.text}\n\nSueldo publicado: ${range} por mes` };
 }
 
 function locationOf({ workMode, location }: Pick<BumeranCard, "workMode" | "location">): string | null {
@@ -263,7 +264,7 @@ function locationOf({ workMode, location }: Pick<BumeranCard, "workMode" | "loca
  * Ofertas recientes de Bumeran y ZonaJobs para los puestos buscados. Un 403 o un 429 corta los pedidos (no se
  * insiste) y el tiempo también: se devuelve lo leído y se avisa con `warn`. Es un error solo si no se leyó nada.
  */
-export async function fetchBumeran(terms: string[], request: BumeranRequest): Promise<IngestedJob[]> {
+export async function fetchBumeran(terms: string[], request: BumeranRequest): Promise<SourceJob[]> {
     const now = request.now?.() ?? new Date();
     const pace = request.pace ?? sitePacer;
     const end = sourceEnd(Date.now(), request.deadline);

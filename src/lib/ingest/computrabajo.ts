@@ -5,7 +5,8 @@
  */
 
 import { htmlToText } from "./html";
-import type { IngestedJob } from "./sources";
+import { guardPosting, visibleText, type GuardedText } from "./postingGuard";
+import type { SourceJob } from "./sources";
 
 const BASE_URL = "https://ar.computrabajo.com";
 /** Páginas de resultados que se leen por puesto (20 avisos cada una). */
@@ -59,7 +60,7 @@ export interface ComputrabajoCard {
     ageDays: number | null;
 }
 
-const text = (html: string | undefined) => (html ? htmlToText(html).replace(/\s+/g, " ").trim() : "");
+const text = (html: string | undefined) => (html ? visibleText(htmlToText(html)).replace(/\s+/g, " ").trim() : "");
 const normalize = (value: string) => value.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
 
 const MONTHS = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
@@ -137,15 +138,15 @@ export function computrabajoLocation(card: Pick<ComputrabajoCard, "tags" | "loca
 }
 
 /** La descripción completa de la página de una oferta (encabezado, cuerpo y requerimientos); null si no se encontró. */
-export function parseComputrabajoDetail(html: string): string | null {
+export function parseComputrabajoDetail(html: string): GuardedText | null {
     const marker = html.indexOf('div-link="oferta"');
     if (marker < 0) return null;
     const from = html.lastIndexOf("<div", marker);
     let to = html.indexOf('class="posSticky_m', from);
     if (to < 0) to = html.indexOf("Postularme", from);
     if (to < 0) to = from + 30_000;
-    const description = htmlToText(html.slice(from, to)).replace(/\n{3,}/g, "\n\n").trim();
-    return description || null;
+    const description = guardPosting(html.slice(from, to), "html");
+    return description.text ? description : null;
 }
 
 export type GetText = (url: string) => Promise<string>;
@@ -165,7 +166,7 @@ async function mapLimit<T, R>(items: T[], limit: number, task: (item: T) => Prom
 }
 
 /** Ofertas recientes de Computrabajo para los puestos buscados, con su descripción completa. */
-export async function fetchComputrabajo(terms: string[], getText: GetText, now: Date = new Date()): Promise<IngestedJob[]> {
+export async function fetchComputrabajo(terms: string[], getText: GetText, now: Date = new Date()): Promise<SourceJob[]> {
     const urls = computrabajoSlugs(terms)
         .slice(0, MAX_SLUGS)
         .flatMap((slug) => PAGES.map((page) => computrabajoSearchUrl(slug, page)));

@@ -96,8 +96,8 @@ describe("parseBumeranDetail", () => {
         const detail = parseBumeranDetail(DETAIL)!;
 
         expect(detail.closed).toBe(false);
-        expect(detail.description).toContain("Requisitos\n\n• Experiencia previa en roles de ventas.");
-        expect(detail.description).not.toContain("<");
+        expect(detail.description.text).toContain("Requisitos\n\n• Experiencia previa en roles de ventas.");
+        expect(detail.description.text).not.toContain("<");
         expect(detail.salaryArs).toEqual({ min: 1_200_000, max: 1_300_000 });
     });
 
@@ -167,7 +167,7 @@ describe("fetchBumeran", () => {
             location: "Híbrido · Capital Federal, Buenos Aires, Argentina",
             publishedAt: "2026-10-28T13:00:00.000Z",
         });
-        expect(job.description).toContain("Sueldo publicado: $ 1.200.000 a $ 1.300.000 por mes");
+        expect(job.description.text).toContain("Sueldo publicado: $ 1.200.000 a $ 1.300.000 por mes");
         expect(job.salaryUsdMonthly).toBeUndefined();
     });
 
@@ -282,7 +282,7 @@ describe("fetchBumeran", () => {
                 })
             );
             const { blockers } = checkEligibility(
-                { ...job, seniority: null },
+                { ...job, description: job.description.text, seniority: null },
                 { workModes: ["REMOTE"], seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null }
             );
             return { location: job.location, blockers };
@@ -381,7 +381,7 @@ describe("la modalidad 'Presencial', que es la del formulario por defecto", () =
             })
         );
         return checkEligibility(
-            { ...job, seniority: null },
+            { ...job, description: job.description.text, seniority: null },
             { workModes, seniorityPolicy: "FLEXIBLE", minScore: 40, minRelocationSalaryUsd: null }
         );
     };

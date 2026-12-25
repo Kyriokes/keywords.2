@@ -57,6 +57,7 @@ import {
     type RunTrigger,
     type SourceStats,
 } from "./stats";
+import { guardNotes, guardWarnings } from "./postingGuard";
 import { buildNotes } from "./summary";
 
 /**
@@ -599,6 +600,8 @@ export async function runJobSearch(
             },
             rules
         );
+        // Lo que encontró el filtro de texto no descarta la oferta: la deja para que la mire el usuario
+        eligibility.warnings.push(...guardWarnings(job.findings ?? []));
         // El nivel que se guarda no es el más alto de un rango: ese título queda con el que diga el portal, o sin nivel
         const rangeOnly = titleSeniority === null && highestSeniority !== null;
         const role = { roleName, seniority: rangeOnly ? job.seniorityHint ?? null : eligibility.seniority ?? titleSeniority };
@@ -695,7 +698,16 @@ export async function runJobSearch(
             status: autoApprove ? "APPROVED" : "READY",
             score,
             seniority: eligibility.seniority ?? undefined,
-            notes: buildNotes({ summary: eligibility.summary, publishedAt: job.publishedAt, score, missing, warnings: eligibility.warnings }, now),
+            notes: buildNotes(
+                {
+                    summary: eligibility.summary,
+                    publishedAt: job.publishedAt,
+                    score,
+                    missing,
+                    warnings: [...eligibility.warnings, ...guardNotes(job.findings ?? [])],
+                },
+                now
+            ),
             positionTitle: roleName,
             detectedWords: [],
         };

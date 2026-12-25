@@ -8,7 +8,8 @@
 import type { Seniority } from "@/lib/positions/rules";
 import { htmlToText } from "../html";
 import { mapLimit } from "../mapLimit";
-import type { AtsListing, IngestedJob } from "../sources";
+import { guardSections, visibleText, type GuardedText, type PostingSection } from "../postingGuard";
+import type { AtsListing, SourceJob } from "../sources";
 
 const MAX_PAGES = 10;
 /** Detalles que se piden por empresa (un pedido por aviso) y cuántos a la vez, como en SmartRecruiters. */
@@ -50,7 +51,7 @@ type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json => !!value && typeof value === "object" && !Array.isArray(value);
 const unexpected = () => new Error("Respuesta inesperada de HiringRoom");
 const plain = (text: string) => text.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-const line = (html: string) => htmlToText(html).replace(/\s+/g, " ").trim().slice(0, MAX_FIELD);
+const line = (html: string) => visibleText(htmlToText(html)).replace(/\s+/g, " ").trim().slice(0, MAX_FIELD);
 
 const UNIT_DAYS: [RegExp, number][] = [
     [/^(momento|segundo|minuto|hora)/, 0],
@@ -124,10 +125,10 @@ function endOfDiv(html: string, start: number): number {
  * El texto de la página de un aviso: cada sección con su encabezado ("Requisitos"). Vacío si no tiene texto (los avisos
  * de "Postulación en base") y null si la página no es la de un aviso.
  */
-export function parseHiringRoomVacancy(html: string): string | null {
+export function parseHiringRoomVacancy(html: string): GuardedText | null {
     // Los tramos con tope mantienen el costo lineal: la página es de terceros
     const opener = /<div[^<>]{0,300}job-description-content[^<>]{0,300}>/g;
-    const sections: string[] = [];
+    const sections: PostingSection[] = [];
     let previousEnd = 0;
     let match = opener.exec(html);
     if (!match) return null;
@@ -135,11 +136,14 @@ export function parseHiringRoomVacancy(html: string): string | null {
         const before = html.slice(Math.max(previousEnd, match.index - 1_000), match.index);
         const heading = before.lastIndexOf("<h6");
         previousEnd = endOfDiv(html, opener.lastIndex);
-        const text = htmlToText(html.slice(opener.lastIndex, previousEnd));
-        if (text) sections.push(heading < 0 ? text : `${line(before.slice(heading))}\n${text}`);
+        sections.push({
+            heading: heading < 0 ? null : line(before.slice(heading)),
+            raw: html.slice(opener.lastIndex, previousEnd),
+            format: "html",
+        });
         opener.lastIndex = previousEnd;
     }
-    return sections.join("\n\n");
+    return guardSections(sections);
 }
 
 /** De quién puede ser un aviso según su título: de los puestos de este perfil, de los que puede elegir otro, o de nadie. */
@@ -157,6 +161,9 @@ export function parseHiringRoomCompany(html: string, title: string): string | nu
     const company = text.slice(start + lead.length);
     return company && company.length <= MAX_COMPANY ? company : null;
 }
+
+/** Como la de los demás ATS, con las ofertas todavía sin pasar por job(). */
+export type HiringRoomListing = Omit<AtsListing, "jobs"> & { jobs: SourceJob[] };
 
 export interface HiringRoomRequest {
     get(url: string, abort: AbortSignal): Promise<string>;
@@ -239,7 +246,7 @@ function placeOf({ workMode, location }: HiringRoomCard): string | null {
  * Un 403 o un 429 corta los pedidos (no se insiste) y el tiempo también: se devuelve lo leído con `warning`. Si algo
  * falló y no quedó ninguna oferta, es un error.
  */
-export async function fetchHiringRoom(board: string, request: HiringRoomRequest): Promise<AtsListing> {
+export async function fetchHiringRoom(board: string, request: HiringRoomRequest): Promise<HiringRoomListing> {
     const company = board.toLowerCase();
     if (!isHiringRoomCompany(company)) throw new Error("No es el nombre de una empresa en HiringRoom");
     request.signal?.throwIfAborted();
@@ -256,7 +263,7 @@ export async function fetchHiringRoom(board: string, request: HiringRoomRequest)
     }
 }
 
-async function readCompany(company: string, request: HiringRoomRequest, timeout: AbortSignal, bySearch: boolean): Promise<AtsListing> {
+async function readCompany(company: string, request: HiringRoomRequest, timeout: AbortSignal, bySearch: boolean): Promise<HiringRoomListing> {
     const baseUrl = `https://${company}.hiringroom.com/jobs`;
     const abort = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout;
     const aborted = new Promise<never>((_, reject) => abort.addEventListener("abort", () => reject(abort.reason), { once: true }));
@@ -295,7 +302,7 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
     const wanted = [...recentOf("MINE"), ...recentOf("OTHERS")].slice(0, MAX_DETAILS);
 
     const names = new Map<string, string>();
-    const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<IngestedJob | null> => {
+    const read = await mapLimit(wanted, CONCURRENCY, async (card): Promise<SourceJob | null> => {
         if (blocked) return null;
         const url = `${baseUrl}/get_vacancy/${card.id}`;
         try {
@@ -304,7 +311,7 @@ async function readCompany(company: string, request: HiringRoomRequest, timeout:
             if (description === null) throw unexpected();
             const name = parseHiringRoomCompany(html, card.title);
             if (name) names.set(card.id, name);
-            if (!description) return null;
+            if (!description.text) return null;
             const seniorityHint = SENIORITY.get(plain(card.seniority ?? ""));
             return {
                 source: "hiringroom",

@@ -90,7 +90,7 @@ describe("parseComputrabajoList", () => {
 
 describe("parseComputrabajoDetail", () => {
     it("devuelve la descripción con los requerimientos, sin los botones de la página", () => {
-        const description = parseComputrabajoDetail(DETAIL);
+        const description = parseComputrabajoDetail(DETAIL)?.text;
         expect(description).toContain("Descripción de la oferta");
         expect(description).toContain("Buscamos un perfil que nos permita");
         expect(description).toContain("• 3 años de experiencia");
@@ -128,7 +128,7 @@ describe("fetchComputrabajo", () => {
             location: "Belgrano, Capital Federal",
             publishedAt: NOW.toISOString(),
         });
-        expect(jobs[0].description).toContain("Requerimientos");
+        expect(jobs[0].description.text).toContain("Requerimientos");
         expect(jobs.find((job) => job.externalId === "3B151D0AB01390DA61373E686DCF3405")).toMatchObject({ location: "Remoto" });
     });
 

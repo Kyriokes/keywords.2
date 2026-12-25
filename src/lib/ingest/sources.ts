@@ -13,8 +13,9 @@ import { LIMITS } from "@/lib/validation";
 import { fetchHiringRoom, isHiringRoomCompany, type HiringRoomRequest } from "./ats/hiringroom";
 import { fetchBumeran, type BumeranRequest } from "./bumeran";
 import { fetchComputrabajo } from "./computrabajo";
-import { htmlToText, stripNul } from "./html";
+import { stripNul } from "./html";
 import { mapLimit } from "./mapLimit";
+import { guardField, guardPosting, guardSections, visibleText, type GuardFinding, type GuardedText, type PostingFormat } from "./postingGuard";
 
 export interface IngestedJob {
     source: string;
@@ -37,7 +38,15 @@ export interface IngestedJob {
     seniorityHint?: Seniority | null;
     /** Modalidad que informa el portal sin ser confiable (hoy, solo Bumeran): cuenta solo si el aviso no la dice. */
     workModeHint?: WorkMode | null;
+    /** Lo que encontró el filtro de texto (./postingGuard.ts); sin valor si no encontró nada. */
+    findings?: GuardFinding[];
 }
+
+/**
+ * Una oferta como la arma cada fuente, antes de job(). La descripción es la que devuelve el filtro de texto, no un
+ * string: una fuente que se lo saltee no compila.
+ */
+export type SourceJob = Omit<IngestedJob, "description" | "findings"> & { description: GuardedText };
 
 /** Portales que agregan ofertas de muchas empresas: se consultan una vez por búsqueda. */
 export const AGGREGATOR_SOURCES = ["remotive", "remoteok", "himalayas", "getonbrd", "jobicy", "computrabajo", "bumeran"] as const;
@@ -83,35 +92,47 @@ const isObject = (value: unknown): value is Json => !!value && typeof value === 
  */
 const isWebUrl = (value: string | null): value is string =>
     !!value && value.length <= LIMITS.link && /^https?:\/\/[^\s/?#]+[^\s]*$/i.test(value);
+/** Un campo de un renglón, sin caracteres invisibles y recortado; null si no queda nada. */
+const shortField = (value: unknown, max: number): string | null => visibleText(str(value) ?? "").trim().slice(0, max) || null;
 /** La ubicación no tiene tope propio en las postulaciones: se usa uno del tamaño del de la empresa. */
 const MAX_LOCATION = 200;
 
+/** La descripción que manda una fuente, ya filtrada; null si no mandó un texto. */
+const guarded = (raw: unknown, format: PostingFormat): GuardedText | null => {
+    const text = str(raw);
+    return text === null ? null : guardPosting(text, format);
+};
+
 /**
  * Arma la oferta solo si tiene lo mínimo para servir: id, título, link y descripción. El título, la empresa y la
- * ubicación los escribe quien publica: se recortan acá, que es por donde pasan todas las fuentes, porque se copian
- * tal cual a las estadísticas de cada perfil que use la fuente.
+ * ubicación los escribe quien publica: se limpian y se recortan acá, que es por donde pasan todas las fuentes, porque
+ * se copian tal cual a las estadísticas de cada perfil que use la fuente.
  */
-function job(fields: Omit<IngestedJob, "externalId" | "title" | "url" | "description"> & {
+function job(fields: Omit<SourceJob, "externalId" | "title" | "url" | "description"> & {
     externalId: unknown;
     title: unknown;
     url: unknown;
-    description: string | null;
+    description: GuardedText | null;
 }): IngestedJob | null {
     const externalId = fields.externalId === undefined || fields.externalId === null ? null : String(fields.externalId);
-    const title = str(fields.title)?.slice(0, LIMITS.title);
+    const title = shortField(fields.title, LIMITS.title);
     const url = str(fields.url);
-    if (!externalId || !title || !isWebUrl(url) || !fields.description) return null;
+    if (!externalId || !title || !isWebUrl(url) || !fields.description?.text) return null;
     // Un formulario que no es un link web (relativo, "javascript:") no se guarda: se postula desde la publicación
     const applyUrl = isWebUrl(fields.applyUrl) ? fields.applyUrl : null;
+    const company = shortField(fields.company, LIMITS.company);
+    // Una orden para una IA puede venir también en el título o en el nombre de la empresa
+    const findings = [...fields.description.findings, ...guardField(title), ...guardField(company)];
     return {
         ...fields,
         externalId,
         title,
-        company: fields.company?.slice(0, LIMITS.company) ?? null,
+        company,
         url,
         applyUrl,
-        description: fields.description,
-        location: fields.location?.slice(0, MAX_LOCATION) ?? null,
+        description: fields.description.text,
+        location: shortField(fields.location, MAX_LOCATION),
+        ...(findings.length && { findings }),
     };
 }
 
@@ -224,7 +245,7 @@ export function parseRemotive(data: unknown): IngestedJob[] {
                 company: str(item.company_name),
                 url: item.url,
                 applyUrl: null,
-                description: str(item.description) && htmlToText(item.description as string),
+                description: guarded(item.description, "html"),
                 location: str(item.candidate_required_location),
                 publishedAt: toIsoDate(item.publication_date),
             })
@@ -244,7 +265,7 @@ export function parseRemoteOk(data: unknown): IngestedJob[] {
                 company: str(item.company),
                 url: item.url,
                 applyUrl: str(item.apply_url),
-                description: str(item.description) && htmlToText(item.description as string),
+                description: guarded(item.description, "html"),
                 location: str(item.location),
                 // Remote OK publica el sueldo anual en USD
                 ...monthlyUsdRange(item.salary_min, item.salary_max, "USD", "year"),
@@ -265,7 +286,7 @@ export function parseHimalayas(data: unknown): IngestedJob[] {
                 company: str(item.companyName),
                 url: item.applicationLink,
                 applyUrl: null,
-                description: str(item.description) && htmlToText(item.description as string),
+                description: guarded(item.description, "html"),
                 location: Array.isArray(item.locationRestrictions) ? himalayasLocation(item.locationRestrictions) : null,
                 ...monthlyUsdRange(item.minSalary, item.maxSalary, item.currency, item.salaryPeriod),
                 // pubDate viene en segundos unix; seniority es una lista como ["Senior"]
@@ -299,7 +320,7 @@ export function parseJobicy(data: unknown): IngestedJob[] {
                 // Jobicy pide que la postulación vaya a su link original: no hay formulario aparte
                 url: item.url,
                 applyUrl: null,
-                description: str(item.jobDescription) && htmlToText(item.jobDescription as string),
+                description: guarded(item.jobDescription, "html"),
                 location: str(item.jobGeo),
                 ...monthlyUsdRange(item.salaryMin, item.salaryMax, item.salaryCurrency, item.salaryPeriod),
                 publishedAt: toIsoDate(item.pubDate),
@@ -376,7 +397,7 @@ export function parseGetOnBoard(data: unknown): IngestedJob[] {
                 company,
                 url: links.public_url,
                 applyUrl: null,
-                description: parts.length ? htmlToText(parts.join("\n")) : null,
+                description: guarded(parts.join("\n"), "html"),
                 location: getOnBoardLocation(attributes),
                 // Get on Board publica el rango en USD por mes y la fecha en segundos unix
                 ...monthlyUsdRange(attributes.min_salary, attributes.max_salary, "USD", "month"),
@@ -398,7 +419,7 @@ export function parseGreenhouse(data: unknown, board: string): IngestedJob[] {
                 company: str(item.company_name) ?? board,
                 url: item.absolute_url,
                 applyUrl: null,
-                description: str(item.content) && htmlToText(item.content as string),
+                description: guarded(item.content, "html"),
                 location: isObject(item.location) ? str(item.location.name) : null,
                 publishedAt: toIsoDate(item.first_published ?? item.updated_at),
             })
@@ -411,9 +432,9 @@ export function parseLever(data: unknown, board: string): IngestedJob[] {
     return compact(
         jobs.filter(isObject).map((item) => {
             const lists = Array.isArray(item.lists)
-                ? item.lists.filter(isObject).map((list) => `${str(list.text) ?? ""}\n${htmlToText(str(list.content) ?? "")}`)
+                ? item.lists.filter(isObject).map((list) => ({ heading: str(list.text), raw: str(list.content) ?? "", format: "html" as const }))
                 : [];
-            const description = [str(item.descriptionPlain), ...lists].filter(Boolean).join("\n\n");
+            const description = guardSections([{ raw: str(item.descriptionPlain) ?? "", format: "text" }, ...lists]);
             return job({
                 source: "lever",
                 externalId: atsId(board, item.id),
@@ -421,7 +442,7 @@ export function parseLever(data: unknown, board: string): IngestedJob[] {
                 company: leverAccount(board),
                 url: item.hostedUrl,
                 applyUrl: str(item.applyUrl),
-                description: description || null,
+                description,
                 location: isObject(item.categories) ? str(item.categories.location) : null,
                 ...(isObject(item.salaryRange)
                     ? monthlyUsdRange(item.salaryRange.min, item.salaryRange.max, item.salaryRange.currency, item.salaryRange.interval)
@@ -444,7 +465,7 @@ export function parseAshby(data: unknown, board: string): IngestedJob[] {
                 company: board,
                 url: item.jobUrl,
                 applyUrl: str(item.applyUrl),
-                description: str(item.descriptionPlain) ?? (str(item.descriptionHtml) && htmlToText(item.descriptionHtml as string)),
+                description: guarded(item.descriptionPlain, "text") ?? guarded(item.descriptionHtml, "html"),
                 location: str(item.location),
                 publishedAt: toIsoDate(item.publishedAt),
             })
@@ -474,7 +495,7 @@ export function parseWorkable(data: unknown, board: string): IngestedJob[] {
                 company: company ?? board,
                 url: item.url,
                 applyUrl: str(item.application_url),
-                description: str(item.description) && htmlToText(item.description as string),
+                description: guarded(item.description, "html"),
                 location: workableLocation(item),
                 publishedAt: toIsoDate(item.published ?? item.created_at),
             })
@@ -505,7 +526,7 @@ export function parseSmartRecruitersPosting(data: unknown, board: string): Inges
         company: isObject(data.company) ? str(data.company.name) ?? board : board,
         url: data.postingUrl,
         applyUrl: str(data.applyUrl),
-        description: parts.length ? htmlToText(parts.join("\n")) : null,
+        description: guarded(parts.join("\n"), "html"),
         location: isObject(data.location) ? smartRecruitersLocation(data.location) : null,
         publishedAt: toIsoDate(data.releasedDate),
     });
