@@ -1,8 +1,42 @@
 import { describe, expect, it } from "vitest";
-import { buildCoverLetterPrompt, cleanCoverLetter, computeMatchScore, findForeignContacts, pickTemplate } from "./prepare";
+import { buildCoverLetterPrompt, cleanCoverLetter, computeMatchScore, computeWeightedScore, findForeignContacts, pickTemplate } from "./prepare";
 import { WRITING_GUIDE } from "./voice";
 
 const LETTER = "Estimado equipo:\n\n" + "Me interesa mucho el puesto y creo que mi experiencia encaja. ".repeat(6) + "\n\nSaludos,\nAna";
+
+describe("computeWeightedScore", () => {
+    const tech = (...ids: string[]) => ids.map((id) => ({ id, name: id, category: "LENGUAJE" }));
+    const score = (required: string[], preferred: string[], cvKeywordIds: string[], others: string[] = []) =>
+        computeWeightedScore({ all: tech(...required, ...preferred, ...others), required: tech(...required), preferred: tech(...preferred), cvKeywordIds });
+
+    it("con todas las obligatorias en el CV da 100 aunque falten las deseables", () => {
+        expect(score(["a", "b", "c"], ["d", "e", "f", "g", "h"], ["a", "b", "c"])).toBe(100);
+    });
+
+    it("es el porcentaje de las obligatorias: las deseables y lo que el aviso nombra de paso no cuentan", () => {
+        expect(score(["a", "b", "c", "d"], ["e"], ["a", "e", "x"], ["x"])).toBe(25);
+    });
+
+    it("una tecnología en las dos listas cuenta como obligatoria", () => {
+        expect(score(["a", "b", "c"], ["c"], ["a", "b"])).toBe(67);
+    });
+
+    it("con menos de 3 obligatorias, sin secciones o solo con deseables da lo mismo que computeMatchScore", () => {
+        expect(score(["a", "b"], ["c", "d"], ["a", "b"])).toBe(50);
+        expect(score([], [], ["a"], ["a", "b", "c"])).toBe(33);
+        expect(score([], ["a", "b", "c", "d"], ["a"])).toBe(25);
+        // Repetidas, blandas o sin verificar no llegan a 3
+        const soft = { id: "comunicacion", name: "Comunicación", category: "OTRA" };
+        const unverified = { id: "rara", name: "Rara", category: null, isApproved: false };
+        const required = [...tech("a", "a", "b"), soft, unverified];
+        expect(computeWeightedScore({ all: [...required, ...tech("c")], required, preferred: tech("c"), cvKeywordIds: ["a", "b"] })).toBe(67);
+    });
+
+    it("sin CV o sin tecnologías no hay match", () => {
+        expect(score(["a", "b", "c"], [], [])).toBeNull();
+        expect(score([], [], ["a"])).toBeNull();
+    });
+});
 
 describe("computeMatchScore", () => {
     const tech = (...ids: string[]) => ids.map((id) => ({ id, category: "LENGUAJE" }));

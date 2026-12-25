@@ -5,7 +5,8 @@ import { applyDestination, applyModeForUrl, isManualOffer } from "@/lib/applicat
 import { createApplicationForProfile } from "@/lib/applications/create";
 import { linkKey } from "@/lib/applications/linkKey";
 import { appendNote } from "@/lib/applications/notes";
-import { computeMatchScore } from "@/lib/applications/prepare";
+import { matchByRequirements, matchReaches, offerSections, scoreOffer } from "@/lib/applications/match";
+import { hasEnoughRequired } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
 import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
@@ -481,6 +482,7 @@ export async function runJobSearch(
 
     // 3. Filtrar por puesto deseado, por los filtros y por score; lo que pasa entra a la cola
     const rules = toRules(settings, preferences);
+    const byRequirements = matchByRequirements();
     let passed = 0;
     let queueFull = false;
     const statsOf = (job: IngestedJob) => {
@@ -654,7 +656,10 @@ export async function runJobSearch(
             continue;
         }
 
-        const score = computeMatchScore(keywords, cvKeywordIds);
+        // Con el match de siempre las secciones solo hacen falta para la nota: se leen más abajo, si la oferta entra
+        let sections = byRequirements ? await offerSections(description, keywords, detectKeywords) : null;
+        const match = scoreOffer({ all: keywords, required: sections?.required ?? [], preferred: sections?.preferred ?? [], cvKeywordIds }, byRequirements);
+        const { score } = match;
         if (score === null || score < eligibility.minScore) {
             reject(score === null ? "Sin keywords para comparar con el CV" : `Match ${score}% (mínimo ${eligibility.minScore}%)`, score);
             continue;
@@ -670,7 +675,8 @@ export async function runJobSearch(
         const knownDestination = isAtsSource(job.source) || (!!job.applyUrl && applyDestination(job.applyUrl).knownAts);
         const autoApprove =
             settings.autoApproveMinScore != null &&
-            score >= settings.autoApproveMinScore &&
+            // Los dos mínimos, con los dos números: el match nuevo no puede aprobar algo que el de siempre dejaba afuera
+            matchReaches(match, Math.max(settings.autoApproveMinScore, eligibility.minScore)) &&
             applyMode === "EXTERNAL_FORM" &&
             knownDestination &&
             eligibility.warnings.length === 0;
@@ -691,10 +697,15 @@ export async function runJobSearch(
         }
 
         // Las tecnologías del stack que faltan, de más a menos mencionadas: con eso se decide sin abrir la oferta
-        const missing = keywords
-            .filter((keyword) => STACK_CATEGORIES.has(keyword.category) && !cvKeywordSet.has(keyword.id))
-            .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
-            .map((keyword) => keyword.name);
+        const missingOf = (technologies: typeof keywords) =>
+            technologies
+                .filter((keyword) => STACK_CATEGORIES.has(keyword.category) && !cvKeywordSet.has(keyword.id))
+                .sort((a, b) => (b.count ?? 0) - (a.count ?? 0))
+                .map((keyword) => keyword.name);
+        sections ??= await offerSections(description, keywords, detectKeywords);
+        const { required, preferred } = sections;
+        // Con pocas obligatorias reconocidas el match cuenta todas, y lo que el aviso nombra de paso también falta
+        const expected = hasEnoughRequired(required) ? required : keywords.filter((keyword) => !preferred.includes(keyword));
         const input = {
             jobTitle: job.title,
             jobDescription: description,
@@ -712,7 +723,8 @@ export async function runJobSearch(
                     summary: eligibility.summary,
                     publishedAt: job.publishedAt,
                     score,
-                    missing,
+                    missing: missingOf(expected),
+                    missingPreferred: missingOf(preferred),
                     warnings: [...eligibility.warnings, ...guardNotes(job.findings ?? [])],
                 },
                 now

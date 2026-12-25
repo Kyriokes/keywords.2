@@ -11,7 +11,7 @@ import { isManualOffer } from "./applyMode";
 import { linkKey } from "./linkKey";
 import { appendNote } from "./notes";
 import { recordStatusEvent } from "./events";
-import { computeMatchScore } from "./prepare";
+import { matchByRequirements, offerSections, scoreOffer } from "./match";
 import { isSentStatus } from "./transitions";
 import type { ApprovalOrigin } from "./status";
 import { LIMITS, createApplicationSchema, firstIssueMessage, parseApplicationStatus, type ActionResult } from "@/lib/validation";
@@ -134,14 +134,22 @@ export async function createApplicationForProfile(
 
     // Si no viene un score de afuera, se calcula: tecnologías de la oferta que ya están en el CV activo.
     // La categoría y si está verificada se leen de la base: los términos recibidos pueden ser keywords nuevas,
-    // sin verificar, que quedan guardadas en la oferta pero no cuentan para el match (computeMatchScore).
+    // sin verificar, que quedan guardadas en la oferta pero no cuentan para el match (scoreOffer).
     let score = input.score;
     if (score === undefined) {
         const [cvKeywords, offerKeywords] = await Promise.all([
             activeCv ? prisma.cVKeyword.findMany({ where: { cvId: activeCv.id }, select: { keywordId: true } }) : [],
-            prisma.keyword.findMany({ where: { id: { in: keywordIds } }, select: { id: true, category: true, isApproved: true } }),
+            prisma.keyword.findMany({
+                where: { id: { in: keywordIds } },
+                select: { id: true, canonicalText: true, category: true, isApproved: true },
+            }),
         ]);
-        score = computeMatchScore(offerKeywords, cvKeywords.map((k) => k.keywordId)) ?? undefined;
+        const all = offerKeywords.map(({ canonicalText, ...keyword }) => ({ ...keyword, name: canonicalText }));
+        const byRequirements = matchByRequirements();
+        const sections = byRequirements
+            ? await offerSections(input.jobDescription, all, detectKeywords)
+            : { required: [], preferred: [] };
+        score = scoreOffer({ all, ...sections, cvKeywordIds: cvKeywords.map((k) => k.keywordId) }, byRequirements).score ?? undefined;
     }
 
     // Contar, revisar si ya está y crear van juntos bajo el candado del perfil: sin él, dos pedidos

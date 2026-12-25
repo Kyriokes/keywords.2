@@ -13,7 +13,7 @@ export function publishedAgo(publishedAt: string | undefined, now: Date = new Da
     return `publicada hace ${days} días`;
 }
 
-/** Cuántas tecnologías que faltan se nombran en las notas. */
+/** Cuántas tecnologías que faltan se nombran en las notas, de cada clase. */
 const MAX_MISSING = 3;
 
 export interface NotesInput {
@@ -23,16 +23,21 @@ export interface NotesInput {
     score: number;
     /** Tecnologías del stack de la oferta que no están en el CV, de más a menos mencionadas. */
     missing: string[];
+    /** Lo mismo con las que el aviso solo desea. */
+    missingPreferred?: string[];
     warnings: string[];
 }
 
-/** "Remoto · publicada hace 2 días · match 58% · falta: Go, Kafka · menciona viajes". */
+const listed = (label: string, names: string[] = []) => (names.length ? `${label}: ${names.slice(0, MAX_MISSING).join(", ")}` : undefined);
+
+/** "Remoto · publicada hace 2 días · match 58% · falta: Go, Kafka · deseable: Redis · menciona viajes". */
 export function buildNotes(input: NotesInput, now: Date = new Date()): string {
     return [
         input.summary,
         publishedAgo(input.publishedAt, now),
         `match ${input.score}%`,
-        input.missing.length ? `falta: ${input.missing.slice(0, MAX_MISSING).join(", ")}` : undefined,
+        listed("falta", input.missing),
+        listed("deseable", input.missingPreferred),
         ...input.warnings,
     ]
         .filter(Boolean)

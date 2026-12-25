@@ -26,6 +26,12 @@ describe("buildNotes", () => {
         ).toBe("Remoto · pide 3 años · publicada hace 2 días · match 58% · falta: Go, Kafka, Redis · menciona viajes");
     });
 
+    it("lo deseable va aparte y también se corta en 3", () => {
+        const input = { summary: "Remoto", score: 75, missing: ["Go"], missingPreferred: ["Kafka", "Redis", "Helm", "Rust"], warnings: ["menciona viajes"] };
+        expect(buildNotes(input, now)).toBe("Remoto · match 75% · falta: Go · deseable: Kafka, Redis, Helm · menciona viajes");
+        expect(buildNotes({ ...input, missing: [], warnings: [] }, now)).toBe("Remoto · match 75% · deseable: Kafka, Redis, Helm");
+    });
+
     it("sin extras queda como antes", () => {
         expect(buildNotes({ summary: "Remoto", score: 100, missing: [], warnings: [] }, now)).toBe("Remoto · match 100%");
         expect(buildNotes({ summary: "", score: 45, missing: [], warnings: [] }, now)).toBe("match 45%");

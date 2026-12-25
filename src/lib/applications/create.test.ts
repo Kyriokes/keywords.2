@@ -63,11 +63,33 @@ beforeEach(() => {
     db.jobApplication.create.mockImplementation(async ({ data }) => ({ id: "app-1", ...data }));
 });
 
+afterEach(() => vi.unstubAllEnvs());
+
 describe("createApplicationForProfile", () => {
     it("calcula el match con el CV activo cuando no viene de afuera", async () => {
         await createApplicationForProfile("profile-1", base);
 
         expect(db.jobApplication.create.mock.calls[0][0].data.score).toBe(50);
+    });
+
+    it("con MATCH_BY_REQUIREMENTS mira las obligatorias; sin él, el match es el de siempre", async () => {
+        // Cada palabra en mayúsculas es una keyword
+        detectKeywords.mockImplementation(async (text: string) => (text.match(/\b[A-Z]{3,}\b/g) ?? []).map((word) => ({ id: word.toLowerCase() })));
+        db.cVKeyword.findMany.mockResolvedValue(["react", "node", "sql"].map((keywordId) => ({ keywordId })));
+        const offer = { ...base, jobDescription: "Requisitos\n- REACT\n- NODE\n- SQL\nDeseables\n- KAFKA\n- RUST\n- PHP" };
+        const scoreOf = async (data: object) => {
+            await createApplicationForProfile("profile-1", data);
+            return db.jobApplication.create.mock.lastCall![0].data.score;
+        };
+
+        expect(await scoreOf(offer)).toBe(50);
+        vi.stubEnv("MATCH_BY_REQUIREMENTS", "1");
+        expect(await scoreOf(offer)).toBe(100);
+        // En una lista revisada valen las que dejó el usuario: con 2 obligatorias, se cuentan todas
+        resolveTerms.mockResolvedValue(["react", "node", "kafka", "rust"]);
+        expect(await scoreOf({ ...offer, reviewed: true })).toBe(50);
+        // El que ya calculó la búsqueda no se toca
+        expect(await scoreOf({ ...offer, score: 72 })).toBe(72);
     });
 
     it("el match no cuenta las habilidades blandas de la oferta", async () => {

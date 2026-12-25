@@ -578,6 +578,75 @@ describe("runJobSearch", () => {
         );
     });
 
+    it("la nota separa lo que falta de lo obligatorio y lo que falta de lo deseable", async () => {
+        const notesOf = async (description: string) => {
+            create.mockClear();
+            fetchAggregator.mockResolvedValue([job("9", { description })]);
+            await runJobSearch("profile-1", { ...settings, minScore: 0 });
+            return create.mock.calls[0][1].notes;
+        };
+        const sections = (required: string) => `Usamos PHP.\nRequirements\n${required}\nNice to have\n- KAFKA\n- RUST\n- TYPESCRIPT`;
+
+        // Con 3 obligatorias o más, lo que el aviso nombra de paso (PHP) no es algo que falte
+        expect(await notesOf(sections("- REACT\n- NODE\n- GO"))).toBe("Remoto · match 43% · falta: GO · deseable: KAFKA, RUST");
+        // Con menos, el match cuenta todas y la nota también
+        expect(await notesOf(sections("- REACT\n- GO"))).toBe("Remoto · match 33% · falta: PHP, GO · deseable: KAFKA, RUST");
+        // Sin secciones, como siempre
+        expect(await notesOf("REACT NODE GO. KAFKA is a plus.")).toBe("Remoto · match 50% · falta: GO, KAFKA");
+    });
+
+    describe("el match que mira primero lo que el aviso exige", () => {
+        const ats = (id: string, description: string, fields: Record<string, unknown> = {}) =>
+            job(`acme${id}:1`, { source: "greenhouse", url: `https://boards.greenhouse.io/acme${id}/jobs/1`, location: "Remote", description, ...fields });
+        const posting = (required: string[], preferred: string[]) =>
+            ["Requirements", ...required.map((name) => `- ${name}`), "Nice to have", ...preferred.map((name) => `- ${name}`)].join("\n");
+        const ALL_REQUIRED = posting(["REACT", "NODE", "TYPESCRIPT"], ["KAFKA", "GO", "RUST", "PHP", "PERL"]);
+        const ONLY_PREFERRED = posting(["REACT", "KAFKA", "GO", "RUST"], ["NODE", "TYPESCRIPT"]);
+        const run = async (jobs: object[], overrides: Partial<SearchSettingsInput> = {}, dryRun = false) => {
+            fetchAggregator.mockResolvedValue(jobs);
+            return runJobSearch("profile-1", { ...settings, ...overrides }, new Map(), { dryRun });
+        };
+        const scores = (result: Awaited<ReturnType<typeof run>>) => result.decisions.map(({ status, score }) => [status, score]);
+
+        afterEach(() => vi.unstubAllEnvs());
+
+        it.each([undefined, "", "0", "true"])("con MATCH_BY_REQUIREMENTS en %j, los números y las decisiones son los de siempre", async (value) => {
+            vi.stubEnv("MATCH_BY_REQUIREMENTS", value);
+            const jobs = [ats("1", ALL_REQUIRED), ats("2", ONLY_PREFERRED), ats("3", "REACT NODE")];
+            const result = await run(jobs, { minScore: 40, autoApproveMinScore: 45 });
+
+            expect(scores(result)).toEqual([["REJECTED", 38], ["QUEUED", 50], ["QUEUED", 100]]);
+            expect(result.decisions[0].reason).toBe("Match 38% (mínimo 40%)");
+            expect(create.mock.calls.map(([, input]) => [input.score, input.status])).toEqual([[50, "APPROVED"], [100, "APPROVED"]]);
+        });
+
+        it("encendido, el mínimo mira el match nuevo, también en \"Probar filtros\"", async () => {
+            vi.stubEnv("MATCH_BY_REQUIREMENTS", "1");
+            const jobs = [ats("1", ALL_REQUIRED), ats("2", ONLY_PREFERRED), ats("3", "REACT NODE")];
+
+            expect(scores(await run(jobs))).toEqual([["QUEUED", 100], ["REJECTED", 25], ["QUEUED", 100]]);
+            expect(create.mock.calls[0][1]).toMatchObject({ score: 100, notes: "Remoto · match 100% · deseable: KAFKA, GO, RUST" });
+            expect(scores(await run(jobs, {}, true))).toEqual([["PASSES", 100], ["REJECTED", 25], ["PASSES", 100]]);
+        });
+
+        it("encendido, aprueba sola solo si los dos números llegan", async () => {
+            vi.stubEnv("MATCH_BY_REQUIREMENTS", "1");
+            // 100 con el nuevo y 60 con el de siempre
+            const gains = posting(["REACT", "NODE", "TYPESCRIPT"], ["KAFKA", "GO"]);
+            const result = await run([ats("1", gains), ats("2", "REACT NODE")], { autoApproveMinScore: 80 });
+
+            expect(result.decisions.map(({ score, autoApproved }) => [score, autoApproved])).toEqual([[100, false], [100, true]]);
+        });
+
+        it("encendido, una que con el match de siempre no entraba a la cola no se aprueba sola", async () => {
+            vi.stubEnv("MATCH_BY_REQUIREMENTS", "1");
+            // 38 con el de siempre: llega a los 30 de la aprobación automática, pero no a los 40 de la cola
+            const result = await run([ats("1", ALL_REQUIRED)], { minScore: 40, autoApproveMinScore: 30 });
+
+            expect(result.decisions).toMatchObject([{ status: "QUEUED", score: 100, autoApproved: false }]);
+        });
+    });
+
     it("descarta las que en los requisitos piden un stack que no está en el CV", async () => {
         fetchAggregator.mockResolvedValue([
             job("10", { description: "We love REACT. Requirements: GO KAFKA and more." }),

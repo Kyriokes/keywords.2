@@ -13,6 +13,14 @@ import { AI_TELLS, WRITING_GUIDE } from "./voice";
  */
 const NOT_STACK_CATEGORIES = new Set<string | null>(["OTRA", "METODOLOGIA"]);
 
+/** Las keywords que cuentan para el match (ver computeMatchScore), sin repetir. */
+const countableIds = (keywords: Omit<OfferTech, "name">[]) =>
+    new Set(
+        keywords
+            .filter((keyword) => keyword.isApproved !== false && !NOT_STACK_CATEGORIES.has(keyword.category))
+            .map((keyword) => keyword.id)
+    );
+
 /**
  * Porcentaje (0-100) de las tecnologías de la oferta que están en el CV; null si no hay con qué comparar.
  *
@@ -25,11 +33,7 @@ export function computeMatchScore(
     offerKeywords: { id: string; category: string | null; isApproved?: boolean }[],
     cvKeywordIds: Iterable<string>
 ): number | null {
-    const offer = new Set(
-        offerKeywords
-            .filter((keyword) => keyword.isApproved !== false && !NOT_STACK_CATEGORIES.has(keyword.category))
-            .map((keyword) => keyword.id)
-    );
+    const offer = countableIds(offerKeywords);
     if (offer.size === 0) return null;
     const cv = new Set(cvKeywordIds);
     if (cv.size === 0) return null;
@@ -37,6 +41,34 @@ export function computeMatchScore(
     let matched = 0;
     for (const id of offer) if (cv.has(id)) matched++;
     return Math.round((matched / offer.size) * 100);
+}
+
+/** Una tecnología que nombra la oferta. `isApproved` como en computeMatchScore. */
+export interface OfferTech {
+    id: string;
+    name: string;
+    category: string | null;
+    isApproved?: boolean;
+}
+
+/** Con menos obligatorias que estas, el porcentaje salta mucho por una sola: se cuentan todas, como siempre. */
+const MIN_REQUIRED_TECH = 3;
+
+/** true si las obligatorias alcanzan para que el match las mire solo a ellas. */
+export const hasEnoughRequired = (required: OfferTech[]) => countableIds(required).size >= MIN_REQUIRED_TECH;
+
+/**
+ * El match que mira primero lo que el aviso exige: el porcentaje de las obligatorias que están en el CV. Las deseables
+ * (`preferred`) y lo que el aviso nombra de paso no restan, y una que está en las dos listas es obligatoria. Con menos
+ * de 3 obligatorias es el de computeMatchScore sobre todas.
+ */
+export function computeWeightedScore(input: {
+    all: OfferTech[];
+    required: OfferTech[];
+    preferred: OfferTech[];
+    cvKeywordIds: Iterable<string>;
+}): number | null {
+    return computeMatchScore(hasEnoughRequired(input.required) ? input.required : input.all, input.cvKeywordIds);
 }
 
 // Recortes para que el pedido entre en los modelos gratuitos con contexto chico
