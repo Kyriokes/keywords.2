@@ -130,20 +130,22 @@ function reachBackwards(before: string, mark: Mark): number {
     return lastGroup + afterLast(group, CONNECTOR);
 }
 
-/** Dónde deja de hablar de lo que sigue una marca que abre la frase; -1 si llega hasta el final. */
 const BUT = "(?<!\\p{L})(?:but|pero)(?!\\p{L})";
-const LIST_END = new RegExp(`${BUT}`, "iu");
+// Dónde deja de alcanzar una marca que habla de lo que sigue: con dos puntos ("Deseable: Docker, Kafka"), al empezar
+// el renglón ("Se valora Docker, Kafka, experiencia en Java") y en el medio ("Java, idealmente Kafka, SQL")
+const LIST_END = new RegExp(BUT, "iu");
 const OPENING_END = new RegExp(`;|${BUT}|,(?=\\s*(?:(?:y|and|with|con)\\s+)?(?:with|con|${DEMAND})(?!\\p{L}))`, "iu");
 const MIDDLE_END = new RegExp(`[,;]|${BUT}`, "iu");
 
 interface OpenMark {
     kind: MarkKind;
+    /** Lo que la cierra; null si llega hasta la próxima marca. */
     end: RegExp | null;
 }
 
 function openMark(mark: Mark, atStart: boolean, before: string, after: string): OpenMark {
     if (before.trimEnd().endsWith("(")) return { kind: mark.kind, end: /\)/ };
-    // De más en lo obligatorio no engaña: se cuenta hasta la próxima marca
+    // Contar de más como obligatorio es el lado seguro
     if (mark.kind === "required") return { kind: mark.kind, end: null };
     if (/^\s*:/.test(after)) return { kind: mark.kind, end: LIST_END };
     return { kind: mark.kind, end: atStart && mark.type !== "adverb" ? OPENING_END : MIDDLE_END };
