@@ -31,6 +31,7 @@ import { approvalNote } from '@/lib/applications/status'
 import type { PeopleData } from '@/lib/applications/interviewQuery'
 import { canTransition, isSentStatus } from '@/lib/applications/transitions'
 import { candidateName } from '@/lib/applications/replyView'
+import type { GuardKind } from '@/lib/ingest/postingGuard'
 import { LEARNED_LABELS } from '@/lib/preferences/kinds'
 import type { UnsavedOwner } from '@/lib/unsavedWork'
 import type { ApplicationStatusValue } from '@/lib/validation'
@@ -39,6 +40,12 @@ const APPLY_MODE_LABELS: Record<string, string> = {
     EXTERNAL_FORM: 'La completa Claude',
     EASY_APPLY_MANUAL: 'Easy Apply: la enviás vos',
     UNSUPPORTED: 'Manual',
+}
+
+/** Lo que se avisa del texto de una oferta. Lo que se quitó al cargarla está en su nota. */
+const POSTING_WARNINGS: Partial<Record<GuardKind, string>> = {
+    INSTRUCTION: 'Este aviso trae texto dirigido a una IA. Leelo antes de seguir.',
+    MIXED_SCRIPT: 'Este aviso tiene palabras con letras de otro alfabeto que parecen latinas. Leelo antes de seguir.',
 }
 
 const dateTimeFormatter = new Intl.DateTimeFormat('es', { dateStyle: 'medium', timeStyle: 'short' })
@@ -350,6 +357,14 @@ function QueueCard({ item, variant, people, onStatus, onSkip }: QueueCardProps) 
                     </a>
                 )}
             </div>
+
+            {isPending &&
+                item.postingWarnings.map((kind) => (
+                    <p key={kind} className="flex gap-2 rounded bg-yellow-500/10 p-2 text-sm text-yellow-600">
+                        <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                        {POSTING_WARNINGS[kind]}
+                    </p>
+                ))}
 
             {item.notes && <p className="rounded-md bg-muted px-3 py-2 text-sm">{item.notes}</p>}
 

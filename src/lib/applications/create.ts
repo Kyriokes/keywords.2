@@ -4,6 +4,7 @@ import prisma from "@/lib/prisma";
 import type { Prisma } from "@prisma/client";
 import { isProviderId, type ProviderId } from "@/lib/ia/providers/ids";
 import { detectKeywords, resolveTerms } from "@/lib/keywords/dictionary";
+import { guardPosting, visibleText } from "@/lib/ingest/postingGuard";
 import { withProfileLock } from "@/lib/profileLock";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
 import { isManualOffer } from "./applyMode";
@@ -83,7 +84,15 @@ export async function createApplicationForProfile(
     if (!parsed.success) {
         return { ok: false, code: "INVALID_INPUT", message: firstIssueMessage(parsed.error) };
     }
-    const input = parsed.data;
+    // Lo pegado y lo que carga el agente llegan sin pasar por la búsqueda: acá se les saca lo que no se ve, antes de
+    // comparar y clasificar. Lo que se ve queda igual; si le habla a una IA se avisa al leer la oferta (postingWarnings)
+    const input = {
+        ...parsed.data,
+        jobTitle: visibleText(parsed.data.jobTitle).trim(),
+        company: (parsed.data.company && visibleText(parsed.data.company).trim()) || undefined,
+        jobDescription: guardPosting(parsed.data.jobDescription, "text").text,
+    };
+    if (!input.jobTitle) return { ok: false, code: "INVALID_INPUT", message: "El título de la oferta no tiene letras que se vean." };
     const provider = isProviderId(input.provider) ? input.provider : undefined;
     // El dominio manda en todos los ingresos (la app, el agente, la búsqueda): una oferta cuya publicación o
     // cuyo formulario está en un portal manual nunca queda como formulario que completa el agente, diga lo que

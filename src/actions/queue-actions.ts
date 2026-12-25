@@ -12,6 +12,7 @@ import {
 } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import { SENT_STATUSES } from "@/lib/applications/transitions"
+import { postingWarnings, type GuardKind } from "@/lib/ingest/postingGuard"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
 import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
@@ -40,6 +41,8 @@ export interface QueueItem {
   /** Quién la aprobó (USER, AGENT o AUTO), si está aprobada y quedó anotado. */
   approvedBy: string | null
   notes: string | null
+  /** Qué se encontró en el texto del aviso, sin el pedazo. Vacío en las enviadas. */
+  postingWarnings: GuardKind[]
   appliedAt: string | null
   coverLetter: string | null
   cvVariantName: string | null
@@ -172,7 +175,8 @@ export async function getQueue(): Promise<QueueData> {
       where: { profileId: profile.id, status: { in: [...QUEUE_STATUSES] } },
       orderBy: [{ score: { sort: "desc", nulls: "last" } }, { date: "desc" }],
       take: MAX_ITEMS,
-      select
+      // La descripción se lee solo para revisarla: no viaja a la pantalla
+      select: { ...select, jobDescription: true }
     }),
     prisma.jobApplication.findMany({
       // Por el estado también: una de antes de que se guardara la fecha de envío puede no tenerla
@@ -183,7 +187,7 @@ export async function getQueue(): Promise<QueueData> {
     })
   ])
 
-  const toItem = (app: (typeof pending)[number]): QueueItem => ({
+  const toItem = (app: (typeof submitted)[number], warnings: GuardKind[] = []): QueueItem => ({
     id: app.id,
     date: app.date.toISOString().split("T")[0],
     jobTitle: app.jobTitle,
@@ -195,11 +199,15 @@ export async function getQueue(): Promise<QueueData> {
     status: app.status,
     approvedBy: app.approvedBy,
     notes: app.notes,
+    postingWarnings: warnings,
     appliedAt: app.appliedAt?.toISOString() ?? null,
     coverLetter: app.coverLetter?.text ?? null,
     cvVariantName: app.cvVariant?.name ?? null,
     answers: app.answers
   })
 
-  return { pending: pending.map(toItem), submitted: submitted.map(toItem) }
+  return {
+    pending: pending.map((app) => toItem(app, Array.from(new Set(postingWarnings(app).map(({ kind }) => kind))))),
+    submitted: submitted.map((app) => toItem(app))
+  }
 }
