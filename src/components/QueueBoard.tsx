@@ -42,9 +42,10 @@ const APPLY_MODE_LABELS: Record<string, string> = {
     UNSUPPORTED: 'Manual',
 }
 
-/** Lo que se avisa del texto de una oferta. Lo que se quitó al cargarla está en su nota. */
+/** Lo que dice la tarjeta de lo que se encontró en la publicación. */
 const POSTING_WARNINGS: Partial<Record<GuardKind, string>> = {
     INSTRUCTION: 'Este aviso trae texto dirigido a una IA. Leelo antes de seguir.',
+    HIDDEN_HTML: 'Este aviso traía escondido texto dirigido a una IA. Se quitó: mirá la publicación antes de seguir.',
     MIXED_SCRIPT: 'Este aviso tiene palabras con letras de otro alfabeto que parecen latinas. Leelo antes de seguir.',
 }
 

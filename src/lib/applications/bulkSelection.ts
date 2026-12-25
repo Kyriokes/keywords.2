@@ -1,3 +1,5 @@
+import type { GuardKind } from "@/lib/ingest/postingGuard";
+
 // Qué ofertas entran en "aprobar todas las de match ≥ X" y qué se le dice al usuario antes de confirmar.
 // Sin Prisma ni "server-only": lo usan el componente de la cola y la acción del servidor.
 
@@ -11,6 +13,8 @@ export interface BulkCandidate {
     status: string;
     score: number | null;
     applyMode: string | null;
+    /** Lo que se encontró en el aviso (offerWarnings). */
+    postingWarnings: readonly GuardKind[];
 }
 
 export interface BulkSelection {
@@ -20,6 +24,8 @@ export interface BulkSelection {
     byAgent: number;
     /** Las demás: quedan aprobadas, pero las envía el usuario. */
     manual: number;
+    /** De todas, las que traen o traían escondido texto dirigido a una IA. */
+    forAi: number;
 }
 
 /** Las ofertas por aprobar, de las que se ven, con match igual o mayor al pedido. */
@@ -27,11 +33,20 @@ export function selectBulkApproval(items: BulkCandidate[], minScore: number): Bu
     const matching = items.filter((item) => item.status === "READY" && item.score !== null && item.score >= minScore);
     // El agente solo toma de la cola las de formulario externo: cualquier otro modo es envío manual
     const byAgent = matching.filter((item) => item.applyMode === "EXTERNAL_FORM").length;
-    return { ids: matching.map((item) => item.id), byAgent, manual: matching.length - byAgent };
+    const forAi = matching.filter(({ postingWarnings }) => postingWarnings.includes("INSTRUCTION") || postingWarnings.includes("HIDDEN_HTML")).length;
+    return { ids: matching.map((item) => item.id), byAgent, manual: matching.length - byAgent, forAi };
 }
 
-/** Lo que dice el diálogo de confirmación: qué se aprueba y quién envía cada parte. */
+/** Lo que dice el diálogo de confirmación: qué se aprueba, quién envía cada parte y cuántas conviene mirar antes. */
 export function bulkApprovalDescription(minScore: number, selection: BulkSelection): string {
+    const { ids, forAi } = selection;
+    const summary = whoSends(minScore, selection);
+    if (forAi === 0) return summary;
+    const count = ids.length === 1 ? "Trae" : forAi === 1 ? "1 trae" : `${forAi} traen`;
+    return `${summary} ${count} texto dirigido a una IA: está marcado en la tarjeta.`;
+}
+
+function whoSends(minScore: number, selection: BulkSelection): string {
     const total = selection.ids.length;
     const one = total === 1;
     const intro = one ? `Es la que tiene match de ${minScore}% o más.` : `Son las que tienen match de ${minScore}% o más.`;

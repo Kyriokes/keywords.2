@@ -12,7 +12,7 @@ import {
 } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
 import { SENT_STATUSES } from "@/lib/applications/transitions"
-import { postingWarnings, type GuardKind } from "@/lib/ingest/postingGuard"
+import { offerWarnings, type GuardKind } from "@/lib/ingest/postingGuard"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
 import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
@@ -41,7 +41,7 @@ export interface QueueItem {
   /** Quién la aprobó (USER, AGENT o AUTO), si está aprobada y quedó anotado. */
   approvedBy: string | null
   notes: string | null
-  /** Qué se encontró en el texto del aviso, sin el pedazo. Vacío en las enviadas. */
+  /** Qué se encontró en el aviso (offerWarnings), sin el pedazo. Vacío en las enviadas. */
   postingWarnings: GuardKind[]
   appliedAt: string | null
   coverLetter: string | null
@@ -207,7 +207,7 @@ export async function getQueue(): Promise<QueueData> {
   })
 
   return {
-    pending: pending.map((app) => toItem(app, Array.from(new Set(postingWarnings(app).map(({ kind }) => kind))))),
+    pending: pending.map((app) => toItem(app, Array.from(new Set(offerWarnings(app).map(({ kind }) => kind))))),
     submitted: submitted.map((app) => toItem(app))
   }
 }
