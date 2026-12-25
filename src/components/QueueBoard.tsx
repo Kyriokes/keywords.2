@@ -273,7 +273,7 @@ function CoverLetterEditor({ item, owner }: { item: QueueItem; owner: UnsavedOwn
                 )}
                 {/* Con un pedido en curso la lista nueva puede traer la propia antes que la respuesta */}
                 {letter.isOutdated && busy === null && (
-                    <OutdatedNotice saved={saved} onUse={() => setLetter(startEdit(saved))}>
+                    <OutdatedNotice saved={saved} isBlank={text.trim() === ''} onUse={() => setLetter(startEdit(saved))}>
                         La carta guardada cambió mientras la editabas.
                     </OutdatedNotice>
                 )}

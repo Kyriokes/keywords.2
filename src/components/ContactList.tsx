@@ -153,7 +153,13 @@ function ContactForm({ applicationId, company, edited, owner, onClose }: Contact
                 )}
             </div>
             {copy.isOutdated && !busy && (
-                <OutdatedNotice saved={describeValues(saved)} onUse={() => setCopy(startEdit(saved))}>
+                <OutdatedNotice
+                    saved={describeValues(saved)}
+                    onUse={() => {
+                        setCopy(startEdit(saved))
+                        setRepeated(null)
+                    }}
+                >
                     El contacto guardado cambió mientras lo editabas.
                 </OutdatedNotice>
             )}
