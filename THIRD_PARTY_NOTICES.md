@@ -192,3 +192,69 @@ SOFTWARE.
 - **Origen:** https://github.com/strelov1/freehire, lista `atsPseudoNames` de `internal/application/mailmatch/mailmatch.go`, commit `059c74b`.
 - **Licencia:** MIT. El aviso completo es el de la sección anterior: es el mismo proyecto.
 - **Qué se cambió:** se tomó solo la lista de nombres, sin espacios ("zoho recruit" y "zohorecruit" quedaron en uno); las reglas para reconocer la empresa son propias.
+
+## Filtro del texto de los avisos (`src/lib/ingest/postingGuard.ts`, `hiddenHtml.ts` e `instructionPatterns.ts`)
+
+### career-ops: qué se considera oculto y frases en inglés
+
+- **Origen:** https://github.com/career-ops-hq/career-ops, `posting-guard.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`. Ese archivo es a su vez un port de `tools/posting_guard.py` de https://github.com/MadsLorentzen/ai-job-search, también MIT.
+- **Licencia:** MIT.
+- **Qué se cambió:** se tomaron las ideas (qué estilos esconden un texto, qué caracteres invisibles cuidar, palabras que mezclan alfabetos) y parte de las frases, reescritas en TypeScript para que tarden lo mismo por carácter con cualquier entrada. Acá lo oculto se quita del aviso y solo frena la aprobación automática si traía una orden.
+
+Su aviso completo:
+
+```
+MIT License
+
+Copyright (c) 2026 Santiago Fernández de Valderrama
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### prompt-guard: frases en castellano
+
+- **Origen:** https://github.com/seojoonkim/prompt-guard, `scripts/detect.py`, commit `595a68449414131e97031ff35739cabeb69a4b53`.
+- **Licencia:** MIT.
+- **Qué se cambió:** se partió de sus frases en castellano y se reescribieron con el voseo y con más contexto alrededor, porque varias marcaban avisos normales.
+
+Su aviso completo:
+
+```
+MIT License
+
+Copyright (c) 2026 Seojoon Kim
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

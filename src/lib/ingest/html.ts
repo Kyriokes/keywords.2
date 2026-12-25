@@ -96,15 +96,27 @@ function replaceTags(text: string, opener: RegExp, minInner: number, replacement
     return out + text.slice(position);
 }
 
-/** HTML a texto plano conservando los saltos de párrafo y las viñetas. */
-export function htmlToText(rawHtml: string): string {
+/**
+ * El HTML como lo lee el navegador: con tope de largo, sin caracteres nulos y, si vino con los tags escapados
+ * (Greenhouse manda &lt;p&gt;), decodificado. Todo lo que mire tags o estilos tiene que partir de acá.
+ */
+export function readableHtml(rawHtml: string): string {
     // El tope va antes que cualquier otra cosa: todo lo que sigue recorre el texto entero
     const html = stripNul(rawHtml.length > MAX_HTML_LENGTH ? rawHtml.slice(0, MAX_HTML_LENGTH) : rawHtml);
-    // Greenhouse manda el HTML con las entidades escapadas (&lt;p&gt;): primero se decodifica
-    const source = /&lt;\/?[a-z]/i.test(html) ? decodeEntities(html) : html;
+    return /&lt;\/?[a-z]/i.test(html) ? decodeEntities(html) : html;
+}
+
+/** Lo que devuelve readableHtml, a texto plano: conserva los saltos de párrafo y las viñetas. */
+export function readableHtmlToText(source: string): string {
     const withBullets = replaceTags(stripScriptAndStyle(source), /<li/gi, 0, "\n• ");
     return decodeEntities(replaceTags(withBullets.replace(/<\/(p|div|h[1-6]|ul|ol)>|<br\s*\/?>/gi, "\n"), /</g, 1, ""))
         .replace(/[ \t]+/g, " ")
         .replace(/\n\s*\n\s*/g, "\n\n")
         .trim();
 }
+
+/**
+ * HTML a texto plano conservando los saltos de párrafo y las viñetas. No mira qué se ve y qué no: la descripción de
+ * una oferta pasa por guardPosting (./postingGuard.ts).
+ */
+export const htmlToText = (rawHtml: string): string => readableHtmlToText(readableHtml(rawHtml));
