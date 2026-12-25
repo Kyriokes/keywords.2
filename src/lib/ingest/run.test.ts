@@ -22,6 +22,7 @@ const employerName = vi.hoisted(() => vi.fn());
 const record = vi.hoisted(() => ({ saveSearchRun: vi.fn(), saveFailedSearchRun: vi.fn() }));
 const preferences = vi.hoisted(() => ({ loadPreferenceRules: vi.fn() }));
 const skip = vi.hoisted(() => ({ skipApplications: vi.fn() }));
+const closeDeadPostings = vi.hoisted(() => vi.fn<typeof import("./closeDead").closeDeadPostings>());
 // El puesto que devuelve el clasificador; cada test puede cambiarlo
 const classified = vi.hoisted(() => ({ roleName: "Full Stack Developer" as string | null }));
 
@@ -52,6 +53,7 @@ vi.mock("@/lib/positions/dictionary", () => ({
 vi.mock("./sources", async (importOriginal) => ({ ...(await importOriginal<typeof import("./sources")>()), fetchAggregator, fetchAtsBoard }));
 vi.mock("./record", () => record);
 vi.mock("./employers", () => ({ canonicalBoard, otherSpelling, employerName }));
+vi.mock("./closeDead", async (importOriginal) => ({ ...(await importOriginal<typeof import("./closeDead")>()), closeDeadPostings }));
 
 import { guardPosting } from "./postingGuard";
 import { HttpError } from "./sources";
@@ -98,6 +100,7 @@ beforeEach(() => {
     skip.skipApplications.mockImplementation(async (_profileId: string, items: { id: string }[]) => ({ skipped: items.map((item) => item.id), learned: [] }));
     record.saveSearchRun.mockResolvedValue(undefined);
     record.saveFailedSearchRun.mockResolvedValue(undefined);
+    closeDeadPostings.mockResolvedValue(0);
     fetchAggregator.mockResolvedValue([
         job("1", {}),
         job("2", { location: "USA" }),
@@ -731,7 +734,12 @@ describe("runJobSearch", () => {
         expect(result.offers[0]).toMatchObject({ decision: "IN_ACCOUNT", reason: "Repetida: ya está desde Himalayas (remoto)" });
         expect(db.jobApplication.update).toHaveBeenCalledWith({
             where: { id: "app-h" },
-            data: { applyUrl: "https://boards.greenhouse.io/acme/jobs/7#app", notes: "Remoto · match 50%\nFormulario directo encontrado en Greenhouse" },
+            data: {
+                applyUrl: "https://boards.greenhouse.io/acme/jobs/7#app",
+                // Una falta anotada era del link anterior
+                linkMissedAt: null,
+                notes: "Remoto · match 50%\nFormulario directo encontrado en Greenhouse",
+            },
         });
         expect(result.enriched).toBe(1);
         expect(result.fresh).toBe(0);
@@ -1535,6 +1543,106 @@ describe("runScheduledSearch", () => {
         // La reserva no se devuelve: el que falla va al final de la fila, no al principio
         expect(db.jobSearchSettings.updateMany).not.toHaveBeenCalledWith(expect.objectContaining({ data: { lastRunAt } }));
         log.mockRestore();
+    });
+
+    describe("después de buscar revisa las que ya no están publicadas", () => {
+        const lastResult = () => db.jobSearchSettings.update.mock.calls.at(-1)![0].data.lastResult;
+
+        it("corre con la búsqueda ya guardada y suma las cerradas al resumen", async () => {
+            const order: string[] = [];
+            record.saveSearchRun.mockImplementation(async () => void order.push("guarda"));
+            closeDeadPostings.mockImplementation(async () => (order.push("revisa"), 2));
+
+            await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "DONE", created: 2 });
+
+            expect(order).toEqual(["guarda", "revisa"]);
+            expect(closeDeadPostings).toHaveBeenCalledWith("profile-1", { signal: expect.any(AbortSignal), reviewedBoards: [] });
+            expect(lastResult()).toBe(
+                "4 ofertas revisadas, 4 de tus puestos, 2 descartadas por los filtros, 2 nuevas en la cola. 2 ofertas que seguías ya no están publicadas y se descartaron."
+            );
+        });
+
+        it("las suma a las que cerró la búsqueda en las empresas seguidas, en una sola frase", async () => {
+            fetchAtsBoard.mockResolvedValue({ jobs: [], openIds: ["acme:1"] });
+            db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown } }) =>
+                where.status ? [{ id: "app-999", externalId: "greenhouse:acme:999" }] : []
+            );
+            db.searchRun.findFirst.mockResolvedValue({ bySource: { "greenhouse:acme": { fetched: 1, error: null, missing: ["greenhouse:acme:999"] } } });
+            closeDeadPostings.mockResolvedValue(1);
+
+            await runScheduledSearch({ ...scheduled, sources: [], atsBoards: ["greenhouse:acme"] }, new Map(), 60_000);
+
+            expect(lastResult()).toMatch(/en la cola\. 2 ofertas que seguías ya no están publicadas y se descartaron\.$/);
+        });
+
+        it("le dice qué empresas seguidas se leyeron enteras: solo esas se saltean", async () => {
+            fetchAtsBoard.mockImplementation(async (_source: string, board: string) => {
+                if (board === "caida") throw new Error("500");
+                return { jobs: [], openIds: board === "cortada" ? null : [] };
+            });
+
+            await runScheduledSearch(
+                { ...scheduled, atsBoards: ["greenhouse:Acme", "greenhouse:caida", "greenhouse:cortada"] },
+                new Map(),
+                60_000
+            );
+
+            expect(closeDeadPostings.mock.calls[0][1]?.reviewedBoards).toEqual(["greenhouse:acme"]);
+        });
+
+        it("si no cerró ninguna no vuelve a escribir el resumen", async () => {
+            await runScheduledSearch(scheduled, new Map(), 60_000);
+
+            expect(db.jobSearchSettings.update).toHaveBeenCalledTimes(1);
+        });
+
+        it("si falla, la búsqueda igual terminó bien", async () => {
+            const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            closeDeadPostings.mockRejectedValue(new Error("db down"));
+
+            await expect(runScheduledSearch(scheduled, new Map(), 60_000)).resolves.toEqual({ status: "DONE", created: 2 });
+
+            expect(record.saveFailedSearchRun).not.toHaveBeenCalled();
+            expect(db.jobSearchSettings.update).toHaveBeenCalledTimes(1);
+            log.mockRestore();
+        });
+
+        it("si no queda tiempo del perfil no corre, y si queda termina antes del corte", async () => {
+            const timeout = vi.spyOn(AbortSignal, "timeout");
+            await runScheduledSearch(scheduled, new Map(), 12_000);
+            expect(closeDeadPostings).not.toHaveBeenCalled();
+
+            await runScheduledSearch(scheduled, new Map(), 60_000);
+            expect(closeDeadPostings).toHaveBeenCalledTimes(1);
+            expect(timeout.mock.calls.at(-1)![0]).toBeLessThanOrEqual(55_000);
+            timeout.mockRestore();
+        });
+
+        it("si se cuelga, el perfil se suelta a su hora y la búsqueda queda como terminada", async () => {
+            vi.useFakeTimers();
+            const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            closeDeadPostings.mockReturnValue(new Promise(() => undefined));
+
+            const pending = runScheduledSearch(scheduled, new Map(), 60_000);
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            await expect(pending).resolves.toEqual({ status: "DONE", created: 2 });
+            expect(record.saveFailedSearchRun).not.toHaveBeenCalled();
+            log.mockRestore();
+        });
+
+        it("no corre si la búsqueda no terminó, ni en \"Buscar ahora\" ni en \"Probar filtros\"", async () => {
+            const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+            db.position.findMany.mockRejectedValueOnce(new Error("db down"));
+            await runScheduledSearch(scheduled, new Map(), 60_000);
+            log.mockRestore();
+
+            db.jobSearchSettings.findUnique.mockResolvedValue({ ...scheduled });
+            await runSavedSearch("profile-1", "MANUAL");
+            await runJobSearch("profile-1", settings, new Map(), { dryRun: true });
+
+            expect(closeDeadPostings).not.toHaveBeenCalled();
+        });
     });
 });
 

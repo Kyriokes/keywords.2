@@ -130,7 +130,7 @@ pnpm test
 - Una búsqueda automática que se corta por tiempo o falla también queda guardada, sin ofertas y con lo que pasó.
 
 ## 📦 Publicar esta versión
-El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae dos: `20261223120000_application_event` (la tabla `ApplicationEvent`) y `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`; además completa la fecha de envío que les falta a postulaciones viejas). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas. Por eso **las migraciones van antes del deploy**. Las dos solo agregan y completan vacíos, así que el código anterior sigue andando con ellas aplicadas.
+El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae tres: `20261223120000_application_event` (la tabla `ApplicationEvent`), `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`; además completa la fecha de envío que les falta a postulaciones viejas) y `20261225120000_job_application_link_check` (dos fechas vacías en `JobApplication`, para saber si una oferta sigue publicada). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas; sin la tercera no se puede cargar ninguna oferta (ni a mano, ni desde el agente, ni en la búsqueda, que se corta con la primera que quiere guardar) y el agente no puede leer una oferta ni registrar su resultado. Por eso **las migraciones van antes del deploy**. Las tres solo agregan y completan vacíos, así que el código anterior sigue andando con ellas aplicadas.
 
 La fecha de envío que se completa es la de carga de cada postulación, igual que en las nuevas, y solo en las que figuran como enviadas, en entrevista o rechazadas. Las estadísticas no cambian. En la pantalla, las viejas pasan a verse en "Enviadas" y en "Para seguir": las que no tienen movimiento desde hace más de un mes, entre las frías, y las de más de 60 días sin movimiento se pueden cerrar juntas.
 
@@ -145,7 +145,7 @@ Con `DATABASE_URL` apuntando a producción:
    pnpm exec prisma migrate deploy
    ```
 3. Publicá el código.
-4. Corré una vez más el SQL de la primera, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3. La de entrevistas y contactos no hace falta repetirla: el código anterior ya guarda la fecha de envío de las nuevas.
+4. Corré una vez más el SQL de la primera, que se puede repetir: completa el historial de los estados que cambiaron entre el paso 2 y el 3. Las otras dos no hace falta repetirlas: el código anterior ya guarda la fecha de envío de las nuevas, y las fechas de la tercera las completa la búsqueda diaria.
    ```bash
    pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_event/migration.sql --schema prisma/schema.prisma
    ```
@@ -156,8 +156,10 @@ pnpm exec prisma db execute --file prisma/migrations/20261223120000_application_
 pnpm exec prisma migrate resolve --applied 20261223120000_application_event
 pnpm exec prisma db execute --file prisma/migrations/20261224120000_interview_and_contact/migration.sql --schema prisma/schema.prisma
 pnpm exec prisma migrate resolve --applied 20261224120000_interview_and_contact
+pnpm exec prisma db execute --file prisma/migrations/20261225120000_job_application_link_check/migration.sql --schema prisma/schema.prisma
+pnpm exec prisma migrate resolve --applied 20261225120000_job_application_link_check
 ```
-Eso anota como aplicadas solo esas dos migraciones. No corras `migrate deploy` en esa base hasta haber marcado también las anteriores (con `migrate resolve --applied`, después de confirmar que el esquema ya las tiene): intentaría aplicarlas de cero y fallaría.
+Eso anota como aplicadas solo esas tres migraciones. No corras `migrate deploy` en esa base hasta haber marcado también las anteriores (con `migrate resolve --applied`, después de confirmar que el esquema ya las tiene): intentaría aplicarlas de cero y fallaría.
 
 ## 🗺️ Roadmap y Visión Futura
 - **Fase 1:** Seguimiento core de candidatos, análisis de CVs y análisis de brechas (Actual).

@@ -15,6 +15,7 @@ import { loadPreferenceRules, type PreferenceRules } from "@/lib/preferences/pre
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import type { TitleInterest } from "./ats/hiringroom";
 import { companyKey as companyKeyOf } from "./company";
+import { CHECK_TIMEOUT_MS, OPEN_STATUSES, closeDeadPostings } from "./closeDead";
 import { canonicalBoard, employerName, otherSpelling } from "./employers";
 import { DEFAULT_MAX_PER_COMPANY, companyWindowStart, countsForCompanyCap } from "./companyCap";
 import {
@@ -114,6 +115,8 @@ export interface SearchRunResult {
     failed: number;
     /** Ofertas de la cuenta que ya no están publicadas en su ATS y se descartaron. */
     closed: number;
+    /** Empresas seguidas ("greenhouse:acme") de las que llegó la lista entera: sus ofertas ya se compararon con ella. */
+    reviewedBoards: string[];
     /** Ofertas de la cuenta a las que se les sumó el formulario directo porque llegaron de nuevo desde su ATS. */
     enriched: number;
     decisions: SearchDecision[];
@@ -138,8 +141,8 @@ const MIN_REQUIRED_STACK = 2;
 const DAY_MS = 24 * 60 * 60 * 1000;
 /** Ventana en la que una oferta de la misma empresa y el mismo título cuenta como repetida. */
 const DUPLICATE_WINDOW_DAYS = 45;
-/** Estados en los que una oferta repetida puede recibir el formulario directo, o darse por cerrada. */
-const OPEN_STATUSES = ["READY", "APPROVED"] as const;
+/** Lo que se deja libre antes del corte del perfil para guardar lo que encontró la última revisión de links. */
+const CLOSE_DEAD_MARGIN_MS = 5_000;
 /** Empresas (ATS) que se consultan a la vez: un usuario puede seguir hasta 30 y cada una es un pedido o más. */
 const BOARD_CONCURRENCY = 5;
 
@@ -248,6 +251,7 @@ export async function runJobSearch(
         deferred: 0,
         failed: 0,
         closed: 0,
+        reviewedBoards: [],
         enriched: 0,
         decisions: [],
         errors: [],
@@ -556,6 +560,8 @@ export async function runJobSearch(
                     where: { id: duplicate.id },
                     data: {
                         applyUrl: job.applyUrl,
+                        // Si faltaba, era con el link anterior: con este se vuelve a contar (./closeDead.ts)
+                        linkMissedAt: null,
                         notes: appendNote(current?.notes, `Formulario directo encontrado en ${sourceLabel(job.source)}`),
                     },
                 });
@@ -769,7 +775,9 @@ export async function runJobSearch(
 
     // 4. Las ofertas que seguíamos en un ATS y ya no aparecen en él están cerradas
     opts.signal?.throwIfAborted();
-    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, boards, result.bySource, published, unique, opts.signal);
+    const complete = boards.filter(({ key }) => !(result.bySource[key]?.error && !result.bySource[key].partial) && published.has(key));
+    result.reviewedBoards = complete.map(({ key }) => key);
+    if (!opts.dryRun) result.closed = await closeMissingBoardOffers(profileId, complete, result.bySource, published, unique, opts.signal);
 
     // "Fallaron" nombra las fuentes que no respondieron; las ofertas que no se guardaron tienen su propia frase
     const failedRequests = result.errors.map((error) => error.split(":")[0]);
@@ -787,9 +795,16 @@ export async function runJobSearch(
             (result.deferred > 1 ? ` ${result.deferred} más pasan los filtros y entran en la próxima búsqueda.` : "") +
             (result.failed === 1 ? " 1 pasó los filtros pero no se pudo guardar." : "") +
             (result.failed > 1 ? ` ${result.failed} pasaron los filtros pero no se pudieron guardar.` : "") +
-            (result.closed === 1 ? " 1 oferta que seguías ya no está publicada y se descartó." : "") +
-            (result.closed > 1 ? ` ${result.closed} ofertas que seguías ya no están publicadas y se descartaron.` : "")
+            closedNote(result.closed)
     );
+}
+
+/** La frase del resumen sobre las cerradas; va siempre al final. */
+function closedNote(closed: number): string {
+    if (closed === 0) return "";
+    return closed === 1
+        ? " 1 oferta que seguías ya no está publicada y se descartó."
+        : ` ${closed} ofertas que seguías ya no están publicadas y se descartaron.`;
 }
 
 /**
@@ -819,20 +834,19 @@ async function previousBoardStats(profileId: string): Promise<Map<string, { fetc
  * Descarta (CLOSED) las ofertas READY/APPROVED que su ATS dejó de publicar. Cerrar de más le saca al usuario
  * ofertas que ya aprobó y siguen abiertas, así que solo se cierra con evidencia firme:
  * - el board respondió (aunque sea con algún aviso sin leer) y mandó la lista completa de lo que publica (no alcanza
- *   con lo que se llegó a leer);
+ *   con lo que se llegó a leer): son los de `complete`;
  * - la oferta falta en dos búsquedas seguidas: la primera vez solo queda anotada en las estadísticas del board;
  * - si el board pasó de tener ofertas a ninguna de una búsqueda a la otra, todavía no se cierra nada: es más
  *   probable una respuesta rota que una empresa que cerró todo de golpe.
  */
 async function closeMissingBoardOffers(
     profileId: string,
-    boards: AtsBoard[],
+    complete: AtsBoard[],
     bySource: Record<string, SourceStats>,
     published: Map<string, string[]>,
     fetched: Map<string, IngestedJob>,
     signal?: AbortSignal
 ): Promise<number> {
-    const complete = boards.filter(({ key }) => !(bySource[key]?.error && !bySource[key].partial) && published.has(key));
     if (complete.length === 0) return 0;
 
     const open = await prisma.jobApplication.findMany({
@@ -911,6 +925,25 @@ export async function runAndRecord(
     return result;
 }
 
+/**
+ * Con la búsqueda ya guardada, revisa las ofertas de la cola que no son de las empresas que se acaban de leer, en el
+ * tiempo que le quede al perfil. Las que cierra se suman a la cuenta de cerradas del resumen.
+ */
+async function closeDeadAfterSearch(profileId: string, result: SearchRunResult, deadline: number, signal: AbortSignal): Promise<void> {
+    const left = deadline - CLOSE_DEAD_MARGIN_MS - Date.now();
+    if (left < CHECK_TIMEOUT_MS) return;
+    const closed = await closeDeadPostings(profileId, {
+        signal: AbortSignal.any([signal, AbortSignal.timeout(left)]),
+        reviewedBoards: result.reviewedBoards,
+    });
+    if (closed === 0) return;
+    const search = result.summary.slice(0, result.summary.length - closedNote(result.closed).length);
+    await prisma.jobSearchSettings.update({
+        where: { profileId },
+        data: { lastResult: search + closedNote(result.closed + closed) },
+    });
+}
+
 export type ScheduledSearchOutcome = { status: "DONE"; created: number } | { status: "SKIPPED" | "TIMEOUT" | "FAILED" };
 
 /**
@@ -943,6 +976,7 @@ export async function runScheduledSearch(
     }
 
     const startedAt = Date.now();
+    const deadline = startedAt + timeoutMs;
     const controller = new AbortController();
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -954,11 +988,15 @@ export async function runScheduledSearch(
             reject(error);
         }, timeoutMs);
     });
-    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline: startedAt + timeoutMs });
+    const run = runAndRecord(profileId, settings, cache, "CRON", { signal: controller.signal, deadline });
     // Si se la suelta por tiempo, cuando termine (cortada) nadie la espera: que no quede como error sin atender
     run.catch(() => undefined);
     try {
         const result = await Promise.race([run, timeout]);
+        // La búsqueda ya terminó y quedó guardada: lo que pase acá no la cambia
+        await Promise.race([closeDeadAfterSearch(profileId, result, deadline, controller.signal), timeout]).catch((error) =>
+            console.error(`Dead postings not closed for ${profileId}:`, error)
+        );
         return { status: "DONE", created: result.created };
     } catch (error) {
         console.error(`Job search failed for ${profileId}:`, error);
