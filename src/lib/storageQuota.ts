@@ -2,7 +2,8 @@ import "server-only";
 import type { Prisma } from "@prisma/client";
 
 /**
- * Texto que puede guardar un perfil entre ofertas, respuestas, cartas, versiones de CV y notas del historial.
+ * Texto que puede guardar un perfil entre ofertas, respuestas, cartas, versiones de CV, notas del historial,
+ * entrevistas y contactos.
  * Los topes de validation.ts cuentan filas, no bytes: sin este, una cuenta (o un agente con su token)
  * podía llenar varios GB de la base compartida. Un uso real queda muy por debajo: miles de ofertas
  * con su descripción y sus respuestas son unas decenas de MB.
@@ -22,8 +23,8 @@ export function textBytes(...values: Array<string | null | undefined>): number {
 }
 
 /**
- * Bytes de texto que ya guarda el perfil: ofertas, respuestas, cartas, versiones de CV y notas del historial (los
- * CV cargados no, ver arriba). octet_length lee el largo sin descomprimir el valor.
+ * Bytes de texto que ya guarda el perfil: ofertas, respuestas, cartas, versiones de CV, notas del historial,
+ * entrevistas y contactos (los CV cargados no, ver arriba). octet_length lee el largo sin descomprimir el valor.
  */
 export async function profileStorageBytes(tx: Prisma.TransactionClient, profileId: string): Promise<number> {
     const rows = await tx.$queryRaw<{ bytes: bigint | number | string | null }[]>`
@@ -38,6 +39,11 @@ export async function profileStorageBytes(tx: Prisma.TransactionClient, profileI
                       WHERE j."profileId" = ${profileId}), 0)
           + COALESCE((SELECT SUM(octet_length("text")) FROM "CoverLetter" WHERE "profileId" = ${profileId}), 0)
           + COALESCE((SELECT SUM(octet_length("text")) FROM "CvVariant" WHERE "profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length("timeZone") + COALESCE(octet_length("platform"), 0)
+                                 + COALESCE(octet_length("meetingUrl"), 0) + COALESCE(octet_length("notes"), 0))
+                      FROM "Interview" WHERE "profileId" = ${profileId}), 0)
+          + COALESCE((SELECT SUM(octet_length("company") + octet_length("name") + COALESCE(octet_length("email"), 0))
+                      FROM "Contact" WHERE "profileId" = ${profileId}), 0)
           AS bytes`;
     return Number(rows[0]?.bytes ?? 0);
 }

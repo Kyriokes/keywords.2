@@ -1,7 +1,15 @@
 // Qué cambios de estado de una postulación se permiten y qué más se escribe con cada uno.
 // Sin Prisma ni "server-only": el servidor lo aplica y los componentes lo usan para ofrecer solo lo permitido.
-import type { ApplicationStatusValue } from "@/lib/validation";
+import type { ActionResult, ApplicationStatusValue } from "@/lib/validation";
 import type { ApprovalOrigin } from "./status";
+
+/** Rechazos que significan que la postulación ya no está como la veía el usuario. */
+const STALE_CODES: readonly string[] = ["NOT_FOUND", "INVALID_STATUS", "INVALID_TRANSITION", "CONFLICT", "NOTE_NOT_SAVED", "NOT_DUE", "INTERVIEW_LOADED"];
+
+/** Si hay que volver a pedir las listas después de una acción: porque cambió algo, o porque ya había cambiado antes. */
+export function needsRefresh(result: ActionResult<unknown>): boolean {
+    return result.ok || STALE_CODES.includes(result.code);
+}
 
 type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatusValue[]>;
 
@@ -9,14 +17,14 @@ type TransitionTable = Record<ApplicationStatusValue, readonly ApplicationStatus
  * Lo que el usuario puede hacer desde la web (botones de la cola y selector del historial).
  *
  *   Sin enviar                                        Enviadas
- *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED   -> INTERVIEW, REJECTED, SAVED
- *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED      INTERVIEW -> APPLIED, REJECTED
- *   NEEDS_USER -> APPLIED, APPROVED, READY,           REJECTED  -> APPLIED, INTERVIEW
- *                 SKIPPED, SAVED
- *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED
+ *   READY      -> APPROVED, SKIPPED, SAVED, APPLIED   APPLIED     -> INTERVIEW, REJECTED,
+ *   APPROVED   -> READY, SKIPPED, SAVED, APPLIED                     NO_RESPONSE, SAVED
+ *   NEEDS_USER -> APPLIED, APPROVED, READY,           INTERVIEW   -> APPLIED, REJECTED, NO_RESPONSE
+ *                 SKIPPED, SAVED                      REJECTED    -> APPLIED, INTERVIEW
+ *   SAVED      -> READY, APPROVED, APPLIED, SKIPPED   NO_RESPONSE -> APPLIED, INTERVIEW, REJECTED
  *   SKIPPED    -> READY, SAVED, APPLIED
  *
- * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED) nunca vuelve a READY ni a APPROVED, porque entraría otra
+ * Lo que ya se envió (APPLIED, INTERVIEW, REJECTED, NO_RESPONSE) nunca vuelve a READY ni a APPROVED, porque entraría otra
  * vez en la tanda que completa el agente y se postularía dos veces. Si se marcó enviada por error, puede pasar
  * de APPLIED a SAVED sin perder carta, respuestas ni notas; la fecha de envío queda puesta y es la que impide
  * el rodeo por SAVED o SKIPPED hacia la cola (`canUserTransition`).
@@ -27,9 +35,10 @@ const USER_TRANSITIONS: TransitionTable = {
     NEEDS_USER: ["APPLIED", "APPROVED", "READY", "SKIPPED", "SAVED"],
     SAVED: ["READY", "APPROVED", "APPLIED", "SKIPPED"],
     SKIPPED: ["READY", "SAVED", "APPLIED"],
-    APPLIED: ["INTERVIEW", "REJECTED", "SAVED"],
-    INTERVIEW: ["APPLIED", "REJECTED"],
+    APPLIED: ["INTERVIEW", "REJECTED", "NO_RESPONSE", "SAVED"],
+    INTERVIEW: ["APPLIED", "REJECTED", "NO_RESPONSE"],
     REJECTED: ["APPLIED", "INTERVIEW"],
+    NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
 };
 
 /**
@@ -48,12 +57,35 @@ const AGENT_RESULT_TRANSITIONS: TransitionTable = {
     APPLIED: [],
     INTERVIEW: [],
     REJECTED: [],
+    NO_RESPONSE: [],
 };
 
-/** Quién pide el cambio: el usuario en la web o el agente al registrar un resultado. */
-export type TransitionActor = "USER" | "AGENT";
+/**
+ * Lo que el agente puede cambiar con record_reply, cuando el usuario le cuenta qué contestó la empresa. Va aparte de
+ * AGENT_RESULT_TRANSITIONS para que record_result siga sin tocar lo enviado. Una "Sin respuesta" vuelve a enviada
+ * solo con una respuesta que no es entrevista ni rechazo: qué estado trae cada una lo dice `replyTarget`, igual que en
+ * la web. No corrige una rechazada: eso lo hace el usuario en la web.
+ */
+export const AGENT_REPLY_TRANSITIONS: TransitionTable = {
+    READY: [],
+    APPROVED: [],
+    NEEDS_USER: [],
+    SAVED: [],
+    SKIPPED: [],
+    APPLIED: ["INTERVIEW", "REJECTED"],
+    INTERVIEW: ["REJECTED"],
+    REJECTED: [],
+    NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
+};
 
-const TABLES: Record<TransitionActor, TransitionTable> = { USER: USER_TRANSITIONS, AGENT: AGENT_RESULT_TRANSITIONS };
+/** Quién pide el cambio: el usuario en la web, o el agente al registrar un resultado o una respuesta de la empresa. */
+export type TransitionActor = "USER" | "AGENT" | "AGENT_REPLY";
+
+const TABLES: Record<TransitionActor, TransitionTable> = {
+    USER: USER_TRANSITIONS,
+    AGENT: AGENT_RESULT_TRANSITIONS,
+    AGENT_REPLY: AGENT_REPLY_TRANSITIONS,
+};
 
 const isKnown = (table: TransitionTable, status: string): status is ApplicationStatusValue => Object.hasOwn(table, status);
 
@@ -74,9 +106,9 @@ export function canTransition(actor: TransitionActor, from: string, to: Applicat
 }
 
 /** Estados de una postulación que ya se envió: entre ellos solo cambia la respuesta de la empresa. */
-const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED"];
+export const SENT_STATUSES: readonly string[] = ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"];
 
-/** Si el estado es de una postulación enviada (APPLIED, INTERVIEW o REJECTED). */
+/** Si el estado es de una postulación enviada (APPLIED, INTERVIEW, REJECTED o NO_RESPONSE). */
 export function isSentStatus(status: string): boolean {
     return SENT_STATUSES.includes(status);
 }
@@ -114,7 +146,7 @@ export interface TransitionPatch {
  * - en la cola, guardada o descartada: ya no está aprobada, se borra quién la había aprobado;
  * - de enviada a guardada (corrección de un error): conserva la fecha de envío y quién aprobó; si no tenía
  *   fecha se anota ahora, para que la guardada no pueda volver a la cola.
- * Enviada, trabada, entrevista y rechazada conservan quién aprobó lo que se envió.
+ * Enviada, trabada, entrevista, rechazada y sin respuesta conservan quién aprobó lo que se envió.
  * No valida la transición: eso es `canTransition`.
  */
 export function transitionPatch(

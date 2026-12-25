@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { APPLICATION_STATUSES, type ApplicationStatusValue } from "@/lib/validation";
-import { allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
+import { AWAITING_REPLY_STATUSES, RECORDED_REPLIES, replyTarget } from "./replyOutcome";
+import { AGENT_REPLY_TRANSITIONS, allowedSources, allowedTargets, canTransition, canUserTransition, transitionPatch } from "./transitions";
 
 const NOW = new Date("2026-12-10T15:00:00.000Z");
 const SENT_AT = new Date("2026-11-02T10:00:00.000Z");
@@ -44,6 +45,7 @@ describe("transiciones del usuario", () => {
             ["APPLIED", "INTERVIEW"],
             ["APPLIED", "REJECTED"],
             ["INTERVIEW", "REJECTED"],
+            ["INTERVIEW", "NO_RESPONSE"],
         ];
         for (const [from, to] of queueButtons) expect(canTransition("USER", from, to), `${from} -> ${to}`).toBe(true);
     });
@@ -53,6 +55,12 @@ describe("transiciones del usuario", () => {
             ["INTERVIEW", "APPLIED"],
             ["REJECTED", "APPLIED"],
             ["REJECTED", "INTERVIEW"],
+            // La que no respondió nunca, y por si al final responde
+            ["APPLIED", "NO_RESPONSE"],
+            ["INTERVIEW", "NO_RESPONSE"],
+            ["NO_RESPONSE", "APPLIED"],
+            ["NO_RESPONSE", "INTERVIEW"],
+            ["NO_RESPONSE", "REJECTED"],
             ["SAVED", "APPLIED"],
             ["SAVED", "APPROVED"],
             // Las manuales las envía el usuario: las marca enviadas desde el historial
@@ -64,7 +72,7 @@ describe("transiciones del usuario", () => {
     });
 
     it("lo que ya se envió no vuelve a la cola ni a las aprobadas, ni directo ni dando un rodeo", () => {
-        for (const sent of ["APPLIED", "INTERVIEW", "REJECTED"] as const) {
+        for (const sent of ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"] as const) {
             expect(canTransition("USER", sent, "READY"), `${sent} -> READY`).toBe(false);
             expect(canTransition("USER", sent, "APPROVED"), `${sent} -> APPROVED`).toBe(false);
             // También las enviadas viejas, que quedaron sin fecha de envío
@@ -96,7 +104,8 @@ describe("transiciones del usuario", () => {
 
     it("dice desde qué estados se llega a uno", () => {
         expect(allowedSources("USER", "SKIPPED").sort()).toEqual(["APPROVED", "NEEDS_USER", "READY", "SAVED"]);
-        expect(allowedSources("USER", "INTERVIEW").sort()).toEqual(["APPLIED", "REJECTED"]);
+        expect(allowedSources("USER", "INTERVIEW").sort()).toEqual(["APPLIED", "NO_RESPONSE", "REJECTED"]);
+        expect(allowedSources("USER", "NO_RESPONSE").sort()).toEqual(["APPLIED", "INTERVIEW"]);
     });
 });
 
@@ -127,14 +136,43 @@ describe("transiciones del agente (record_result)", () => {
     });
 
     it("no toca lo enviado, lo guardado ni lo descartado, y nunca aprueba ni devuelve a la cola", () => {
-        for (const from of ["APPLIED", "INTERVIEW", "REJECTED", "SAVED", "SKIPPED"] as const) {
+        for (const from of ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE", "SAVED", "SKIPPED"] as const) {
             expect(allowedTargets("AGENT", from), from).toEqual([]);
         }
         for (const from of APPLICATION_STATUSES) {
-            for (const to of ["READY", "APPROVED", "SAVED", "INTERVIEW", "REJECTED"] as const) {
+            for (const to of ["READY", "APPROVED", "SAVED", "INTERVIEW", "REJECTED", "NO_RESPONSE"] as const) {
                 expect(canTransition("AGENT", from, to), `${from} -> ${to}`).toBe(false);
             }
         }
+    });
+});
+
+describe("transiciones del agente con una respuesta de la empresa (record_reply)", () => {
+    it("solo desde una enviada que espera respuesta; una sin respuesta además se reabre", () => {
+        expect(AGENT_REPLY_TRANSITIONS).toMatchObject({
+            APPLIED: ["INTERVIEW", "REJECTED"],
+            INTERVIEW: ["REJECTED"],
+            NO_RESPONSE: ["APPLIED", "INTERVIEW", "REJECTED"],
+        });
+        for (const from of ["READY", "APPROVED", "NEEDS_USER", "SAVED", "SKIPPED", "REJECTED"] as const) {
+            expect(allowedTargets("AGENT_REPLY", from), from).toEqual([]);
+        }
+    });
+
+    it("alcanza para todo lo que puede traer una respuesta", () => {
+        const step = (status: string) => ({ type: "STATUS", status });
+        for (const status of AWAITING_REPLY_STATUSES) {
+            for (const reply of RECORDED_REPLIES) {
+                for (const events of [[], [step("INTERVIEW"), step(status)]]) {
+                    const to = replyTarget(reply, { status, events });
+                    if (to) expect(canTransition("AGENT_REPLY", status, to), `${status} con ${reply} -> ${to}`).toBe(true);
+                }
+            }
+        }
+    });
+
+    it("no agranda lo que puede record_result", () => {
+        for (const from of ["APPLIED", "INTERVIEW", "NO_RESPONSE"] as const) expect(allowedTargets("AGENT", from), from).toEqual([]);
     });
 });
 
@@ -151,6 +189,11 @@ describe("transitionPatch", () => {
     it("corregir entre estados de enviada no inventa una fecha de envío: ya estaba enviada desde antes", () => {
         expect(transitionPatch({ status: "INTERVIEW", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
         expect(transitionPatch({ status: "REJECTED", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
+    });
+
+    it("la que no respondió conserva su fecha de envío, también al corregirla", () => {
+        expect(transitionPatch({ status: "APPLIED", appliedAt: SENT_AT }, "NO_RESPONSE", { now: NOW })).toEqual({ status: "NO_RESPONSE" });
+        expect(transitionPatch({ status: "NO_RESPONSE", appliedAt: null }, "APPLIED", { now: NOW })).toEqual({ status: "APPLIED" });
     });
 
     it("al volver a la cola o a aprobada limpia la fecha de envío", () => {

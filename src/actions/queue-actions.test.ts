@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
+    findApplications: vi.fn(),
     auth: vi.fn(),
     findProfile: vi.fn(),
     revalidatePath: vi.fn(),
@@ -12,7 +13,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock("@/auth", () => ({ auth: mocks.auth }));
-vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findProfile } } }));
+vi.mock("@/lib/prisma", () => ({ default: { profile: { findUnique: mocks.findProfile }, jobApplication: { findMany: mocks.findApplications } } }));
 vi.mock("next/cache", () => ({ revalidatePath: mocks.revalidatePath }));
 vi.mock("@/lib/applications/bulkApprove", () => ({ approveReadyByScore: mocks.approveReadyByScore }));
 vi.mock("@/lib/applications/coverLetter", () => ({
@@ -23,7 +24,7 @@ vi.mock("@/lib/applications/coverLetter", () => ({
 vi.mock("@/lib/rateLimit", () => ({ isRateLimitedShared: mocks.isRateLimitedShared }));
 vi.mock("@/lib/applications/skip", () => ({ skipApplications: mocks.skipApplications }));
 
-import { approveQueueByScore, reviewApplicationCoverLetter, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
+import { approveQueueByScore, getQueue, reviewApplicationCoverLetter, saveApplicationCoverLetter, skipApplication } from "./queue-actions";
 
 beforeEach(() => {
     vi.clearAllMocks();
@@ -59,6 +60,21 @@ describe("approveQueueByScore", () => {
             expect(await approveQueueByScore(50, ids as never)).toMatchObject({ ok: false, code: "INVALID_INPUT" });
         }
         expect(mocks.approveReadyByScore).not.toHaveBeenCalled();
+    });
+});
+
+describe("getQueue", () => {
+    it("en Enviadas entra todo lo enviado, también lo que no tiene la fecha de envío", async () => {
+        mocks.findApplications.mockResolvedValue([]);
+
+        expect(await getQueue()).toEqual({ pending: [], submitted: [] });
+
+        const [pending, submitted] = mocks.findApplications.mock.calls.map(([query]) => query.where);
+        expect(pending).toEqual({ profileId: "profile-1", status: { in: ["READY", "APPROVED", "NEEDS_USER"] } });
+        expect(submitted).toEqual({
+            profileId: "profile-1",
+            OR: [{ appliedAt: { not: null } }, { status: { in: ["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"] } }, { answers: { some: {} } }],
+        });
     });
 });
 

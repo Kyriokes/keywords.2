@@ -4,23 +4,19 @@ import prisma from "@/lib/prisma";
 import { postToMcp } from "@/lib/ia/client";
 import { detectKeywords } from "@/lib/keywords/dictionary";
 import { withProfileLock } from "@/lib/profileLock";
-import { isRateLimitedShared } from "@/lib/rateLimit";
 import { hasStorageFor, STORAGE_FULL_MESSAGE, textBytes } from "@/lib/storageQuota";
 import { LIMITS, type ActionResult } from "@/lib/validation";
 import { detectLanguage, LANGUAGE_NAMES, type LetterLanguage } from "./language";
 import { buildCoverLetterPrompt, cleanCoverLetter, findForeignContacts, pickTemplate } from "./prepare";
 import { findAiTells } from "./voice";
+import { withWritingQuota } from "./writingQuota";
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
-// Intentos de carta por perfil y por hora, salgan bien o mal: el tope diario devuelve el lugar cuando
-// la IA no responde, este no
-const LETTER_ATTEMPTS_PER_HOUR = 30;
-// Y por minuto: cada carta son hasta dos pedidos a proveedores que comparten todos los usuarios y que
-// limitan los pedidos por minuto; la ráfaga de un perfil no tiene que alcanzar para agotarlos
-const LETTER_ATTEMPTS_PER_MINUTE = 6;
-// Resultados en los que ningún proveedor llegó a responder: el pedido no ocupa lugar en el tope diario
-const NOT_ANSWERED_CODES = ["AI_SERVICE_UNAVAILABLE", "NO_CV"];
+/** Los límites de la IA se comparten con los mensajes de seguimiento (withWritingQuota). */
+const QUOTA_MESSAGES = {
+    perHour: "Pediste muchas cartas en poco tiempo. Probá de nuevo en un rato.",
+    perMinute: "Pediste varias cartas seguidas. Esperá un minuto y probá de nuevo.",
+    perDay: `Llegaste a ${LIMITS.coverLettersPerDay} cartas generadas en 24 horas. Probá más tarde.`,
+};
 // Tope de tecnologías faltantes que se nombran en el pedido: alcanza con las principales
 const MAX_MISSING_SKILLS = 10;
 
@@ -32,7 +28,7 @@ interface SkillContext {
 }
 
 /** Tecnologías del diccionario en la oferta y en lo que respalda al candidato; null si el diccionario no responde. */
-async function skillContext(jobDescription: string, own: string): Promise<SkillContext | null> {
+export async function skillContext(jobDescription: string, own: string): Promise<SkillContext | null> {
     try {
         const [offer, mine] = await Promise.all([detectKeywords(jobDescription), detectKeywords(own)]);
         const allowed = new Set(mine.map((keyword) => keyword.id));
@@ -216,37 +212,10 @@ export async function generateCoverLetterForApplication(
     const maxGrowth = Math.max(1, LIMITS.coverLetter * 3 - textBytes(application.coverLetter?.text));
     if (!(await hasStorageFor(prisma, profileId, maxGrowth))) return storageFull;
 
-    // Acá adentro y no en quien llama: cubre tanto la cola como la tool del agente
-    if (await isRateLimitedShared(`cover-letter:${profileId}`, LETTER_ATTEMPTS_PER_HOUR, HOUR_MS)) {
-        return { ok: false, code: "RATE_LIMITED", message: "Pediste muchas cartas en poco tiempo. Probá de nuevo en un rato." };
-    }
-    if (await isRateLimitedShared(`cover-letter-burst:${profileId}`, LETTER_ATTEMPTS_PER_MINUTE, 60_000)) {
-        return { ok: false, code: "RATE_LIMITED", message: "Pediste varias cartas seguidas. Esperá un minuto y probá de nuevo." };
-    }
-
-    // Cada pedido a la IA se anota antes de hacerlo y después se cuenta: regenerar la misma carta también
-    // suma, y dos pedidos simultáneos no pueden pasar los dos con el último lugar libre
-    const userId = application.profile.userId;
-    const usage = await prisma.usageLog.create({ data: { userId, action: "GENERATE_COVER_LETTER" }, select: { id: true } });
-    const releaseUsage = () => prisma.usageLog.delete({ where: { id: usage.id } }).catch((error) => console.error("Cover letter usage not released:", error));
-    const recent = await prisma.usageLog.count({
-        where: { userId, action: "GENERATE_COVER_LETTER", createdAt: { gte: new Date(Date.now() - DAY_MS) } },
-    });
-    if (recent > LIMITS.coverLettersPerDay) {
-        await releaseUsage();
-        return {
-            ok: false,
-            code: "LIMIT_REACHED",
-            message: `Llegaste a ${LIMITS.coverLettersPerDay} cartas generadas en 24 horas. Probá más tarde.`,
-        };
-    }
-
-    const result = await writeLetter(profileId, applicationId, application, { onlyDraft: !!opts.overwrite });
-    // Si la IA respondió y la carta no sirvió (AI_INVALID) el pedido cuenta igual: la oferta la puede
-    // armar un tercero para que falle siempre. La cuenta que se llenó mientras la IA escribía no: el chequeo
-    // previo ya frena los pedidos de una cuenta llena
-    if (!result.ok && (NOT_ANSWERED_CODES.includes(result.code) || result.code === "STORAGE_FULL")) await releaseUsage();
-    return result;
+    // Los límites van acá adentro y no en quien llama: cubren tanto la cola como la tool del agente
+    return withWritingQuota({ profileId, userId: application.profile.userId }, QUOTA_MESSAGES, () =>
+        writeLetter(profileId, applicationId, application, { onlyDraft: !!opts.overwrite })
+    );
 }
 
 /**

@@ -23,3 +23,18 @@ export async function adminSessionUserId(): Promise<string | null> {
 export async function isAdminSession(): Promise<boolean> {
     return (await adminSessionUserId()) !== null;
 }
+
+/** El perfil del usuario de la sesión, o null si no hay sesión o todavía no tiene perfil. */
+export async function findProfileId(): Promise<string | null> {
+    const session = await auth();
+    if (!session?.user?.id) return null;
+    const profile = await prisma.profile.findUnique({ where: { userId: session.user.id }, select: { id: true } });
+    return profile?.id ?? null;
+}
+
+/** El mismo, para las acciones que sin perfil no tienen nada que hacer: falla. */
+export async function requireProfileId(): Promise<string> {
+    const profileId = await findProfileId();
+    if (!profileId) throw new Error("Unauthorized");
+    return profileId;
+}

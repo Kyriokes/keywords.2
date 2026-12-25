@@ -12,7 +12,7 @@ const fakeTx = () => {
 const history = (status: string, ...steps: string[]) => ({ status, events: steps.map((step) => ({ type: "STATUS", status: step })) });
 
 describe("recordStatusEvent", () => {
-    it.each(["APPLIED", "INTERVIEW", "REJECTED"] as const)("anota el paso a %s con quién lo hizo", async (to) => {
+    it.each(["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"] as const)("anota el paso a %s con quién lo hizo", async (to) => {
         const { create, tx } = fakeTx();
 
         await recordStatusEvent(tx, "app-1", to, "USER");
@@ -41,6 +41,12 @@ describe("recordStatusEvent", () => {
 });
 
 describe("reachedInterview", () => {
+    it("la que dejó de responder después de la entrevista sigue contando, también si después la rechazan", () => {
+        expect(reachedInterview(history("NO_RESPONSE", "APPLIED", "INTERVIEW", "NO_RESPONSE"))).toBe(true);
+        expect(reachedInterview(history("REJECTED", "APPLIED", "INTERVIEW", "NO_RESPONSE", "REJECTED"))).toBe(true);
+        expect(reachedInterview(history("NO_RESPONSE", "APPLIED", "NO_RESPONSE"))).toBe(false);
+    });
+
     it("una entrevista que terminó en rechazo sigue contando", () => {
         expect(reachedInterview(history("REJECTED", "APPLIED", "INTERVIEW", "REJECTED"))).toBe(true);
     });

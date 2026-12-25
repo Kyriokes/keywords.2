@@ -211,6 +211,25 @@ describe("runJobSearch", () => {
         expect(result).toMatchObject({ matchedRole: 0, filtered: 0, bySource: { remotive: expect.objectContaining({ fresh: 4, matchedRole: 0 }) } });
     });
 
+    it("una sin respuesta sigue impidiendo que la misma oferta vuelva a entrar", async () => {
+        const row = {
+            id: "app-old", source: "remotive", externalId: "remotive:1", link: "https://remotive.com/1", applyUrl: null,
+            status: "NO_RESPONSE", company: "Acme 9", jobTitle: "Full Stack Developer", date: new Date(), appliedAt: new Date(),
+        };
+        // Como la base: si alguna consulta filtrara por estado, la fila no volvería
+        db.jobApplication.findMany.mockImplementation(async ({ where }: { where: { status?: unknown } }) => (where.status ? [] : [row]));
+        // La misma publicación, y la misma búsqueda de la misma empresa publicada en otro link
+        fetchAggregator.mockResolvedValue([job("1", {}), job("5", { company: "Acme 9" })]);
+
+        const result = await runJobSearch("profile-1", settings);
+
+        expect(create).not.toHaveBeenCalled();
+        expect(result.offers.map((offer) => [offer.externalId, offer.decision])).toEqual([
+            ["remotive:1", "IN_ACCOUNT"],
+            ["remotive:5", "IN_ACCOUNT"],
+        ]);
+    });
+
     it("registra las que ya estaban en la cuenta sin volver a evaluarlas", async () => {
         db.jobApplication.findMany.mockResolvedValue([{ externalId: "remotive:1", link: "https://remotive.com/1" }]);
 

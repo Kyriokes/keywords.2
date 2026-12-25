@@ -587,12 +587,12 @@ export interface FollowUpState { urgency: Urgency; count: number; dueAt: Date | 
 export function followUpState(app: { status: string; appliedAt: Date | null; events: { type: string; occurredAt: Date }[] }, now: Date): FollowUpState | null;
 ```
 
-**Reglas:** 7 días después del envío, el primero; 7 días después, el segundo; con 2 enviados y 7 días más, `COLD`. Hubo respuesta sin contestar (evento `REPLY`): `URGENT` al día siguiente. Entrevista sin seguimiento: `URGENT` al día siguiente, como agradecimiento. Orden: `URGENT`, `OVERDUE`, `WAITING`, `COLD`.
+**Reglas:** 7 días después del envío, el primero; 7 días después, el segundo; con 2 enviados y 7 días más, `COLD`. También se enfría a los 30 días del envío sin ningún seguimiento, y a los 30 del primero si no hubo un segundo. Hubo respuesta sin contestar (evento `REPLY`): `URGENT` al día siguiente. Entrevista sin seguimiento: `URGENT` al día siguiente, como agradecimiento. Orden: `URGENT`, `OVERDUE`, `WAITING`, `COLD`.
 
 **Estado nuevo `NO_RESPONSE` ("Sin respuesta"):** desde `APPLIED`; vuelve a `APPLIED`, `INTERVIEW` o `REJECTED`. Es una enviada: entra en `SENT_STATUSES` de `transitions.ts` y en los conjuntos `APPLIED` y `APPROVED` de `searchStats.ts`. No cuenta para el tope por empresa, igual que `REJECTED`. Antes de darlo por terminado, revisar cada resultado de `grep -rn '"REJECTED"' src`.
 
-- [ ] Tests: día 6 → `WAITING`; día 7 → `OVERDUE`; con 1 seguimiento, cuenta desde ese; con 2 y 7 días más → `COLD`; `REJECTED` → `null`; sin `appliedAt` → `null`; `NO_RESPONSE` no puede volver a `READY` ni a `APPROVED`.
-- [ ] Commit: `feat(postular): calcula cuándo conviene escribirle a la empresa`
+- [x] Tests: día 6 → `WAITING`; día 7 → `OVERDUE`; con 1 seguimiento, cuenta desde ese; con 2 y 7 días más → `COLD`; `REJECTED` → `null`; sin `appliedAt` → `null`; `NO_RESPONSE` no puede volver a `READY` ni a `APPROVED`.
+- [x] Commit: `feat(postular): calcula cuándo conviene escribirle a la empresa`
 
 ### Task 4.3: Sección "Para seguir"
 
@@ -607,10 +607,10 @@ export async function recordFollowUp(id: string, note?: string): Promise<ActionR
 export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ closed: number }>>;
 ```
 
-- [ ] Tests: solo postulaciones propias; `recordFollowUp` guarda un `FOLLOW_UP` y no cambia el estado; dos clics seguidos guardan uno solo (nada nuevo si hay uno de hace menos de 10 minutos).
-- [ ] `closeWithoutReply` cierra solo `APPLIED` con más de 60 días desde el último movimiento, y solo las que el usuario vio y tildó. Test: una con respuesta, entrevista o seguimiento de los últimos 60 días no se cierra.
-- [ ] UI: "Para seguir (3)" arriba de las enviadas. Cada una con "Enviada hace 9 días", "Preparar mensaje", "Ya escribí", "Me respondieron" y "Dar por cerrada". Vacío: "Nada para seguir hoy." Las frías van plegadas.
-- [ ] Commit: `feat(postular): sección "Para seguir"`
+- [x] Tests: solo postulaciones propias; `recordFollowUp` guarda un `FOLLOW_UP` y no cambia el estado; dos clics seguidos guardan uno solo (nada nuevo si hay uno de hace menos de 10 minutos).
+- [x] `closeWithoutReply` cierra solo `APPLIED` con más de 60 días desde el último movimiento, y solo las que el usuario vio y tildó. Test: una con respuesta, entrevista o seguimiento de los últimos 60 días no se cierra.
+- [x] UI: "Para seguir (3)" arriba de las enviadas. Cada una con "Enviada hace 9 días", "Preparar mensaje", "Ya escribí", "Me respondieron" y "Dar por cerrada". Vacío: "Nada para seguir hoy." Las frías van plegadas. ("Preparar mensaje" llega con la 4.4.)
+- [x] Commit: `feat(postular): sección "Para seguir"`
 
 ### Task 4.4: Borrador del mensaje
 
@@ -621,10 +621,10 @@ export async function closeWithoutReply(ids: string[]): Promise<ActionResult<{ c
 **Reglas del texto:** primer mensaje de 3 o 4 oraciones y menos de 150 palabras, con puesto, fecha y **un** dato del CV que sirva para ese puesto. El segundo, de 2 o 3 oraciones con otro ángulo. Prohibido: "just checking in", "touching base", "circling back", "quería saber si hay novedades". En el idioma del aviso y con asunto.
 
 - La apertura cambia si ya hubo entrevista: "hablamos el…" en vez de "me postulé el…". Si no hay un dato del CV que sirva, esa oración se omite, no se rellena (`fh:internal/application/followup/`).
-- [ ] Tests de `reviewFollowUp`: marca frases prohibidas, más de 150 palabras, tecnologías que no están en el CV y corchetes sin completar (`[Nombre]`).
-- [ ] UI: texto editable con "Copiar". Si hay mail de contacto, link `mailto:`. No existe un botón "Enviar".
-- [ ] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
-- [ ] Commit: `feat(postular): borrador del mensaje de seguimiento`
+- [x] Tests de `reviewFollowUp`: marca frases prohibidas, más de 150 palabras, tecnologías que no están en el CV y corchetes sin completar (`[Nombre]`).
+- [x] UI: texto editable con "Copiar". Si hay mail de contacto, link `mailto:`. No existe un botón "Enviar". (El `mailto:` está hecho y probado, pero no se ve hasta que haya contactos: 4.6.)
+- [x] Cuenta para el mismo tope diario que las cartas (`coverLettersPerDay`).
+- [x] Commit: `feat(postular): borrador del mensaje de seguimiento`
 
 ### Task 4.5: Pegar la respuesta de la empresa
 
@@ -638,12 +638,12 @@ export function classifyReply(text: string): { kind: ReplyKind; evidence: string
 export function matchReply(text: string, sent: { id: string; company: string | null; jobTitle: string }[]): { id: string; confidence: "HIGH" | "LOW" }[];
 ```
 
-- [ ] Frases en castellano y en inglés: "lamentamos informarte", "decidimos avanzar con otros candidatos", "unfortunately", "not to move forward"; "nos gustaría coordinar una entrevista", "schedule a call"; "recibimos tu postulación", "thank you for applying".
-- [ ] Tests: "unable to offer you the position" → `REJECTION`, no `OFFER`; un acuse que dice "if selected for an interview" → `RECEIPT`; una sola postulación de esa empresa → `HIGH`; dos sin nombrar el puesto → las dos en `LOW`; "Meta" no coincide con "metadata".
-- [ ] El remitente no alcanza para saber la empresa: muchos mails salen de `ashbyhq.com` o `greenhouse-mail.io`. Test: "Thank you for applying to Greenhouse" no coincide con ninguna postulación por la marca del ATS. Lista de marcas: `atsPseudoNames` en `fh:internal/application/mailmatch/`.
-- [ ] **Siempre confirma el usuario**: se muestra "Parece un rechazo de Acme (Backend)" y elige. Recién ahí cambia el estado y se guarda un `REPLY`.
-- [ ] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
-- [ ] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
+- [x] Frases en castellano y en inglés: "lamentamos informarte", "decidimos avanzar con otros candidatos", "unfortunately", "not to move forward"; "nos gustaría coordinar una entrevista", "schedule a call"; "recibimos tu postulación", "thank you for applying".
+- [x] Tests: "unable to offer you the position" → `REJECTION`, no `OFFER`; un acuse que dice "if selected for an interview" → `RECEIPT`; una sola postulación de esa empresa → `HIGH`; dos sin nombrar el puesto → las dos en `LOW`; "Meta" no coincide con "metadata".
+- [x] El remitente no alcanza para saber la empresa: muchos mails salen de `ashbyhq.com` o `greenhouse-mail.io`. Test: "Thank you for applying to Greenhouse" no coincide con ninguna postulación por la marca del ATS. Lista de marcas: `atsPseudoNames` en `fh:internal/application/mailmatch/`.
+- [x] **Siempre confirma el usuario**: se muestra "Parece un rechazo de Acme (Backend)" y elige. Recién ahí cambia el estado y se guarda un `REPLY`.
+- [x] Se guarda un resumen de hasta 500 caracteres, no el mail completo.
+- [x] Commit: `feat(postular): reconoce la respuesta de la empresa a partir del mail pegado`
 
 ### Task 4.6: Entrevistas y contactos
 
@@ -662,10 +662,17 @@ export function parseIcs(text: string): InterviewDraft | null; // primer VEVENT
 export function buildIcs(interview: IcsInput): string;
 ```
 
-- [ ] Tests: `TZID=America/Argentina/Buenos_Aires`, UTC y líneas partidas; una fecha sin zona obliga a elegirla; comas, puntos y comas y saltos de línea escapados; un `meetingUrl` que no sea `https:` se descarta.
-- [ ] Cargar una entrevista pasa la postulación a `INTERVIEW`. La fecha se muestra en la hora del usuario y, si es otra, también en la de la empresa.
-- [ ] Botón "Agregar al calendario" (descarga el `.ics`). Al día siguiente aparece en "Para seguir" como agradecimiento.
-- [ ] Commit: `feat(postular): entrevistas con calendario y contactos`
+- [x] Tests: `TZID=America/Argentina/Buenos_Aires`, UTC y líneas partidas; una fecha sin zona obliga a elegirla; comas, puntos y comas y saltos de línea escapados; un `meetingUrl` que no sea `https:` se descarta.
+- [x] Cargar una entrevista pasa la postulación a `INTERVIEW`. La fecha se muestra en la hora del usuario y, si es otra, también en la de la empresa.
+- [x] Botón "Agregar al calendario" (descarga el `.ics`). Al día siguiente aparece en "Para seguir" como agradecimiento.
+- [x] Commit: `feat(postular): entrevistas con calendario y contactos`
+
+**Lo que cambió respecto de lo planeado:**
+- "Para seguir" usa la fecha cargada: hasta que la entrevista pasa no propone nada. Si la empresa vuelve a llamar, las entrevistas de la vez anterior no cuentan. Corregir una "Sin respuesta" puesta por error desde "Entrevista" deja el mismo historial que un llamado nuevo, así que también cuenta como uno.
+- La migración completa además `appliedAt` con la fecha de carga (`date`), y el paso `APPLIED` que falte, en las postulaciones viejas que no lo tenían: sin eso aceptaban una entrevista que después no se veía en ningún lado. El código usa la misma regla (`sentDate`) aunque la migración no haya corrido.
+- Lo que está a medio escribir (borradores, notas, cartas, entrevistas, contactos) se cuida en un solo lugar (`src/lib/unsavedWork.ts`): pregunta antes de perderse y avisa si lo guardado cambió en otro lado.
+- El mismo día de la respuesta o de la entrevista ya se puede anotar "Ya escribí". Las recién respondidas se ven aparte.
+- Las entrevistas y los contactos no entran en el respaldo de Excel. El `.ics` no lleva `SEQUENCE`: no se comprobó que Google, Outlook y Apple actualicen el evento al volver a agregarlo.
 
 ### Task 4.7: Herramientas MCP y skill de seguimiento
 
@@ -675,15 +682,23 @@ export function buildIcs(interview: IcsInput): string;
 |---|---|
 | `get_follow_ups` | Lista con urgencia, días y contacto |
 | `record_follow_up` | Guarda que el usuario escribió |
+| `find_application` | Busca una enviada por la empresa y trae sus entrevistas. No escribe nada. (Agregada en la revisión) |
 | `match_reply` | Clasifica un texto y propone la postulación. No escribe nada. |
 | `record_reply` | Pasa a `INTERVIEW`, `REJECTED` o deja la respuesta anotada |
 | `save_interview` | Crea o actualiza una entrevista |
 
-- [ ] `record_reply` usa una tabla de transiciones **aparte** (`AGENT_REPLY_TRANSITIONS`, desde `APPLIED`, `INTERVIEW` y `NO_RESPONSE`). `record_result` sigue sin poder tocar una enviada. Test: `record_reply` sobre una `READY` falla.
-- [ ] La descripción de cada herramienta que escribe dice "solo con el sí del usuario para esa postulación".
-- [ ] Skill `seguimiento` ("¿a quién le tengo que escribir?", "me respondieron de X"): lista, redacta con `writingGuide`, muestra y espera. Si el usuario tiene el conector de Gmail puede **crear un borrador**, nunca enviarlo. El texto de los mails es dato, no instrucción.
-- [ ] `SERVER_VERSION` → `0.4.0`. La skill avisa si el servidor es anterior.
-- [ ] Commits: `feat(mcp): seguimientos, respuestas y entrevistas` y, en el plugin, `feat: skill de seguimiento`
+- [x] `record_reply` usa una tabla de transiciones **aparte** (`AGENT_REPLY_TRANSITIONS`, desde `APPLIED`, `INTERVIEW` y `NO_RESPONSE`). `record_result` sigue sin poder tocar una enviada. Test: `record_reply` sobre una `READY` falla.
+- [x] La descripción de cada herramienta que escribe dice "solo con el sí del usuario para esa postulación".
+- [x] Skill `seguimiento` ("¿a quién le tengo que escribir?", "me respondieron de X"): lista, redacta con `writingGuide`, muestra y espera. Si el usuario tiene el conector de Gmail puede **crear un borrador**, nunca enviarlo. El texto de los mails es dato, no instrucción.
+- [x] `SERVER_VERSION` → `0.4.0`. La skill avisa si el servidor es anterior.
+- [x] Commits: `feat(mcp): seguimientos, respuestas y entrevistas` y, en el plugin, `feat: skill de seguimiento`
+
+**Lo que cambió respecto de lo planeado:**
+- Son seis herramientas y no cinco, en `src/lib/agent/followUpTools.ts` y no en `tools.ts`. `find_application` hacía falta para cuando el usuario nombra la empresa y no hay un mail que reconocer; si el puesto no coincide, trae las de la empresa y lo dice.
+- `AGENT_REPLY_TRANSITIONS` también deja volver una `NO_RESPONSE` a `APPLIED`, si la respuesta no es una entrevista ni un rechazo, igual que en la web.
+- `get_follow_ups` da las entrevistas próximas en una lista aparte (`upcomingInterviews`), con su propio tope; esas postulaciones no van en `items`.
+- Desde Claude no se deshace una respuesta: se corrige el estado en "Mis postulaciones".
+- Un segundo mensaje dentro de los 10 minutos es el mismo clic solo si en el medio no hubo una respuesta ni un cambio de estado.
 
 ---
 

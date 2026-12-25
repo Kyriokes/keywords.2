@@ -45,6 +45,12 @@ describe("respaldo en Excel", () => {
         expect(backup.cvs[0].text).toBe(text);
     });
 
+    it("una sin respuesta vuelve igual, y también si el archivo lo dice en castellano", async () => {
+        const backup = await roundTrip([application({ status: "NO_RESPONSE" }), application({ status: "Sin respuesta" as never })], []);
+
+        expect(backup.applications.map((app) => app.status)).toEqual(["NO_RESPONSE", "NO_RESPONSE"]);
+    });
+
     it("no separa las dos mitades de un emoji al partir un texto entre celdas", async () => {
         // El emoji cae justo en el límite de 32.767 caracteres de la primera celda
         const jobDescription = `${"a".repeat(32_766)}😀${"b".repeat(100)}`;

@@ -8,7 +8,8 @@ import { skipApplications } from "./skip";
 import { STATUS_LABELS, isApplicationStatus } from "./status";
 import { canUserTransition, isSentStatus, transitionPatch, wasSent } from "./transitions";
 
-const changedMeanwhile = {
+/** La postulación ya no estaba como se la leyó: no se escribió nada. */
+export const changedMeanwhile = {
     ok: false,
     code: "CONFLICT",
     message: "La postulación cambió mientras tanto. Recargá la página y probá de nuevo.",

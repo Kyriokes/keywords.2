@@ -36,7 +36,7 @@ export interface AnswerRow {
 const OF_MY_ROLES = new Set(["QUEUED", "PASSES", "REJECTED"]);
 const PASSED = new Set(["QUEUED", "PASSES"]);
 /** Postulaciones que se enviaron, con o sin respuesta de la empresa. */
-const APPLIED = new Set(["APPLIED", "INTERVIEW", "REJECTED"]);
+const APPLIED = new Set(["APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE"]);
 /** Postulaciones que el usuario aprobó, se hayan enviado o no. */
 const APPROVED = new Set(["APPROVED", "NEEDS_USER", ...APPLIED]);
 
@@ -59,7 +59,7 @@ export interface SourceRank {
     passed: number;
     queued: number;
     rejected: number;
-    /** Postulaciones con status APPLIED, INTERVIEW o REJECTED. */
+    /** Postulaciones con status APPLIED, INTERVIEW, REJECTED o NO_RESPONSE. */
     applied: number;
     /** Las que llegaron a entrevista, hoy estén como estén (reachedInterview). */
     interviews: number;
@@ -219,7 +219,7 @@ export interface Funnel {
     interviews: number;
 }
 
-/** approved = status APPROVED, NEEDS_USER, APPLIED, INTERVIEW o REJECTED; applied e interviews como en SourceRank. */
+/** approved = status APPROVED, NEEDS_USER, APPLIED, INTERVIEW, REJECTED o NO_RESPONSE; applied e interviews como en SourceRank. */
 export function buildFunnel(offers: OfferRow[], applications: ApplicationRow[]): Funnel {
     const decisions = offers.map((offer) => offer.decision);
     const statuses = applications.map((application) => application.status);

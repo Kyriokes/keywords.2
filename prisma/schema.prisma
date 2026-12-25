@@ -77,6 +77,8 @@ model Profile {
   mediaAssets     MediaAsset[]
   jobSearch       JobSearchSettings?
   searchPreferences SearchPreference[]
+  interviews        Interview[]
+  contacts          Contact[]
 
   // Estadísticas de la búsqueda
   searchRuns     SearchRun[]
@@ -210,6 +212,8 @@ model JobApplication {
   coverLetter CoverLetter?
   answers     ApplicationAnswer[]
   events      ApplicationEvent[]
+  interviews  Interview[]
+  contacts    Contact[]
 
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
@@ -327,6 +331,50 @@ model ApplicationEvent {
   application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
 
   @@index([applicationId, occurredAt])
+}
+
+// Entrevista que cargó el usuario. `profileId` es siempre el de su postulación
+model Interview {
+  id              String   @id @default(cuid())
+  round           Int
+  startsAt        DateTime // El instante, en UTC
+  timeZone        String // Zona IANA de la empresa, para mostrar también su hora
+  durationMinutes Int?
+  platform        String?
+  meetingUrl      String? // Solo https
+  notes           String?  @db.Text
+  outcome         String? // PASSED, REJECTED o PENDING; valores en src/lib/applications/interviewKinds.ts (INTERVIEW_OUTCOMES)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  applicationId String
+  application   JobApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+
+  profileId String
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([applicationId, startsAt])
+  @@index([profileId])
+}
+
+// Persona de una empresa que cargó el usuario. Al borrar la postulación queda, sin postulación
+model Contact {
+  id        String   @id @default(cuid())
+  company   String
+  name      String
+  email     String?
+  role      String // Valores en src/lib/applications/interviewKinds.ts (CONTACT_ROLES)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  applicationId String?
+  application   JobApplication? @relation(fields: [applicationId], references: [id], onDelete: SetNull)
+
+  profileId String
+  profile   Profile @relation(fields: [profileId], references: [id], onDelete: Cascade)
+
+  @@index([profileId])
+  @@index([applicationId])
 }
 
 // Archivos reutilizables para postular, como el video de presentación

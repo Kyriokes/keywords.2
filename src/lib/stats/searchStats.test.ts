@@ -102,9 +102,9 @@ describe("buildFunnel", () => {
 
     it("cuenta cada etapa del embudo", () => {
         const offers = [offer(), offer({ decision: "PASSES" }), offer({ decision: "REJECTED" }), offer({ decision: "OTHER_ROLE" }), offer({ decision: "IN_ACCOUNT" })];
-        const applications = ["APPROVED", "APPLIED", "INTERVIEW", "REJECTED", "READY", "SKIPPED"].map((status) => application({ status }));
+        const applications = ["APPROVED", "APPLIED", "INTERVIEW", "REJECTED", "NO_RESPONSE", "READY", "SKIPPED"].map((status) => application({ status }));
 
-        expect(buildFunnel(offers, applications)).toEqual({ offers: 5, ofMyRoles: 3, passedFilters: 2, queued: 1, approved: 4, applied: 3, interviews: 1 });
+        expect(buildFunnel(offers, applications)).toEqual({ offers: 5, ofMyRoles: 3, passedFilters: 2, queued: 1, approved: 5, applied: 4, interviews: 1 });
     });
 });
 

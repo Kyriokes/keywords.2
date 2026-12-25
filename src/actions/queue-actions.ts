@@ -11,6 +11,7 @@ import {
   saveCoverLetterForApplication
 } from "@/lib/applications/coverLetter"
 import { skipApplications, type Learned } from "@/lib/applications/skip"
+import { SENT_STATUSES } from "@/lib/applications/transitions"
 import { isRateLimitedShared } from "@/lib/rateLimit"
 import type { SkipReason } from "@/lib/applications/skipReasons"
 import { isRecordId, skipReasonSchema, type ActionResult } from "@/lib/validation"
@@ -174,7 +175,8 @@ export async function getQueue(): Promise<QueueData> {
       select
     }),
     prisma.jobApplication.findMany({
-      where: { profileId: profile.id, OR: [{ appliedAt: { not: null } }, { answers: { some: {} } }] },
+      // Por el estado también: una de antes de que se guardara la fecha de envío puede no tenerla
+      where: { profileId: profile.id, OR: [{ appliedAt: { not: null } }, { status: { in: [...SENT_STATUSES] } }, { answers: { some: {} } }] },
       orderBy: [{ appliedAt: { sort: "desc", nulls: "last" } }, { date: "desc" }],
       take: MAX_ITEMS,
       select

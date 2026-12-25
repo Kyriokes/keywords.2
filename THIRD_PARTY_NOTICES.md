@@ -186,3 +186,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Marcas de ATS en los mails (`src/lib/applications/replyMatch.ts`)
+
+- **Origen:** https://github.com/strelov1/freehire, lista `atsPseudoNames` de `internal/application/mailmatch/mailmatch.go`, commit `059c74b`.
+- **Licencia:** MIT. El aviso completo es el de la sección anterior: es el mismo proyecto.
+- **Qué se cambió:** se tomó solo la lista de nombres, sin espacios ("zoho recruit" y "zohorecruit" quedaron en uno); las reglas para reconocer la empresa son propias.
