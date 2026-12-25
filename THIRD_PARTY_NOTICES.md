@@ -197,7 +197,7 @@ SOFTWARE.
 
 ### career-ops: qué se considera oculto y frases en inglés
 
-- **Origen:** https://github.com/career-ops-hq/career-ops, `posting-guard.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`. Ese archivo es a su vez un port de `tools/posting_guard.py` de https://github.com/MadsLorentzen/ai-job-search, también MIT.
+- **Origen:** https://github.com/career-ops-hq/career-ops, `posting-guard.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`. Ese archivo es a su vez un port de `tools/posting_guard.py` de ai-job-search (ver abajo).
 - **Licencia:** MIT.
 - **Qué se cambió:** se tomaron las ideas (qué estilos esconden un texto, qué caracteres invisibles cuidar, palabras que mezclan alfabetos) y parte de las frases, reescritas en TypeScript para que tarden lo mismo por carácter con cualquier entrada. Acá lo oculto se quita del aviso y solo frena la aprobación automática si traía una orden.
 
@@ -207,6 +207,37 @@ Su aviso completo:
 MIT License
 
 Copyright (c) 2026 Santiago Fernández de Valderrama
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+### ai-job-search: el filtro del que sale el de career-ops
+
+- **Origen:** `tools/posting_guard.py` de https://github.com/MadsLorentzen/ai-job-search, que se mudó a https://github.com/ai-job-search-dev/ai-job-search. No se tomó código de ahí directamente: llega por el port de career-ops.
+- **Licencia:** MIT.
+
+Su aviso completo:
+
+```
+MIT License
+
+Copyright (c) 2026 Mads Lorentzen and ai-job-search contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
