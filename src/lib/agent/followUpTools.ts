@@ -168,7 +168,7 @@ const findApplication = defineTool({
 
 const recordFollowUp = defineTool({
     name: "record_follow_up",
-    description: `Anota que el usuario ya le escribió a la empresa. No manda ningún mail ni cambia el estado: llamala recién cuando el usuario dice que lo mandó, no cuando aprueba el borrador. ${ONLY_WITH_CONSENT} Solo vale para una postulación APPLIED o INTERVIEW, y no antes de una entrevista cargada que todavía no fue. Repetirla antes de los 10 minutos no suma otro mensaje. note es opcional y corta: a quién le escribió o qué le dijo.`,
+    description: `Anota que el usuario ya le escribió a la empresa. No manda ningún mail ni cambia el estado: llamala recién cuando el usuario dice que lo mandó, no cuando aprueba el borrador. ${ONLY_WITH_CONSENT} Solo vale para una postulación APPLIED o INTERVIEW, y no antes de una entrevista cargada que todavía no fue. Repetirla antes de los 10 minutos no suma otro mensaje, salvo que en el medio haya una respuesta o un cambio de estado. note es opcional y corta: a quién le escribió o qué le dijo.`,
     input: z.object({ applicationId, note: followUpNoteSchema }),
     run: async (ctx: AgentContext, input) => {
         savedOrThrow(await saveFollowUp(ctx.profileId, input.applicationId, input.note, "AGENT"), NO_APPLICATION);

@@ -132,7 +132,7 @@ pnpm test
 ## 📦 Publicar esta versión
 El build (`prisma generate && next build`) no aplica migraciones, y esta versión trae dos: `20261223120000_application_event` (la tabla `ApplicationEvent`) y `20261224120000_interview_and_contact` (las tablas `Interview` y `Contact`; además completa la fecha de envío que les falta a postulaciones viejas). Con el código nuevo y sin la primera fallan la carga de ofertas, los cambios de estado, la búsqueda diaria y las estadísticas; sin la segunda falla la cola de postulaciones, con "Para seguir", y no se puede guardar texto nuevo, porque el espacio de la cuenta también cuenta esas tablas. Por eso **las migraciones van antes del deploy**. Las dos solo agregan y completan vacíos, así que el código anterior sigue andando con ellas aplicadas.
 
-La fecha de envío que se completa es la de carga de cada postulación, igual que en las nuevas, y solo en las que figuran como enviadas, en entrevista o rechazadas. Las estadísticas no cambian. En la pantalla, las viejas pasan a verse en "Enviadas" y en "Para seguir": las de hace más de un mes, entre las frías, y las de más de 60 días sin movimiento se pueden cerrar juntas.
+La fecha de envío que se completa es la de carga de cada postulación, igual que en las nuevas, y solo en las que figuran como enviadas, en entrevista o rechazadas. Las estadísticas no cambian. En la pantalla, las viejas pasan a verse en "Enviadas" y en "Para seguir": las que no tienen movimiento desde hace más de un mes, entre las frías, y las de más de 60 días sin movimiento se pueden cerrar juntas.
 
 Con `DATABASE_URL` apuntando a producción:
 
