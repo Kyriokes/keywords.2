@@ -1,0 +1,38 @@
+{
+    "greenhouseOpen": { "id": 8985068002, "internal_job_id": 6601963002, "absolute_url": "https://job-boards.greenhouse.io/gitlab/jobs/8985068002" },
+    "greenhouseGone": { "status": 404, "body": "{\"status\":404,\"error\":\"Job not found\"}" },
+    "leverOpen": {
+        "id": "09e6f66a-5061-456d-a067-9161ed365d60",
+        "hostedUrl": "https://jobs.lever.co/StudioThree/09e6f66a-5061-456d-a067-9161ed365d60",
+        "applyUrl": "https://jobs.lever.co/StudioThree/09e6f66a-5061-456d-a067-9161ed365d60/apply"
+    },
+    "leverGone": { "status": 404, "body": "{\"ok\":false,\"error\":\"Document not found\"}" },
+    "workableGone": { "status": 404, "body": "Job not found" },
+    "workableThrottled": {
+        "status": 429,
+        "body": "Too many requests for resources that do not exist (404). You are temporarily throttled. Please check the URLs you are requesting."
+    },
+    "smartRecruitersOpen": {
+        "id": "744000168963609",
+        "uuid": "74b8b9fe-5b3e-4e12-b6b5-49e6963ba5a7",
+        "active": true,
+        "visibility": "PUBLIC",
+        "postingUrl": "https://jobs.smartrecruiters.com/BoschGroup/744000168963609--xin1-ps-rbcw",
+        "applyUrl": "https://jobs.smartrecruiters.com/BoschGroup/744000168963609--xin1-ps-rbcw?oga=true"
+    },
+    "smartRecruitersUnknownId": {
+        "status": 400,
+        "body": "{\"httpCode\":400,\"code\":\"ILLEGAL_ARGUMENT\",\"message\":\"Provided companyIdentifier does not match companyIdentifier from publication.\"}"
+    },
+    "ashbyBoard": {
+        "jobs": [
+            {
+                "id": "d3bc1ced-3ce4-4086-a050-555055dbb1ff",
+                "isListed": true,
+                "jobUrl": "https://jobs.ashbyhq.com/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff",
+                "applyUrl": "https://jobs.ashbyhq.com/linear/d3bc1ced-3ce4-4086-a050-555055dbb1ff/application"
+            }
+        ]
+    },
+    "ashbyNoBoard": { "status": 404, "body": "Not Found" }
+}

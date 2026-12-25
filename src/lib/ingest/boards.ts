@@ -4,11 +4,15 @@
  * puede tener más vacantes. Funciones puras.
  */
 
+import { LIMITS } from "@/lib/validation";
 import { parseAtsBoard, SOURCE_LABELS, type AtsSource } from "./sources";
+
+/** Los ATS con dominio propio, donde la empresa va en la ruta. */
+type PathAts = Exclude<AtsSource, "hiringroom">;
 
 // Solo los dominios que leen las APIs de sources.ts. Greenhouse en Europa responde en la misma API que el resto;
 // Lever usa otra, que se pide con "@eu" (ver abajo)
-const ATS_HOSTS: [RegExp, AtsSource][] = [
+const ATS_HOSTS: [RegExp, PathAts][] = [
     [/^(job-boards|boards)(\.eu)?\.greenhouse\.io$/, "greenhouse"],
     [/^jobs(\.eu)?\.lever\.co$/, "lever"],
     [/^jobs\.ashbyhq\.com$/, "ashby"],
@@ -49,6 +53,65 @@ export function atsBoardFromUrl(url: string): string | null {
     const region = host === "jobs.eu.lever.co" ? "@eu" : "";
     const valid = parseAtsBoard(`${source}:${board}${region}`);
     return valid ? `${valid.source}:${valid.board}` : null;
+}
+
+/** Una publicación de un ATS, para pedirla por su API. `board` va como en AtsBoard: como está en el link, con el "@eu" de Lever. */
+export interface PostingRef {
+    source: AtsSource;
+    board: string;
+    id: string;
+}
+
+const UUID = "[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}";
+/**
+ * Lo que va después de la empresa en el link de una publicación, con el id entre paréntesis. Es una lista blanca: el id
+ * va a parar a la dirección que se pide. Las formas salen de career-ops (MIT, ver THIRD_PARTY_NOTICES.md).
+ */
+const POSTING_PATHS: Record<PathAts, RegExp> = {
+    greenhouse: /^jobs\/(\d{1,20})(?:\/apply)?\/?$/,
+    lever: new RegExp(`^(${UUID})(?:/apply)?/?$`),
+    ashby: new RegExp(`^(${UUID})(?:/application|/apply)?/?$`),
+    // En minúsculas no se sabe si es el mismo código
+    workable: /^(?:j|jobs\/view)\/([0-9A-Z]{6,20})(?:\/apply)?\/?$/,
+    // El id puede venir seguido del título: "744000154726210-dev"
+    smartrecruiters: new RegExp(`^(${UUID}|\\d{1,20})(?:-[^/]*)?/?$`),
+};
+/** "apply.workable.com/api/…" es la API de Workable. */
+const isNotACompany = (source: AtsSource, name: string) =>
+    NOT_A_BOARD.has(name.toLowerCase()) || (source === "workable" && name.toLowerCase() === "api");
+const COMPANY = /^[a-z0-9][a-z0-9._-]{0,99}$/i;
+/** Ashby admite espacios en el nombre de la empresa. */
+const ASHBY_COMPANY = /^[a-z0-9](?:[a-z0-9._-]|%20){0,99}$/i;
+const GREENHOUSE_JOB_EMBED = /^\/embed\/job_app\/?$/;
+/** Un tramo "..", también escapado: el link que se lee no sería el que se abre. */
+const DOT_DOT = /[\\/](?:\.|%2e){2}(?:[\\/?#]|$)/i;
+
+/** La publicación de un link de Greenhouse, Lever, Ashby, Workable o SmartRecruiters; null si no se sabe con certeza cuál es. */
+export function postingRefFromUrl(url: string): PostingRef | null {
+    if (url.length > LIMITS.link || DOT_DOT.test(url)) return null;
+    let parsed: URL;
+    try {
+        parsed = new URL(url);
+    } catch {
+        return null;
+    }
+    const { hostname, pathname, searchParams } = parsed;
+    const source = ATS_HOSTS.find(([pattern]) => pattern.test(hostname))?.[1];
+    if (!source) return null;
+
+    let [, company, path] = pathname.match(/^\/([^/]+)\/(.+)$/) ?? [];
+    if (source === "greenhouse" && GREENHOUSE_JOB_EMBED.test(pathname)) {
+        company = searchParams.get("for") ?? "";
+        path = `jobs/${searchParams.get("token")}`;
+    }
+    const id = path?.match(POSTING_PATHS[source])?.[1];
+    if (!id || !(source === "ashby" ? ASHBY_COMPANY : COMPANY).test(company) || isNotACompany(source, company)) return null;
+    return { source, board: decodeURIComponent(company) + (hostname === "jobs.eu.lever.co" ? "@eu" : ""), id };
+}
+
+/** La publicación de una oferta: la del formulario y, si ese link no dice cuál es, la de `link`. */
+export function postingRefOf(offer: { applyUrl: string | null; link: string | null }): PostingRef | null {
+    return (offer.applyUrl ? postingRefFromUrl(offer.applyUrl) : null) ?? (offer.link ? postingRefFromUrl(offer.link) : null);
 }
 
 /** Un link sin "https://" delante: "jobs.lever.co/acme". Un nombre con punto ("booking.com") no lleva barra. */

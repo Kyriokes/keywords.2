@@ -709,7 +709,7 @@ async function requestJson(url: string, headers: Record<string, string>, abort?:
     });
 }
 
-const getJsonFrom = (url: string, abort?: AbortSignal, headers: Record<string, string> = {}) => requestJson(url, headers, abort);
+export const getJsonFrom = (url: string, abort?: AbortSignal, headers: Record<string, string> = {}) => requestJson(url, headers, abort);
 
 /** Como getJsonFrom, con un POST de JSON o de formulario. */
 export async function postTo(

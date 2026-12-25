@@ -289,3 +289,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Ofertas que ya no están publicadas (`src/lib/ingest/boards.ts` y `liveness.ts`)
+
+- **Origen:** https://github.com/career-ops-hq/career-ops, `liveness-api.mjs`, commit `bbbdcc62ebb025d089e1a3fcf8dc863130cc201d`.
+- **Licencia:** MIT. El aviso completo es el de "career-ops: qué se considera oculto y frases en inglés", más arriba: es el mismo proyecto.
+- **Qué se cambió:** se tomaron, reescritas en TypeScript, las formas de los links y las reglas de Greenhouse, Lever, Ashby, Workable y SmartRecruiters. Acá un 404 de Lever se confirma en la página de la oferta, se prueba también la otra escritura de la empresa y los ids se validan con más detalle.
