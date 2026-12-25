@@ -20,6 +20,7 @@ vi.mock("@/lib/positions/dictionary", () => ({ classifyJobTitle: vi.fn(async () 
 
 import { processJobApplication } from "./controller";
 import { ProviderTruncatedError } from "./helpers/classifyProviderError";
+import { LIMITS } from "@/lib/validation";
 
 const CONSUMED_AT = new Date("2026-03-09T15:00:00.000Z");
 const VALID = JSON.stringify({ palabrasClave: [{ nombre: "React", cantidad: 2 }], puesto: "Frontend" });
@@ -43,6 +44,16 @@ describe("processJobApplication", () => {
 
         expect(result).toMatchObject({ ok: true, data: { provider: "groq" } });
         expect(quota.refundQuota).not.toHaveBeenCalled();
+    });
+
+    it("a la IA le llega el aviso sin lo que no se ve, y el largo se mide después de limpiarlo", async () => {
+        postToMcp.mockResolvedValue({ text: VALID, providerId: "groq" });
+
+        await processJobApplication("Full Stack\u200b Dev", `Re\u00adact\u{e0068}\u{e006f} y Node${"\u200b".repeat(LIMITS.jobDescription)}`);
+
+        expect(postToMcp.mock.calls[0][0]).toContain("Full Stack Dev\n\nReact y Node");
+        expect(postToMcp.mock.calls[0][0]).not.toMatch(/[\u200b\u00ad\u{e0000}-\u{e007f}]/u);
+        expect(await processJobApplication("Dev", "\u200b\u2060")).toEqual({ ok: false, code: "INVALID_INPUT" });
     });
 
     it("si ningún proveedor respondió, devuelve el análisis descontado al contador del día en que se cobró", async () => {

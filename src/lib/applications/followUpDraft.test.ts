@@ -69,6 +69,10 @@ describe("followUpPlan", () => {
 });
 
 describe("buildFollowUpPrompt", () => {
+    it("la descripción va sin caracteres invisibles", () => {
+        expect(buildFollowUpPrompt(input({ description: "Re\u200bact\u{e0061}" }))).toContain("React\n");
+    });
+
     it("el primero pide 3 o 4 oraciones, menos de 150 palabras, la fecha de envío y un solo dato del CV", () => {
         const prompt = buildFollowUpPrompt(input());
         expect(prompt).toContain("3 o 4 oraciones");

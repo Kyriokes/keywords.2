@@ -14,6 +14,7 @@ import { isProviderConfigured } from "./providers/factory";
 import { PROVIDER_IDS } from "./providers/ids";
 import { standardizeOfferKeywords } from "@/lib/keywords/dictionary";
 import { classifyJobTitle } from "@/lib/positions/dictionary";
+import { guardPosting, visibleText } from "@/lib/ingest/postingGuard";
 import { checkAndConsumeQuota, refundQuota } from "@/lib/quota.service";
 import { isRateLimitedShared } from "@/lib/rateLimit";
 import { LIMITS } from "@/lib/validation";
@@ -28,8 +29,8 @@ const ANALYSIS_ATTEMPTS_PER_MINUTE = 5;
 const MINUTE_MS = 60 * 1000;
 
 export async function processJobApplication(
-    jobTitle: string,
-    jobDescription: string,
+    rawTitle: string,
+    rawDescription: string,
     opts?: {
         autoSelect?: boolean;
         excludeProviders?: string[];
@@ -44,13 +45,11 @@ export async function processJobApplication(
     }
 
     // ─── 2. VALIDAR ENTRADA (antes de gastar quota o tokens de IA) ──────────
-    if (
-        typeof jobTitle !== "string" ||
-        typeof jobDescription !== "string" ||
-        !jobDescription.trim() ||
-        jobTitle.length > LIMITS.title ||
-        jobDescription.length > LIMITS.jobDescription
-    ) {
+    if (typeof rawTitle !== "string" || typeof rawDescription !== "string") return { ok: false, code: "INVALID_INPUT" };
+    // El aviso pegado llega acá antes que a la base: se le saca lo que no se ve, y los topes se miden sobre lo que queda
+    const jobTitle = visibleText(rawTitle);
+    const jobDescription = guardPosting(rawDescription, "text").text;
+    if (!jobDescription.trim() || jobTitle.length > LIMITS.title || jobDescription.length > LIMITS.jobDescription) {
         return { ok: false, code: "INVALID_INPUT" };
     }
 

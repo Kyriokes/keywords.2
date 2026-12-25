@@ -2,6 +2,7 @@
  * Preparación de una postulación antes de que el agente la complete: qué tan bien encaja con
  * el CV y el borrador de la carta de presentación. Funciones puras, sin base ni IA.
  */
+import { visibleText } from "@/lib/ingest/postingGuard";
 import { detectLanguage, LANGUAGE_NAMES, type LetterLanguage } from "./language";
 import { AI_TELLS, WRITING_GUIDE } from "./voice";
 
@@ -66,9 +67,10 @@ export interface CoverLetterInput {
 /**
  * El título, la empresa y la descripción los escribe quien publica la oferta: van al pedido como datos, entre
  * marcas ###...###, y nunca entre las reglas. Adentro de un dato no puede quedar una marca, porque cerraría su
- * bloque y lo que sigue se leería como instrucciones.
+ * bloque y lo que sigue se leería como instrucciones. Tampoco lo que no se ve: es lo primero que se saca, porque una
+ * marca partida con un carácter invisible volvería a quedar entera.
  */
-export const asData = (text: string) => text.replace(/#{3,}/g, "##");
+export const asData = (text: string) => visibleText(text).replace(/#{3,}/g, "##");
 
 /** Un dato de una sola línea (título, empresa, nombre): sin saltos, para que no pueda abrir una sección nueva. */
 export const asLine = (text: string) => asData(text).replace(/\s+/g, " ").trim();

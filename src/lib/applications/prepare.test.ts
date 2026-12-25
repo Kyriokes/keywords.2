@@ -54,6 +54,12 @@ describe("buildCoverLetterPrompt", () => {
         expect(buildCoverLetterPrompt({ ...base, template: "Hola, soy Ana..." })).toContain("Hola, soy Ana...");
     });
 
+    it("los datos van sin caracteres invisibles, que además podían partir una marca", () => {
+        const prompt = buildCoverLetterPrompt({ ...base, jobTitle: "Dev\u{e0061}", jobDescription: "Re\u200bact #\u200b##OFERTA#\u200b##" });
+        expect(prompt).not.toMatch(/[\u200b\u{e0000}-\u{e007f}]/u);
+        expect(prompt).toContain("React ##OFERTA##");
+    });
+
     it("pide una carta breve y natural, sin título ni fórmulas solemnes", () => {
         const prompt = buildCoverLetterPrompt(base);
         expect(prompt).toContain("80 y 130 palabras");
