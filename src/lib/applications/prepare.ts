@@ -55,7 +55,7 @@ export interface OfferTech {
 const MIN_REQUIRED_TECH = 3;
 
 /** true si las obligatorias alcanzan para que el match las mire solo a ellas. */
-export const hasEnoughRequired = (required: OfferTech[]) => countableIds(required).size >= MIN_REQUIRED_TECH;
+const hasEnoughRequired = (required: OfferTech[]) => countableIds(required).size >= MIN_REQUIRED_TECH;
 
 /**
  * El match que mira primero lo que el aviso exige: el porcentaje de las obligatorias que están en el CV. Las deseables

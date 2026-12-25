@@ -26,10 +26,21 @@ describe("buildNotes", () => {
         ).toBe("Remoto · pide 3 años · publicada hace 2 días · match 58% · falta: Go, Kafka, Redis · menciona viajes");
     });
 
-    it("lo deseable va aparte y también se corta en 3", () => {
-        const input = { summary: "Remoto", score: 75, missing: ["Go"], missingPreferred: ["Kafka", "Redis", "Helm", "Rust"], warnings: ["menciona viajes"] };
-        expect(buildNotes(input, now)).toBe("Remoto · match 75% · falta: Go · deseable: Kafka, Redis, Helm · menciona viajes");
-        expect(buildNotes({ ...input, missing: [], warnings: [] }, now)).toBe("Remoto · match 75% · deseable: Kafka, Redis, Helm");
+    it("lo deseable y lo que el aviso solo nombra van aparte, hasta 3 de cada clase, y dice cuántas más hay", () => {
+        const input = {
+            summary: "Remoto",
+            score: 75,
+            missing: ["Go"],
+            missingUnrequired: { preferred: ["Kafka", "Redis", "Helm", "Rust"], other: ["Java", "PHP", "Perl", "Ruby", "Scala", "C#", "Kotlin"] },
+            warnings: ["menciona viajes"],
+        };
+        expect(buildNotes(input, now)).toBe(
+            "Remoto · match 75% · falta: Go · deseable: Kafka, Redis, Helm y 1 más · también nombra: Java, PHP, Perl y 4 más · menciona viajes"
+        );
+        expect(buildNotes({ ...input, missing: ["Go", "Lua", "Dart", "Zig", "Nim"], missingUnrequired: { preferred: [], other: ["Java"] }, warnings: [] }, now)).toBe(
+            "Remoto · match 75% · falta: Go, Lua, Dart y 2 más · también nombra: Java"
+        );
+        expect(buildNotes({ ...input, missing: [], missingUnrequired: { preferred: [], other: [] }, warnings: [] }, now)).toBe("Remoto · match 75%");
     });
 
     it("sin extras queda como antes", () => {

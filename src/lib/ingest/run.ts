@@ -6,7 +6,6 @@ import { createApplicationForProfile } from "@/lib/applications/create";
 import { linkKey } from "@/lib/applications/linkKey";
 import { appendNote } from "@/lib/applications/notes";
 import { matchByRequirements, matchReaches, offerSections, scoreOffer } from "@/lib/applications/match";
-import { hasEnoughRequired } from "@/lib/applications/prepare";
 import { skipApplications } from "@/lib/applications/skip";
 import { isTechnologyCategory } from "@/lib/keywords/categories";
 import { detectKeywords } from "@/lib/keywords/dictionary";
@@ -704,8 +703,17 @@ export async function runJobSearch(
                 .map((keyword) => keyword.name);
         sections ??= await offerSections(description, keywords, detectKeywords);
         const { required, preferred } = sections;
-        // Con pocas obligatorias reconocidas el match cuenta todas, y lo que el aviso nombra de paso también falta
-        const expected = hasEnoughRequired(required) ? required : keywords.filter((keyword) => !preferred.includes(keyword));
+        // Si el aviso no separa lo que exige de lo que desea, falta todo lo que nombra
+        const missing =
+            required.length + preferred.length === 0
+                ? { missing: missingOf(keywords) }
+                : {
+                      missing: missingOf(required),
+                      missingUnrequired: {
+                          preferred: missingOf(preferred),
+                          other: missingOf(keywords.filter((keyword) => !required.includes(keyword) && !preferred.includes(keyword))),
+                      },
+                  };
         const input = {
             jobTitle: job.title,
             jobDescription: description,
@@ -723,8 +731,7 @@ export async function runJobSearch(
                     summary: eligibility.summary,
                     publishedAt: job.publishedAt,
                     score,
-                    missing: missingOf(expected),
-                    missingPreferred: missingOf(preferred),
+                    ...missing,
                     warnings: [...eligibility.warnings, ...guardNotes(job.findings ?? [])],
                 },
                 now

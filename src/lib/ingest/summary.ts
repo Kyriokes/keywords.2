@@ -21,23 +21,29 @@ export interface NotesInput {
     summary: string;
     publishedAt?: string;
     score: number;
-    /** Tecnologías del stack de la oferta que no están en el CV, de más a menos mencionadas. */
+    /** Tecnologías del stack de la oferta que no están en el CV, de más a menos mencionadas: las que exige, si el aviso lo separa. */
     missing: string[];
-    /** Lo mismo con las que el aviso solo desea. */
-    missingPreferred?: string[];
+    /** Solo si el aviso separa lo que exige de lo que desea: las que faltan y desea, y las que nombra sin decir cuál es cuál. */
+    missingUnrequired?: { preferred: string[]; other: string[] };
     warnings: string[];
 }
 
-const listed = (label: string, names: string[] = []) => (names.length ? `${label}: ${names.slice(0, MAX_MISSING).join(", ")}` : undefined);
+/** "falta: Go, Kafka, Redis y 4 más"; undefined si no hay ninguna. */
+function listed(label: string, names: string[], countRest: boolean): string | undefined {
+    if (names.length === 0) return undefined;
+    const rest = names.length - MAX_MISSING;
+    return `${label}: ${names.slice(0, MAX_MISSING).join(", ")}${countRest && rest > 0 ? ` y ${rest} más` : ""}`;
+}
 
-/** "Remoto · publicada hace 2 días · match 58% · falta: Go, Kafka · deseable: Redis · menciona viajes". */
+/** "Remoto · publicada hace 2 días · match 58% · falta: Go, Kafka · deseable: Redis · también nombra: PHP · menciona viajes". */
 export function buildNotes(input: NotesInput, now: Date = new Date()): string {
+    const { missingUnrequired: unrequired } = input;
     return [
         input.summary,
         publishedAgo(input.publishedAt, now),
         `match ${input.score}%`,
-        listed("falta", input.missing),
-        listed("deseable", input.missingPreferred),
+        listed("falta", input.missing, unrequired !== undefined),
+        ...(unrequired ? [listed("deseable", unrequired.preferred, true), listed("también nombra", unrequired.other, true)] : []),
         ...input.warnings,
     ]
         .filter(Boolean)

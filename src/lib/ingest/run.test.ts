@@ -587,10 +587,10 @@ describe("runJobSearch", () => {
         };
         const sections = (required: string) => `Usamos PHP.\nRequirements\n${required}\nNice to have\n- KAFKA\n- RUST\n- TYPESCRIPT`;
 
-        // Con 3 obligatorias o más, lo que el aviso nombra de paso (PHP) no es algo que falte
-        expect(await notesOf(sections("- REACT\n- NODE\n- GO"))).toBe("Remoto · match 43% · falta: GO · deseable: KAFKA, RUST");
-        // Con menos, el match cuenta todas y la nota también
-        expect(await notesOf(sections("- REACT\n- GO"))).toBe("Remoto · match 33% · falta: PHP, GO · deseable: KAFKA, RUST");
+        // Lo que el aviso nombra afuera de las secciones (PHP) no se da por exigido ni por deseable, pero se ve
+        expect(await notesOf(sections("- REACT\n- NODE\n- GO"))).toBe("Remoto · match 43% · falta: GO · deseable: KAFKA, RUST · también nombra: PHP");
+        expect(await notesOf(sections("- REACT\n- GO"))).toBe("Remoto · match 33% · falta: GO · deseable: KAFKA, RUST · también nombra: PHP");
+        expect(await notesOf("Usamos PHP y GO.\nNice to have\n- KAFKA\n- REACT")).toBe("Remoto · match 25% · deseable: KAFKA · también nombra: PHP, GO");
         // Sin secciones, como siempre
         expect(await notesOf("REACT NODE GO. KAFKA is a plus.")).toBe("Remoto · match 50% · falta: GO, KAFKA");
     });
@@ -625,7 +625,7 @@ describe("runJobSearch", () => {
             const jobs = [ats("1", ALL_REQUIRED), ats("2", ONLY_PREFERRED), ats("3", "REACT NODE")];
 
             expect(scores(await run(jobs))).toEqual([["QUEUED", 100], ["REJECTED", 25], ["QUEUED", 100]]);
-            expect(create.mock.calls[0][1]).toMatchObject({ score: 100, notes: "Remoto · match 100% · deseable: KAFKA, GO, RUST" });
+            expect(create.mock.calls[0][1]).toMatchObject({ score: 100, notes: "Remoto · match 100% · deseable: KAFKA, GO, RUST y 2 más" });
             expect(scores(await run(jobs, {}, true))).toEqual([["PASSES", 100], ["REJECTED", 25], ["PASSES", 100]]);
         });
 
